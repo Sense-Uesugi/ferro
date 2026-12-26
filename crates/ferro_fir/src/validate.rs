@@ -765,6 +765,7 @@ mod tests {
             fns: vec![f],
             main: 0,
             tcx: TyCtx::new(),
+            ops: Default::default(),
         }
     }
 

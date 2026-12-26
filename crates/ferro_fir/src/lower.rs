@@ -59,7 +59,12 @@ pub fn lower_module(m: &Module, t: &Tables, interner: &Interner) -> FirModule {
         })
         .collect();
     let main = t.main_fn.expect("lowering requires a checked `main`").0 as usize;
-    FirModule { fns, main, tcx }
+    FirModule {
+        fns,
+        main,
+        tcx,
+        ops: HashMap::new(),
+    }
 }
 
 struct LoopFrame {

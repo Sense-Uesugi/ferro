@@ -8,6 +8,7 @@ use ferro_diag::Span;
 use ferro_syntax::Symbol;
 
 use crate::endless::EndlessField;
+use crate::traits::{Bound, ImplDef, ImplId, TraitDef, TyCtor};
 
 /// An interned type. Compare with `==`; look up its structure with
 /// `TyCtx::kind`.
@@ -160,15 +161,6 @@ impl Ty {
 /// functions are different types.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ParamId(pub u32);
-
-/// What a type parameter may require of its type arguments.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Bound {
-    Copy,
-    Clone,
-    Eq,
-    Ord,
-}
 
 #[derive(Clone, Debug)]
 pub struct ParamDef {
@@ -399,6 +391,11 @@ pub struct TyCtx {
     defer: bool,
     /// Whether some type has a cached `needs_drop`.
     drops_cached: Cell<bool>,
+    // For `traits`.
+    pub(crate) traits: Vec<TraitDef>,
+    pub(crate) impls: Vec<ImplDef>,
+    pub(crate) impl_by_ctor: HashMap<(Bound, TyCtor), ImplId>,
+    pub(crate) ordering: Option<Ty>,
 }
 
 impl Default for TyCtx {
@@ -419,6 +416,10 @@ impl TyCtx {
             unfilled: vec![],
             defer: false,
             drops_cached: Cell::new(false),
+            traits: vec![],
+            impls: vec![],
+            impl_by_ctor: HashMap::new(),
+            ordering: None,
         };
         for it in IntTy::ALL {
             tcx.intern(TyKind::Int(it));
@@ -760,65 +761,6 @@ impl TyCtx {
             }
         }
         found
-    }
-
-    /// True if `ty` has what the bound `b` asks for. This is the one place
-    /// that decides it, for type arguments and for what a generic body may
-    /// do with a `T`. Traits (plan 9) will replace the answers for `Clone`,
-    /// `Eq` and `Ord` on the program's own types.
-    pub fn satisfies(&self, ty: Ty, b: Bound) -> bool {
-        match b {
-            Bound::Copy => self.is_copy(ty),
-            // Every type but a parameter can be cloned, for now. A copy of
-            // a reference needs nothing from what it points to.
-            Bound::Clone => {
-                self.pointee(ty).is_some()
-                    || self.parts_with_params(ty).into_iter().all(|t| {
-                        !matches!(self.kind(t), TyKind::Param(_))
-                            || self.declares(t, Bound::Clone)
-                            || self.declares(t, Bound::Copy)
-                    })
-            }
-            // The types that `==` compares.
-            Bound::Eq => match self.kind(ty) {
-                TyKind::Int(_)
-                | TyKind::Float(_)
-                | TyKind::Char
-                | TyKind::Bool
-                | TyKind::Unit
-                | TyKind::String => true,
-                TyKind::Param(_) => self.declares(ty, b),
-                TyKind::Tuple(_)
-                | TyKind::Adt(_)
-                | TyKind::Ref(..)
-                | TyKind::Box(_)
-                | TyKind::Vec(_)
-                | TyKind::Never
-                | TyKind::Error => false,
-            },
-            // The types that `<` compares.
-            Bound::Ord => match self.kind(ty) {
-                TyKind::Int(_) | TyKind::Float(_) | TyKind::Char | TyKind::Bool => true,
-                TyKind::Param(_) => self.declares(ty, b),
-                TyKind::Unit
-                | TyKind::String
-                | TyKind::Tuple(_)
-                | TyKind::Adt(_)
-                | TyKind::Ref(..)
-                | TyKind::Box(_)
-                | TyKind::Vec(_)
-                | TyKind::Never
-                | TyKind::Error => false,
-            },
-        }
-    }
-
-    /// True if `ty` is a parameter declared with the bound `b`.
-    fn declares(&self, ty: Ty, b: Bound) -> bool {
-        match self.kind(ty) {
-            TyKind::Param(p) => self.param(*p).bounds.contains(&b),
-            _ => false,
-        }
     }
 
     // ----- structs and enums ---------------------------------------------

@@ -65,6 +65,7 @@ pub fn specialize(m: FirModule) -> FirModule {
         fns,
         main,
         tcx: s.tcx,
+        ops: HashMap::new(),
     }
 }
 
@@ -302,6 +303,7 @@ pub(crate) mod tests {
                     fns: vec![],
                     main: 0,
                     tcx: TyCtx::new(),
+                    ops: HashMap::new(),
                 },
                 calls: 0,
             }

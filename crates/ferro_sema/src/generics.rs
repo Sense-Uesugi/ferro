@@ -15,23 +15,6 @@ use crate::check::{Checker, is_builtin_type_name};
 use crate::own::TypePos;
 use crate::{Bound, ParamDef, ParamId, TemplateId, Ty, TyKind};
 
-/// The bounds a program can write, by name.
-const BOUNDS: [(&str, Bound); 4] = [
-    ("Copy", Bound::Copy),
-    ("Clone", Bound::Clone),
-    ("Eq", Bound::Eq),
-    ("Ord", Bound::Ord),
-];
-
-pub(crate) fn bound_name(b: Bound) -> &'static str {
-    match b {
-        Bound::Copy => "Copy",
-        Bound::Clone => "Clone",
-        Bound::Eq => "Eq",
-        Bound::Ord => "Ord",
-    }
-}
-
 /// What the name of a user-defined type stands for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum TypeRef {
@@ -107,8 +90,8 @@ impl Checker<'_> {
             let mut bounds = vec![];
             for b in &g.bounds {
                 let name = self.name(b.sym);
-                match BOUNDS.iter().find(|(n, _)| *n == name) {
-                    Some(&(_, bound)) if !bounds.contains(&bound) => bounds.push(bound),
+                match Bound::builtin(name).filter(|b| *b != Bound::Drop) {
+                    Some(bound) if !bounds.contains(&bound) => bounds.push(bound),
                     Some(_) => {}
                     None => {
                         let msg = format!("cannot find bound `{name}` in this scope");
@@ -294,7 +277,7 @@ impl Checker<'_> {
                 continue;
             };
             ok = false;
-            let (param, param_span, bound) = (def.name.clone(), def.span, bound_name(b));
+            let (param, param_span, bound) = (def.name.clone(), def.span, self.t.tcx.bound_name(b).to_string());
             let name = self.ty_name(ty);
             let d = Diagnostic::error("E0241", format!("`{name}` doesn't implement `{bound}`"))
                 .primary(span, format!("`{param}` is `{name}` here"))
@@ -315,7 +298,7 @@ impl Checker<'_> {
         match self.param_without(ty, b) {
             Some(p) => {
                 let name = &self.t.tcx.param(p).name;
-                d.hint(format!("add a bound: `{name}: {}`", bound_name(b)))
+                d.hint(format!("add a bound: `{name}: {}`", self.t.tcx.bound_name(b)))
             }
             None => d,
         }

@@ -16,6 +16,7 @@ mod own;
 mod pat;
 mod string;
 mod tables;
+mod traits;
 mod ty;
 mod vec;
 
@@ -25,7 +26,10 @@ pub use tables::{
     ArgUse, Builtin, CallRes, Coercion, FnId, FnInfo, FnSig, FnSource, LocalId, LocalInfo,
     MethodRes, Res, StringMethod, Tables, VecMethod,
 };
+pub use traits::{
+    Bound, ImplDef, ImplId, ImplSource, Missing, Op, OpImpl, TraitDef, TraitId, TraitMethod, TyCtor,
+};
 pub use ty::{
-    AdtDef, AdtId, AdtKind, AdtTemplate, Bound, BuiltinEnum, FieldDef, FloatTy, IntTy, ParamDef,
+    AdtDef, AdtId, AdtKind, AdtTemplate, BuiltinEnum, FieldDef, FloatTy, IntTy, ParamDef,
     ParamId, TemplateId, Ty, TyCtx, TyKind, VariantDef,
 };

@@ -787,6 +787,7 @@ mod tests {
             fns: vec![],
             main: 0,
             tcx,
+            ops: Default::default(),
         };
         let types = GenTypes::new(&m);
         assert_eq!(types.compound, [vec_bool, bools]);

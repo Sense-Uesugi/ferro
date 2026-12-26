@@ -1,5 +1,7 @@
+use std::collections::HashMap;
+
 use ferro_diag::Span;
-pub use ferro_sema::Bound;
+pub use ferro_sema::{Bound, Op};
 pub use ferro_sema::{
     AdtDef, FloatTy, FmtPiece, IntTy, ParamId, StringMethod, Ty, TyCtx, TyKind, VecMethod,
 };
@@ -382,9 +384,24 @@ pub struct FirModule {
     pub main: usize,
     /// Every type the program uses; `Ty` ids in the FIR index into it.
     pub tcx: TyCtx,
+    /// Every operation on a type that the C generator needs code for,
+    /// filled in by `mono::specialize`: what the functions do themselves,
+    /// and what that does in turn (cloning a `Vec[P]` clones a `P`).
+    ///
+    /// `Some`: the program defines it, with this function in `fns`.
+    /// `None`: the compiler's version. For `Drop`, the compiler's version
+    /// of the parts comes after the program's.
+    pub ops: HashMap<(Op, Ty), Option<usize>>,
 }
 
 impl FirModule {
+    /// The function of the program that defines `op` for `ty`, if one
+    /// does. Everything that generates code for an operation asks this.
+    pub fn user_op(&self, op: Op, ty: Ty) -> Option<&FirFn> {
+        let f = self.ops.get(&(op, ty)).copied().flatten()?;
+        Some(&self.fns[f])
+    }
+
     /// Whether any function has type parameters.
     pub fn has_generics(&self) -> bool {
         self.fns.iter().any(|f| !f.generics.is_empty())
