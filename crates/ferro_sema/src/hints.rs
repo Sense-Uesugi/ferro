@@ -209,8 +209,7 @@ impl Checker<'_> {
         match self.place_mutability(e) {
             PlaceMut::Local(l) if !self.t.local(l).mutable => {
                 let name = self.name(self.t.local(l).name);
-                let is_param = self.t.fns.iter().any(|f| f.params.contains(&l));
-                Some(match (is_param, name) {
+                Some(match (self.is_param(l), name) {
                     (true, "self") => self.immutable_hint(l),
                     (true, _) => {
                         format!("{}, then borrow it: `&mut {text}`", self.immutable_hint(l))
@@ -225,10 +224,70 @@ impl Checker<'_> {
         }
     }
 
+    /// `mismatch_hint` for functions of one signature but another kind:
+    /// `None` if that isn't what is wrong, `Some(None)` if there is no
+    /// hint.
+    fn fn_mismatch_hint(&self, e: ExprId, found: Ty, expected: Ty) -> Option<Option<String>> {
+        let tcx = &self.t.tcx;
+        let to = tcx.fn_ty(expected)?;
+        let from = tcx.fn_ty(tcx.strip_refs(found))?;
+        if from.params != to.params || from.ret != to.ret {
+            return None;
+        }
+        let owned = tcx.fn_ty(found).is_some_and(|f| !f.borrowed);
+        let may_change = from.mutable && !to.mutable;
+        Some(match (to.borrowed, e) {
+            (_, _) if may_change => Some(format!(
+                "a `{}` may change what it holds each time it is called; what takes it here must be a `{}`",
+                self.ty_name(found),
+                if to.borrowed { "&mut fn" } else { "mut fn" }
+            )),
+            (true, e) if owned => {
+                let amp = if from.mutable { "&mut " } else { "&" };
+                if from.mutable
+                    && let Some(hint) = self.mut_borrow_hint(e)
+                {
+                    return Some(Some(hint));
+                }
+                Some(match self.expr_text(e) {
+                    Some(text) => format!("borrow it: `{amp}{text}`"),
+                    None => format!("borrow it with `{}`", amp.trim_end()),
+                })
+            }
+            (false, e) if !owned => Some(match self.m.expr(e).kind {
+                ExprKind::Ref(_, a) => match self.expr_text(a) {
+                    Some(text) => format!("pass the function itself: `{text}`"),
+                    None => "pass the function itself, without the `&`".to_string(),
+                },
+                _ => "a borrowed function can't be stored or returned; take an owned one, `fn(..)`"
+                    .to_string(),
+            }),
+            _ => None,
+        })
+    }
+
+    /// The hint for a borrowed function where a reference to an owned one
+    /// is expected, by code that may put another function in its place.
+    pub(crate) fn borrowed_fn_hint(&self, found: Ty, expected: Ty) -> Option<String> {
+        let tcx = &self.t.tcx;
+        let (_, mutable) = tcx.pointee(expected)?;
+        tcx.fn_ty(found).filter(|f| f.borrowed)?;
+        let amp = if mutable { "&mut " } else { "&" };
+        Some(format!(
+            "this takes a reference to a variable or field, such as one with an owned function: `{amp}x`"
+        ))
+    }
+
     /// A mechanical fix for using `e`, of type `found`, where `expected`
     /// is required.
     pub(crate) fn mismatch_hint(&self, e: ExprId, found: Ty, expected: Ty) -> Option<String> {
         let tcx = &self.t.tcx;
+        if let Some(hint) = self.borrowed_fn_hint(found, expected) {
+            return Some(hint);
+        }
+        if let Some(hint) = self.fn_mismatch_hint(e, found, expected) {
+            return hint;
+        }
         // `f(x)` where `f` takes `&T`: borrow `x`.
         if let TyKind::Ref(mutable, inner) = *tcx.kind(expected)
             && inner == found

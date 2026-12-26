@@ -8,7 +8,10 @@
 //!   must not borrow overlapping places in conflicting ways. The operands
 //!   of `+` and comparisons that aren't Copy (strings and type parameters)
 //!   are borrowed like call arguments, and the left side of a string `+=`
-//!   like a `&mut self` receiver;
+//!   like a `&mut self` receiver. A function value is borrowed while it
+//!   runs, like a last argument: `&` for a `fn` or `&fn`, so that nothing
+//!   frees it, and `&mut` for a `mut fn` or `&mut fn`, so that it doesn't
+//!   run twice at a time;
 //! - E0304: in an arm whose bindings borrow from the scrutinee, the
 //!   scrutinee's place can't be moved, assigned or borrowed `&mut` (nor
 //!   borrowed `&`, if the bindings are `&mut`). The same holds for the
@@ -25,7 +28,7 @@ use ferro_syntax::Symbol;
 use ferro_syntax::ast::*;
 
 use crate::check::Checker;
-use crate::{ArgUse, CallRes, LocalId, MethodRes, Res, Ty, TyKind};
+use crate::{ArgUse, CallRes, CaptureBy, LocalId, MethodRes, Res, Ty};
 
 /// One step from a place to a part of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,8 +44,8 @@ enum Step {
 /// A place: a variable and the steps from it. `p.a.0` and `r.x` (through
 /// `r: &P`, so really `(*r).x`) are paths; `f().x` is not.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Path {
-    root: LocalId,
+pub(crate) struct Path {
+    pub(crate) root: LocalId,
     steps: Vec<Step>,
 }
 
@@ -73,7 +76,7 @@ impl Path {
 
 /// What an expression does with a place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Access {
+pub(crate) enum Access {
     /// Copies the value out.
     Read,
     /// Moves the value out.
@@ -105,12 +108,12 @@ impl Access {
 }
 
 /// One access to a place inside an expression.
-struct Use {
-    path: Path,
-    access: Access,
-    span: Span,
+pub(crate) struct Use {
+    pub(crate) path: Path,
+    pub(crate) access: Access,
+    pub(crate) span: Span,
     /// The place as written, for messages: `p.x`, `*r`.
-    text: String,
+    pub(crate) text: String,
     /// Whether this is a borrow that the argument passes to the call, so
     /// it lasts until the call returns. Other accesses happen while the
     /// argument is evaluated: a borrow inside a nested call ends with
@@ -119,6 +122,11 @@ struct Use {
     /// Whether this is an auto-ref'd receiver (or the left side of a
     /// compound assignment), which is borrowed two-phase.
     receiver: bool,
+    /// Whether this is the function that is called.
+    callee: bool,
+    /// Whether the variable holds a function, so that no hint may say to
+    /// clone it.
+    holds_fn: bool,
 }
 
 impl Checker<'_> {
@@ -146,6 +154,10 @@ impl Checker<'_> {
     /// The path of the place expression `e`, if it names part of a
     /// variable. Field access goes through any references on the way.
     fn path_of(&self, e: ExprId) -> Option<Path> {
+        // `Shape.area`, a method as a value.
+        if self.t.fn_values.contains_key(&e) {
+            return None;
+        }
         match &self.m.expr(e).kind {
             ExprKind::Name(_) => match self.t.res.get(&e) {
                 Some(Res::Local(l)) => Some(Path {
@@ -181,6 +193,16 @@ impl Checker<'_> {
         Some(self.path_of(e)?.deref(self.ref_levels(e)))
     }
 
+    /// The text of what the reference or borrowed function `e` lends: `*r`,
+    /// or `f`, which can't be dereferenced.
+    fn lent_text(&self, e: ExprId) -> String {
+        let text = self.place_text(e);
+        match self.t.tcx.fn_ty(self.t.ty(e)) {
+            Some(_) => text,
+            None => format!("*{text}"),
+        }
+    }
+
     /// How many references and boxes the type of `e` goes through.
     fn ref_levels(&self, e: ExprId) -> usize {
         let mut ty = self.t.ty(e);
@@ -197,7 +219,8 @@ impl Checker<'_> {
         match &self.m.pat(pat).kind {
             PatKind::Binding(_) => {
                 let local = self.t.pat_local.get(&pat)?;
-                matches!(self.t.tcx.kind(self.t.local(*local).ty), TyKind::Ref(..)).then_some(pat)
+                let ty = self.t.local(*local).ty;
+                self.t.tcx.borrow_mutability(ty).is_some().then_some(pat)
             }
             PatKind::Tuple(subs) | PatKind::Or(subs) => {
                 subs.iter().find_map(|&s| self.ref_binding(s))
@@ -225,14 +248,20 @@ impl Checker<'_> {
     /// children only adds places, which is conservative.
     fn ref_sources(&self, e: ExprId, out: &mut Vec<Source>) {
         if let Some(path) = self.path_of(e) {
-            let text = self.place_text(e);
-            out.push(match self.t.tcx.pointee(self.t.ty(e)) {
+            out.push(match self.t.tcx.borrow_mutability(self.t.ty(e)) {
                 Some(_) => Source {
                     path: path.deref(1),
-                    text: format!("*{text}"),
+                    text: self.lent_text(e),
                 },
-                None => Source { path, text },
+                None => Source {
+                    path,
+                    text: self.place_text(e),
+                },
             });
+            return;
+        }
+        // A named function points into nothing.
+        if self.t.fn_values.contains_key(&e) {
             return;
         }
         if let ExprKind::Ref(_, a) = self.m.expr(e).kind {
@@ -260,12 +289,15 @@ impl Checker<'_> {
             });
             return;
         }
+        if self.t.fn_values.contains_key(&a) {
+            return;
+        }
         match &self.m.expr(a).kind {
             ExprKind::Field(b, _)
             | ExprKind::TupleField(b, _, _)
             | ExprKind::Index(b, _)
             | ExprKind::Deref(b) => {
-                if self.t.tcx.pointee(self.t.ty(*b)).is_some() {
+                if self.t.tcx.borrow_mutability(self.t.ty(*b)).is_some() {
                     self.ref_sources(*b, out);
                 } else {
                     self.place_sources(*b, out);
@@ -279,7 +311,7 @@ impl Checker<'_> {
     /// through the receiver `recv` (with auto-ref): what a reference
     /// points to, or the place itself.
     fn receiver_sources(&self, recv: ExprId, out: &mut Vec<Source>) {
-        if self.t.tcx.pointee(self.t.ty(recv)).is_some() {
+        if self.t.tcx.borrow_mutability(self.t.ty(recv)).is_some() {
             self.ref_sources(recv, out);
         } else {
             self.place_sources(recv, out);
@@ -311,6 +343,8 @@ impl Checker<'_> {
             | ExprKind::TypeArgs(..)
             | ExprKind::Type(_)
             | ExprKind::Error => {}
+            // The body runs when the closure is called, not here.
+            ExprKind::Closure(_) => {}
             ExprKind::Ref(_, a)
             | ExprKind::Deref(a)
             | ExprKind::Field(a, _)
@@ -365,9 +399,9 @@ struct Source {
 /// Collects the places an expression accesses, and how. Mirrors the
 /// consuming positions of the move check: a place in a consuming
 /// position is read if Copy and moved if not.
-struct Uses<'c, 'a> {
+pub(crate) struct Uses<'c, 'a> {
     cx: &'c Checker<'a>,
-    out: Vec<Use>,
+    pub(crate) out: Vec<Use>,
     /// Whether the value being visited is the argument's value, so that
     /// a borrow made here is passed to the call. False inside operands,
     /// nested calls, conditions and statements.
@@ -375,7 +409,7 @@ struct Uses<'c, 'a> {
 }
 
 impl<'c, 'a> Uses<'c, 'a> {
-    fn new(cx: &'c Checker<'a>) -> Self {
+    pub(crate) fn new(cx: &'c Checker<'a>) -> Self {
         Uses {
             cx,
             out: vec![],
@@ -384,6 +418,7 @@ impl<'c, 'a> Uses<'c, 'a> {
     }
 
     fn push(&mut self, path: Path, access: Access, span: Span, text: String) {
+        let holds_fn = self.cx.t.tcx.holds_fn(self.cx.t.local(path.root).ty);
         self.out.push(Use {
             path,
             access,
@@ -391,6 +426,8 @@ impl<'c, 'a> Uses<'c, 'a> {
             text,
             lasting: self.lasting && access.is_borrow(),
             receiver: false,
+            callee: false,
+            holds_fn,
         });
     }
 
@@ -438,22 +475,24 @@ impl<'c, 'a> Uses<'c, 'a> {
     /// Copy); a place holding a reference lends what it points to, with
     /// the reference's mutability, or, for an argument passed as another
     /// reference type, with that one's (`&mut T` passed as `&T` lends
-    /// it shared).
-    fn value(&mut self, e: ExprId) {
+    /// it shared). A `&fn` passed as a `&mut fn` still lends it shared:
+    /// that function may run twice at a time.
+    pub(crate) fn value(&mut self, e: ExprId) {
         let ty = self.cx.t.ty(e);
-        if let Some((_, mutable)) = self.cx.t.tcx.pointee(ty)
+        if let Some(mutable) = self.cx.t.tcx.borrow_mutability(ty)
             && !matches!(self.cx.m.expr(e).kind, ExprKind::Ref(..))
         {
             let (mutable, boxes) = match self.cx.t.coercions.get(&e) {
                 Some(c) => {
-                    let (_, to_mut) = self.cx.t.tcx.pointee(c.to).expect("coerced to a reference");
-                    (to_mut, c.boxes as usize)
+                    let to_mut = self.cx.t.tcx.borrow_mutability(c.to);
+                    let to_mut = to_mut.expect("coerced to a reference");
+                    (mutable && to_mut, c.boxes as usize)
                 }
                 None => (mutable, 0),
             };
             let access = if mutable { Access::Mut } else { Access::Shared };
             if let Some(path) = self.cx.path_of(e) {
-                let text = format!("*{}", self.cx.place_text(e));
+                let text = self.cx.lent_text(e);
                 self.indices(e);
                 self.push(path.deref(1 + boxes), access, self.cx.span(e), text);
             } else {
@@ -550,6 +589,48 @@ impl<'c, 'a> Uses<'c, 'a> {
         }
     }
 
+    /// The function value that a call reads last and borrows until it
+    /// returns, `&mut` if it is `mutable`. For `h.cb(x)`, `callee` is `h`
+    /// and `field` is `cb`.
+    fn callee(&mut self, callee: ExprId, field: Option<Ident>, mutable: bool, span: Span) {
+        let access = if mutable { Access::Mut } else { Access::Shared };
+        let start = self.out.len();
+        let text = self.cx.callee_text(callee, field);
+        match self.cx.auto_deref_path(callee) {
+            Some(mut path) => {
+                self.indices(callee);
+                match field {
+                    Some(name) => path.steps.push(Step::Field(name.sym)),
+                    // What a borrowed function lends is one step further.
+                    None => {
+                        let ty = self.cx.t.tcx.auto_deref(self.cx.t.ty(callee));
+                        let lent = self.cx.t.tcx.borrow_mutability(ty).is_some();
+                        path = path.deref(usize::from(lent));
+                    }
+                }
+                self.push(path, access, span, text);
+            }
+            None => {
+                self.parts(callee);
+                let mut sources = vec![];
+                self.cx.receiver_sources(callee, &mut sources);
+                self.push_sources(start, sources, access, span, false);
+            }
+        }
+        for u in &mut self.out[start..] {
+            u.callee = u.lasting && u.span == span;
+        }
+    }
+
+    /// `callee` for the callee of a `Call`, unless the call is reported
+    /// already.
+    fn call_callee(&mut self, callee: ExprId) {
+        let tcx = &self.cx.t.tcx;
+        if let Some(f) = tcx.fn_ty(tcx.auto_deref(self.cx.t.ty(callee))) {
+            self.callee(callee, None, f.mutable, self.cx.span(callee));
+        }
+    }
+
     /// The scrutinee of `match`, `if let`, `while let` or a destructuring
     /// `let`. `&x` and `&mut x` borrow `x`; a reference lends its pointee;
     /// a place is moved if some pattern binds part of it by value, and
@@ -558,7 +639,13 @@ impl<'c, 'a> Uses<'c, 'a> {
         if let ExprKind::Ref(mutable, a) = self.cx.m.expr(scrut).kind {
             let access = if mutable { Access::Mut } else { Access::Shared };
             self.place_at(a, access, self.cx.span(scrut));
-        } else if self.cx.t.tcx.pointee(self.cx.t.ty(scrut)).is_some() {
+        } else if self
+            .cx
+            .t
+            .tcx
+            .borrow_mutability(self.cx.t.ty(scrut))
+            .is_some()
+        {
             self.value(scrut);
         } else if pats
             .iter()
@@ -608,6 +695,9 @@ impl<'c, 'a> Uses<'c, 'a> {
     /// that can become `e`'s value (in `&x`, a block tail, a branch or an
     /// arm) keep `lasting`; everything else is used up on the way.
     fn parts(&mut self, e: ExprId) {
+        if self.cx.t.fn_values.contains_key(&e) {
+            return;
+        }
         match &self.cx.m.expr(e).kind {
             ExprKind::Int(_)
             | ExprKind::Float(_)
@@ -620,6 +710,7 @@ impl<'c, 'a> Uses<'c, 'a> {
             | ExprKind::TypeArgs(..)
             | ExprKind::Type(_)
             | ExprKind::Error => {}
+            ExprKind::Closure(_) => self.captures(e),
             ExprKind::Ref(mutable, a) => {
                 let access = if *mutable {
                     Access::Mut
@@ -654,15 +745,16 @@ impl<'c, 'a> Uses<'c, 'a> {
                     u.arg(a, res.args());
                 }
                 if let Some(callee) = res.operand() {
-                    u.place(callee, Access::Read);
+                    u.call_callee(callee);
                 }
             }),
-            ExprKind::MethodCall(recv, _, args) => self.transient(|u| {
+            ExprKind::MethodCall(recv, name, args) => self.transient(|u| {
                 u.method_receiver(e, *recv);
                 let how = u.cx.method_args(e);
                 for &a in args {
                     u.arg(a, how);
                 }
+                u.field_callee(e, *recv, *name);
             }),
             ExprKind::Tuple(elems) | ExprKind::VecLit(elems) => self.transient(|u| {
                 for &el in elems {
@@ -730,6 +822,44 @@ impl<'c, 'a> Uses<'c, 'a> {
         }
     }
 
+    /// The variables that the closure `e` takes from outside: it holds
+    /// them, or borrows them, as its body needs.
+    fn captures(&mut self, e: ExprId) {
+        let Some(info) = self.cx.t.closures.get(&e) else {
+            return;
+        };
+        for c in &info.captures {
+            let local = self.cx.t.local(c.local);
+            let text = self.cx.name(local.name).to_string();
+            let path = Path {
+                root: c.local,
+                steps: vec![],
+            };
+            let lent = self.cx.t.tcx.borrow_mutability(local.ty);
+            let (path, access) = match (c.by, lent) {
+                (CaptureBy::Copy, Some(mutable)) => {
+                    let mutable = mutable && info.mutable;
+                    let access = if mutable { Access::Mut } else { Access::Shared };
+                    (path.deref(1), access)
+                }
+                (CaptureBy::Copy, None) => (path, Access::Read),
+                (CaptureBy::Ref, _) => (path, Access::Shared),
+                (CaptureBy::RefMut, _) => (path, Access::Mut),
+                (CaptureBy::Move, _) if self.cx.t.tcx.is_copy(local.ty) => (path, Access::Read),
+                (CaptureBy::Move, _) => (path, Access::Move),
+            };
+            self.push(path, access, c.span, text);
+        }
+    }
+
+    /// `callee` for the method call `call`, if it is `h.cb(x)`.
+    fn field_callee(&mut self, call: ExprId, recv: ExprId, name: Ident) {
+        if let Some(&MethodRes::Field { mutable, .. }) = self.cx.t.method.get(&call) {
+            let span = self.cx.span(recv).to(name.span);
+            self.callee(recv, Some(name), mutable, span);
+        }
+    }
+
     /// The receiver of the method call `call`, as the method takes it.
     fn method_receiver(&mut self, call: ExprId, recv: ExprId) {
         debug_assert!(matches!(
@@ -740,6 +870,10 @@ impl<'c, 'a> Uses<'c, 'a> {
         let Some(res) = self.cx.t.method.get(&call) else {
             return;
         };
+        // Not an argument: see `field_callee`.
+        if let MethodRes::Field { .. } = res {
+            return;
+        }
         match res.receiver(&self.cx.t) {
             Some(ReceiverKind::Value) => self.value(recv),
             Some(ReceiverKind::Ref) => self.receiver(recv, Access::Shared),
@@ -758,6 +892,15 @@ impl<'c, 'a> Uses<'c, 'a> {
 }
 
 impl Checker<'_> {
+    /// How messages write the callee of a call: `f`, `v[i]`, or `h.cb` with
+    /// the `field` `cb`.
+    pub(crate) fn callee_text(&self, callee: ExprId, field: Option<Ident>) -> String {
+        match field {
+            Some(name) => format!("{}.{}", self.base_text(callee), self.name(name.sym)),
+            None => self.place_text(callee),
+        }
+    }
+
     /// Whether `e` contains a `break` with a value that holds a reference
     /// and leaves `e`: one that isn't inside a loop body within `e`.
     fn breaks_with_ref(&self, e: ExprId) -> bool {
@@ -784,6 +927,8 @@ impl Checker<'_> {
                 self.t.tcx.contains_ref(self.t.ty(*v)) || self.breaks_with_ref(*v)
             }
             ExprKind::Break(None) => false,
+            // No `break` leaves a closure.
+            ExprKind::Closure(_) => false,
             ExprKind::Return(v) => v.is_some_and(|v| self.breaks_with_ref(v)),
             ExprKind::Ref(_, a)
             | ExprKind::Deref(a)
@@ -875,6 +1020,9 @@ impl AliasCheck<'_, '_> {
             | ExprKind::TypeArgs(..)
             | ExprKind::Type(_)
             | ExprKind::Error => {}
+            // Its body is a function of its own, and not checked yet:
+            // programs with closures are rejected.
+            ExprKind::Closure(_) => {}
             ExprKind::Ref(_, a)
             | ExprKind::Deref(a)
             | ExprKind::Field(a, _)
@@ -1024,9 +1172,10 @@ impl AliasCheck<'_, '_> {
     /// temporary.
     fn matched_place(&self, scrut: ExprId) -> Vec<Source> {
         let mut sources = vec![];
+        let ty = self.cx.t.ty(scrut);
         match self.cx.m.expr(scrut).kind {
             ExprKind::Ref(_, a) => self.cx.place_sources(a, &mut sources),
-            _ if self.cx.t.tcx.pointee(self.cx.t.ty(scrut)).is_some() => {
+            _ if self.cx.t.tcx.borrow_mutability(ty).is_some() => {
                 self.cx.ref_sources(scrut, &mut sources)
             }
             _ => self.cx.place_sources(scrut, &mut sources),
@@ -1042,13 +1191,19 @@ impl AliasCheck<'_, '_> {
             // Variants hold no references, so their arguments can't
             // conflict.
             CallRes::Variant(..) => return,
-            // Reported already. A callee gets a type once values can be
-            // called, and then its arguments are checked here.
+            // Reported already.
             CallRes::Unresolved => return,
             CallRes::Expr(callee) if self.cx.t.ty(callee) == Ty::ERROR => return,
             CallRes::Expr(_) => {}
         }
-        let per_arg = self.arg_uses(args, res.args()).collect();
+        let mut per_arg: Vec<Vec<Use>> = self.arg_uses(args, res.args()).collect();
+        // A function value is read after the arguments, and borrowed until
+        // it returns.
+        if let Some(callee) = res.operand() {
+            let mut uses = Uses::new(self.cx);
+            uses.call_callee(callee);
+            per_arg.push(uses.out);
+        }
         let name = self.cx.place_text(callee);
         self.check_call(&name, per_arg);
     }
@@ -1084,12 +1239,16 @@ impl AliasCheck<'_, '_> {
             per_arg.push(uses.out);
         }
         per_arg.extend(self.arg_uses(args, res.args()));
+        let mut uses = Uses::new(self.cx);
+        uses.field_callee(e, recv, *name);
+        per_arg.push(uses.out);
         let callee = self.cx.name(name.sym);
         // Only for the message.
         let callee = match res {
             MethodRes::MemSwap | MethodRes::MemReplace | MethodRes::MemTake => {
                 format!("std.mem.{callee}")
             }
+            MethodRes::Field { .. } => self.cx.callee_text(recv, Some(*name)),
             _ => callee.to_string(),
         };
         self.check_call(&callee, per_arg);
@@ -1161,7 +1320,7 @@ impl AliasCheck<'_, '_> {
                 mutable
             }
             _ => {
-                let (_, mutable) = self.cx.t.tcx.pointee(self.cx.t.ty(scrut))?;
+                let mutable = self.cx.t.tcx.borrow_mutability(self.cx.t.ty(scrut))?;
                 self.cx.ref_sources(scrut, &mut sources);
                 mutable
             }
@@ -1320,9 +1479,21 @@ fn call_conflict(callee: &str, a: &Use, b: &Use) -> Diagnostic {
         }
         _ => format!("{} borrow of `{at}` here", kind(a.access)),
     };
+    let label = if b.callee {
+        format!("calling it borrows it as {}", kind(b.access))
+    } else {
+        label
+    };
     let d = Diagnostic::error("E0303", msg)
         .primary(b.span, label)
         .secondary(a.span, first_label);
+    if b.callee {
+        return d.note(if b.access == Access::Mut {
+            format!("a function that changes what it holds, like `{callee}`, must not be reachable through its own arguments")
+        } else {
+            format!("the call could change or free `{callee}` while it runs")
+        });
+    }
     if compound && a.receiver {
         return d
             .note(format!(
@@ -1332,12 +1503,19 @@ fn call_conflict(callee: &str, a: &Use, b: &Use) -> Diagnostic {
                 "compute the right side into a variable first: `let x = ...`, then `{at} {callee} x`"
             ));
     }
+    let callee = if callee.starts_with("this value") {
+        // The function has no name: `make()(&x)`.
+        "the function".to_string()
+    } else {
+        format!("`{callee}`")
+    };
     let d = d.note(format!(
-        "the borrows passed to `{callee}` last until it returns"
+        "the borrows passed to {callee} last until it returns"
     ));
+    let copies = |h: &String| h.contains("copy") && (a.holds_fn || b.holds_fn);
     match call_hint(a, b) {
-        Some(h) => d.hint(h),
-        None => d,
+        Some(h) if !copies(&h) => d.hint(h),
+        Some(_) | None => d,
     }
 }
 
@@ -1492,6 +1670,10 @@ fn arm_conflict(held: &Held, text: &str, u: &Use) -> Diagnostic {
             }
         };
         (note, hint)
+    };
+    let hint = match hint.split_once(", or move a copy") {
+        Some((rest, _)) if u.holds_fn => rest.to_string(),
+        _ => hint,
     };
     Diagnostic::error("E0304", msg)
         .primary(u.span, label)

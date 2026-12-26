@@ -12,8 +12,8 @@ use crate::format::parse_format;
 use crate::generics::TypeRef;
 use crate::infer::Site;
 use crate::{
-    AdtKind, Bound, Builtin, BuiltinEnum, Coercion, FmtPiece, FnId, Res, StringMethod, TemplateId,
-    Ty, TyKind,
+    AdtKind, Bound, Builtin, BuiltinEnum, Coercion, FmtPiece, FnId, FnTy, Res, StringMethod,
+    TemplateId, Ty, TyKind, VecMethod,
 };
 
 /// See `Checker::place_mutability`.
@@ -30,8 +30,7 @@ impl Checker<'_> {
     /// can't be declared with `var`, so they have to be copied into one.
     pub(crate) fn immutable_hint(&self, l: LocalId) -> String {
         let name = self.name(self.t.local(l).name).to_string();
-        let is_param = self.t.fns.iter().any(|f| f.params.contains(&l));
-        match (is_param, name.as_str()) {
+        match (self.is_param(l), name.as_str()) {
             (true, "self") => {
                 "`self` can't be declared with `var`; copy it into one first: `var s = self`"
                     .to_string()
@@ -41,6 +40,11 @@ impl Checker<'_> {
             ),
             (false, _) => "declare it with `var` to make it mutable".to_string(),
         }
+    }
+
+    /// Whether `l` is a parameter of a function or a closure.
+    pub(crate) fn is_param(&self, l: LocalId) -> bool {
+        self.closure_params.contains(&l) || self.t.fns.iter().any(|f| f.params.contains(&l))
     }
 
     /// Checks `e` with no expected type.
@@ -99,7 +103,7 @@ impl Checker<'_> {
                 self.t.tcx.intern(TyKind::Tuple(tys))
             }
             ExprKind::Try(a) => self.try_expr(e, *a),
-            ExprKind::Index(base, index) => self.index_expr(e, *base, *index),
+            ExprKind::Index(base, index) => self.index_expr(e, *base, *index, expected),
             ExprKind::VecLit(elems) => self.vec_lit(e, elems, expected),
             ExprKind::TupleField(base, index, index_span) => {
                 let base_ty = self.expr(*base);
@@ -125,6 +129,21 @@ impl Checker<'_> {
                         return Ty::ERROR;
                     }
                     let ty = self.decl_ty(owner);
+                    let (_, def) = self.t.tcx.adt_of(ty).unzip();
+                    let variant = def.is_some_and(|def| def.variant_index(name.sym).is_some());
+                    if !variant && let Some(id) = self.method_of(ty, name.sym) {
+                        self.t.expr_ty[base.0 as usize] = Ty::UNIT;
+                        let what = format!(
+                            "function `{}.{}`",
+                            self.decl_name(owner),
+                            self.name(name.sym)
+                        );
+                        let known = match owner {
+                            TypeRef::Ty(ty) => self.type_args_of(ty),
+                            TypeRef::Template(_) => vec![],
+                        };
+                        return self.fn_value(e, id, name.span, what, known, expected);
+                    }
                     if self.is_enum(ty) {
                         self.t.expr_ty[base.0 as usize] = Ty::UNIT;
                         return self.qualified_variant(e, owner, *name, None, expected);
@@ -132,6 +151,9 @@ impl Checker<'_> {
                     if let Some((name, _)) = self.bracketed(*base) {
                         return self.type_args_as_value(name, self.span(*base));
                     }
+                }
+                if self.builtin_method_value(*base, *name) {
+                    return Ty::ERROR;
                 }
                 let base_ty = self.expr(*base);
                 let base_ty = self.t.tcx.auto_deref(base_ty);
@@ -150,6 +172,16 @@ impl Checker<'_> {
                 );
                 let d = Diagnostic::error("E0224", msg).primary(name.span, "unknown field");
                 let d = self.unknown_field_hint(d, *base, base_ty, name.sym);
+                let d = match expected {
+                    // `each(p.area)`: the method with its `p` in it.
+                    Some(t)
+                        if self.t.tcx.fn_ty(t).is_some()
+                            && self.method_of(base_ty, name.sym).is_some() =>
+                    {
+                        d.hint("to pass it as a function, call it in a closure: `fn() => ...`")
+                    }
+                    _ => d,
+                };
                 self.err(d);
                 Ty::ERROR
             }
@@ -192,13 +224,14 @@ impl Checker<'_> {
             ExprKind::Break(value) => self.break_expr(span, *value),
             ExprKind::Continue => {
                 if self.loops.is_empty() {
-                    self.err(
-                        Diagnostic::error("E0209", "`continue` outside of a loop")
-                            .primary(span, ""),
-                    );
+                    let d = Diagnostic::error("E0209", "`continue` outside of a loop")
+                        .primary(span, "");
+                    let d = self.loop_outside_note(d);
+                    self.err(d);
                 }
                 Ty::NEVER
             }
+            ExprKind::Return(value) if self.returns_open() => self.open_return(*value, span),
             ExprKind::Return(value) => {
                 let ret = self.ret_ty;
                 match value {
@@ -211,9 +244,10 @@ impl Checker<'_> {
                 }
                 Ty::NEVER
             }
+            ExprKind::Closure(c) => self.closure(e, c, expected),
             ExprKind::TypeArgs(base, items) => {
-                if let Some((name, _)) = self.bracketed(e) {
-                    return self.type_args_as_value(name, span);
+                if let Some((name, items)) = self.bracketed(e) {
+                    return self.bracketed_value(e, name, &items, expected);
                 }
                 self.expr(*base);
                 self.check_args_only(items);
@@ -569,7 +603,7 @@ impl Checker<'_> {
     /// `&mut self`, functions `&mut T`.
     pub(crate) fn behind_ref_hint(&self, e: ExprId) -> String {
         let root = self.place_root(e);
-        let is_param = root.is_some_and(|l| self.t.fns.iter().any(|f| f.params.contains(&l)));
+        let is_param = root.is_some_and(|l| self.is_param(l));
         match root {
             Some(l) if is_param && self.name(self.t.local(l).name) == "self" => {
                 "take `&mut self` to modify the value in a method".to_string()
@@ -585,10 +619,27 @@ impl Checker<'_> {
     /// `&a` or `&mut a`. The expected pointee type flows into `a`, so
     /// `f(&1)` works for an `&u8` parameter. `&mut` needs a place that may
     /// be mutated (E0302); a value that isn't a place is borrowed from a
-    /// temporary.
+    /// temporary. A borrowed function can't be borrowed again (E0310):
+    /// through a reference to it, another could take its place.
     fn ref_expr(&mut self, mutable: bool, a: ExprId, expected: Option<Ty>) -> Ty {
-        let hint = expected.and_then(|t| self.t.tcx.pointee(t)).map(|(t, _)| t);
+        let hint = match expected.and_then(|t| self.t.tcx.fn_ty(t)) {
+            // `&f` is passed as a `&fn(..)`.
+            Some(f) if f.borrowed => Some(self.t.tcx.intern_fn(FnTy {
+                borrowed: false,
+                ..f
+            })),
+            _ => expected.and_then(|t| self.t.tcx.pointee(t)).map(|(t, _)| t),
+        };
         let ty = self.expr_with(a, hint);
+        if self.t.tcx.fn_ty(ty).is_some_and(|f| f.borrowed) {
+            let label = format!("this is a `{}` already", self.ty_name(ty));
+            self.err(
+                Diagnostic::error("E0310", "a reference can't point to a borrowed function")
+                    .primary(self.span(a), label)
+                    .hint("a borrowed function is used and passed on as it is, without `&`"),
+            );
+            return Ty::ERROR;
+        }
         if mutable {
             self.check_mut_borrow(a, false);
         }
@@ -845,7 +896,9 @@ impl Checker<'_> {
             .and_then(|cx| cx.break_ty.filter(|t| *t != Ty::NEVER).or(cx.expected));
         let value_ty = value.map(|v| self.expr_with(v, hint)).unwrap_or(Ty::UNIT);
         let Some(cx) = self.loops.last() else {
-            self.err(Diagnostic::error("E0209", "`break` outside of a loop").primary(span, ""));
+            let d = Diagnostic::error("E0209", "`break` outside of a loop").primary(span, "");
+            let d = self.loop_outside_note(d);
+            self.err(d);
             return Ty::NEVER;
         };
         if value.is_some() && cx.kind != LoopKind::Loop {
@@ -905,16 +958,12 @@ impl Checker<'_> {
                 self.t.res.insert(e, Res::Local(l));
                 self.t.local(l).ty
             }
-            Some(_) => {
-                let msg = format!(
-                    "`{}` is a function and cannot be used as a value yet",
-                    self.name(sym)
-                );
-                self.err(
-                    Diagnostic::error("E0207", msg)
-                        .primary(span, "")
-                        .hint("did you mean to call it?"),
-                );
+            Some(Res::Fn(id)) => {
+                let what = format!("function `{}`", self.name(sym));
+                self.fn_value(e, id, span, what, vec![], expected)
+            }
+            Some(Res::Builtin(_)) => {
+                self.builtin_as_value(sym, span);
                 Ty::ERROR
             }
             None => {
@@ -926,6 +975,108 @@ impl Checker<'_> {
                 self.err(d);
                 Ty::ERROR
             }
+        }
+    }
+
+    /// E0207 for the built-in function `sym` used as a value.
+    fn builtin_as_value(&mut self, sym: Symbol, span: Span) {
+        let msg = format!(
+            "`{}` is a built-in function and cannot be used as a value",
+            self.name(sym)
+        );
+        self.err(
+            Diagnostic::error("E0207", msg)
+                .primary(span, "")
+                .hint("did you mean to call it?"),
+        );
+    }
+
+    /// E0207 for `String.len` and the like, a method of a built-in type
+    /// used as a value. False if `base.name` isn't one.
+    fn builtin_method_value(&mut self, base: ExprId, name: Ident) -> bool {
+        let method = self.name(name.sym).to_string();
+        let owner = if self.is_builtin_name(base, "String") {
+            (method == "new" || StringMethod::named(&method).is_some()).then_some("String")
+        } else if self.is_builtin_name(base, "Vec") {
+            (method == "new" || VecMethod::named(&method).is_some()).then_some("Vec")
+        } else if self.is_builtin_name(base, "Box") {
+            matches!(method.as_str(), "new" | "into_inner").then_some("Box")
+        } else {
+            None
+        };
+        let Some(owner) = owner else {
+            return false;
+        };
+        let msg = format!("`{owner}.{method}` is built in and cannot be used as a value");
+        let span = self.span(base).to(name.span);
+        self.err(
+            Diagnostic::error("E0207", msg)
+                .primary(span, "")
+                .hint("write a function that calls it, and use that as the value"),
+        );
+        true
+    }
+
+    /// The function `id` as a value, written as `e`: `double`, `id[int]` or
+    /// `Shape.area`. A method takes its receiver as the first argument. For
+    /// a generic function, `known` are its first type arguments; the others
+    /// come from the expected type. The value takes the expected kind of
+    /// function: nothing is captured, so every kind will do.
+    pub(crate) fn fn_value(
+        &mut self,
+        e: ExprId,
+        id: FnId,
+        span: Span,
+        what: String,
+        known: Vec<Ty>,
+        expected: Option<Ty>,
+    ) -> Ty {
+        let info = self.t.fn_info(id).clone();
+        let mut sig = info.sig.params;
+        sig.push(info.sig.ret);
+        // Its declaration is wrong, and reported.
+        if sig.contains(&Ty::ERROR) {
+            return Ty::ERROR;
+        }
+        let mut ty = self.t.tcx.intern(TyKind::Fn {
+            mutable: false,
+            sig,
+        });
+        if !info.generics.is_empty() {
+            let own = self.fn_own_params(id);
+            let from_impl = info.generics.len() - own;
+            let site = Site {
+                e,
+                span,
+                what,
+                example: self.fn_example(id),
+                generics: info.generics.clone(),
+                from_impl,
+                known,
+                operands: vec![],
+                ret: ty,
+                broken: false,
+            };
+            let Some(args) = self.infer(site, expected) else {
+                return Ty::ERROR;
+            };
+            let map = info.generics.into_iter().zip(args.iter().copied());
+            ty = self.t.tcx.subst(ty, &map.collect());
+            self.t.type_args.insert(e, args);
+        }
+        self.t.fn_values.insert(e, id);
+        match expected {
+            Some(expected) if self.same_sig(ty, expected) => expected,
+            _ => ty,
+        }
+    }
+
+    /// Whether `a` and `b` are function types of any kind that take and
+    /// return the same types.
+    pub(crate) fn same_sig(&self, a: Ty, b: Ty) -> bool {
+        match (self.t.tcx.fn_ty(a), self.t.tcx.fn_ty(b)) {
+            (Some(a), Some(b)) => a.params == b.params && a.ret == b.ret,
+            _ => false,
         }
     }
 
@@ -943,14 +1094,13 @@ impl Checker<'_> {
             return ty;
         }
         let ExprKind::Name(sym) = self.m.expr(callee).kind else {
-            self.check_args_only(args);
-            self.err(
-                Diagnostic::error("E0214", "this expression cannot be called").primary(span, ""),
-            );
-            return Ty::ERROR;
+            return self.call_value(call, callee, args);
         };
-        self.t.expr_ty[callee.0 as usize] = Ty::UNIT;
         let res = self.lookup(sym);
+        if let Some(Res::Local(_)) = res {
+            return self.call_value(call, callee, args);
+        }
+        self.t.expr_ty[callee.0 as usize] = Ty::UNIT;
         if res.is_none() {
             if let Some((ty, vi)) = self.expected_variant(expected, sym) {
                 return self.variant_ctor(call, TypeRef::Ty(ty), vi, Some(args), span, expected);
@@ -970,12 +1120,7 @@ impl Checker<'_> {
                 self.err(d);
                 Ty::ERROR
             }
-            Some(Res::Local(_)) => {
-                self.check_args_only(args);
-                let msg = format!("`{}` is a variable, not a function", self.name(sym));
-                self.err(Diagnostic::error("E0214", msg).primary(span, "not a function"));
-                Ty::ERROR
-            }
+            Some(Res::Local(_)) => unreachable!("a value"),
             Some(Res::Fn(id)) => {
                 self.t.res.insert(callee, Res::Fn(id));
                 let what = format!("function `{}`", self.name(sym));
@@ -985,6 +1130,83 @@ impl Checker<'_> {
                 self.t.res.insert(callee, Res::Builtin(b));
                 self.builtin_call(call, b, sym, args)
             }
+        }
+    }
+
+    /// The call `callee(args)` of a function value: `f`, `v[i]`,
+    /// `(h.cb)`, `make()`. It is found through references and boxes, like
+    /// a method's receiver. E0214 if the callee isn't a function.
+    fn call_value(&mut self, call: ExprId, callee: ExprId, args: &[ExprId]) -> Ty {
+        let ty = self.expr(callee);
+        let Some(f) = self.t.tcx.fn_ty(self.t.tcx.auto_deref(ty)) else {
+            // From here on, the callee is an error, so that the ownership
+            // checks don't look at the call.
+            self.t.expr_ty[callee.0 as usize] = Ty::ERROR;
+            self.check_args_only(args);
+            if ty != Ty::ERROR {
+                let d = match self.m.expr(callee).kind {
+                    ExprKind::Name(sym) => {
+                        let msg = format!("`{}` is a variable, not a function", self.name(sym));
+                        Diagnostic::error("E0214", msg).primary(self.span(callee), "not a function")
+                    }
+                    _ => Diagnostic::error("E0214", "this expression cannot be called").primary(
+                        self.span(callee),
+                        format!("this is a `{}`, not a function", self.ty_name(ty)),
+                    ),
+                };
+                self.err(d);
+            }
+            return Ty::ERROR;
+        };
+        let what = match self.is_place_form(callee) {
+            true => format!("function `{}`", self.place_text(callee)),
+            false => "this function".to_string(),
+        };
+        self.check_call_args(call, &what, &f.params, args);
+        if f.mutable {
+            self.check_mut_callee(callee, None);
+        }
+        f.ret
+    }
+
+    /// E0302 if the `mut fn` or `&mut fn` that `callee` leads to can't be
+    /// called there: that changes it, so it must not be behind a `&`, and
+    /// one that a variable owns needs a `var`. For `h.cb(x)`, `callee` is
+    /// `h` and `field` is `cb`.
+    pub(crate) fn check_mut_callee(&mut self, callee: ExprId, field: Option<Ident>) {
+        let ty = self.t.ty(callee);
+        let text = self.callee_text(callee, field);
+        let span = match field {
+            Some(name) => self.span(callee).to(name.span),
+            None => self.span(callee),
+        };
+        let place = match self.t.tcx.deref_mutability(ty) {
+            Some(mutable) => PlaceMut::BehindRef(mutable && !self.behind_shared(callee)),
+            None => self.place_mutability(callee),
+        };
+        // A `&mut fn` may be called from any variable that holds it.
+        let borrowed = field.is_none()
+            && (self.t.tcx.fn_ty(self.t.tcx.auto_deref(ty))).is_some_and(|f| f.borrowed);
+        match place {
+            PlaceMut::Local(l) if !borrowed && !self.t.local(l).mutable => {
+                let msg =
+                    format!("cannot call `{text}`, a `mut fn`, as it is not declared as mutable");
+                let d = Diagnostic::error("E0302", msg)
+                    .primary(span, "calling it may change what it holds")
+                    .secondary(self.t.local(l).span, "declared here")
+                    .hint(self.immutable_hint(l));
+                self.err(d);
+            }
+            PlaceMut::BehindRef(false) => {
+                let msg = format!(
+                    "cannot call `{text}`, a function that may change what it holds, behind a `&` reference"
+                );
+                let d = Diagnostic::error("E0302", msg)
+                    .primary(span, "calling it needs unshared access")
+                    .hint(self.behind_ref_hint(callee));
+                self.err(d);
+            }
+            PlaceMut::NotPlace | PlaceMut::Local(_) | PlaceMut::BehindRef(true) => {}
         }
     }
 
@@ -1003,6 +1225,7 @@ impl Checker<'_> {
         let types = items.iter().all(|&i| self.looks_like_type(i));
         let text = self.name(name.sym).to_string();
         let id = match self.lookup(name.sym) {
+            // `f[0](x)`: a function has no elements.
             Some(Res::Fn(id)) => id,
             Some(Res::Local(_)) => return None,
             Some(Res::Builtin(_)) if types => {
@@ -1045,7 +1268,17 @@ impl Checker<'_> {
         // Recorded even if the type arguments are wrong, so that `&` in the
         // arguments counts as a call argument (E0310).
         self.t.res.insert(callee, Res::Fn(id));
-        let known = if arity == items.len() {
+        let known = self.fn_type_args(callee, id, items);
+        let what = format!("function `{text}`");
+        Some(self.call_fn(call, id, name.span, what, known, args, expected))
+    }
+
+    /// The type arguments `items` of the function `id`, written as `e`:
+    /// `f[int]`. E0236 if their number is wrong; all are `Ty::ERROR` then.
+    fn fn_type_args(&mut self, e: ExprId, id: FnId, items: &[ExprId]) -> Vec<Ty> {
+        let text = self.name(self.t.fn_info(id).name).to_string();
+        let arity = self.t.fn_info(id).generics.len();
+        if arity == items.len() {
             items.iter().map(|&i| self.type_arg(i)).collect()
         } else {
             let msg = match arity {
@@ -1059,25 +1292,43 @@ impl Checker<'_> {
             let d = Diagnostic::error("E0236", msg);
             self.err(match arity {
                 0 => d
-                    .primary(self.span(callee), "unexpected type arguments")
+                    .primary(self.span(e), "unexpected type arguments")
                     .hint(format!("write just `{text}`")),
-                _ => d.primary(self.span(callee), format!("expected {}", count(arity))),
+                _ => d.primary(self.span(e), format!("expected {}", count(arity))),
             });
             vec![Ty::ERROR; arity]
+        }
+    }
+
+    /// `e`, which is `name[items]` where `name` isn't a variable, as a
+    /// value: a function with type arguments, or an error.
+    pub(crate) fn bracketed_value(
+        &mut self,
+        e: ExprId,
+        name: Ident,
+        items: &[ExprId],
+        expected: Option<Ty>,
+    ) -> Ty {
+        let Some(Res::Fn(id)) = self.lookup(name.sym) else {
+            return self.type_args_as_value(name, self.span(e));
         };
-        let what = format!("function `{text}`");
-        Some(self.call_fn(call, id, name.span, what, known, args, expected))
+        self.type_exprs.insert(e);
+        let known = self.fn_type_args(e, id, items);
+        if known.is_empty() || known.contains(&Ty::ERROR) {
+            return Ty::ERROR;
+        }
+        let what = format!("function `{}`", self.name(name.sym));
+        self.fn_value(e, id, name.span, what, known, expected)
     }
 
     /// `name[..]`, where `name` isn't a variable, used as a value.
     pub(crate) fn type_args_as_value(&mut self, name: Ident, span: Span) -> Ty {
         let text = self.name(name.sym).to_string();
-        let d = if let Some(Res::Fn(_) | Res::Builtin(_)) = self.lookup(name.sym) {
-            let msg = format!("`{text}` is a function and cannot be used as a value yet");
-            Diagnostic::error("E0207", msg)
-                .primary(span, "")
-                .hint("did you mean to call it?")
-        } else if self.type_by_name.contains_key(&name.sym)
+        if let Some(Res::Builtin(_)) = self.lookup(name.sym) {
+            self.builtin_as_value(name.sym, span);
+            return Ty::ERROR;
+        }
+        let d = if self.type_by_name.contains_key(&name.sym)
             || crate::check::is_builtin_type_name(&text)
         {
             let msg = format!("`{text}` is a type and cannot be used as a value");
@@ -1116,22 +1367,7 @@ impl Checker<'_> {
         let broken = !self.check_arg_count(call, &what, params, args);
         let own = self.fn_own_params(id);
         let from_impl = info.generics.len() - own;
-        let example = match info.owner {
-            None => {
-                let ints = vec!["int"; own].join(", ");
-                Some(format!("{}[{ints}](..)", self.name(info.name)))
-            }
-            // A method can only have its own parameters inferred.
-            Some(_) if own > 0 => None,
-            Some(owner) => match self.decl_of(owner) {
-                Some(TypeRef::Template(t)) => Some(format!(
-                    "{}.{}(..)",
-                    self.type_example(t),
-                    self.name(info.name)
-                )),
-                Some(TypeRef::Ty(_)) | None => None,
-            },
-        };
+        let example = self.fn_example(id).map(|f| format!("{f}(..)"));
         let site = Site {
             e: call,
             span,
@@ -1155,6 +1391,27 @@ impl Checker<'_> {
         let ret = self.t.tcx.subst(info.sig.ret, &map.collect());
         self.t.type_args.insert(call, type_args);
         ret
+    }
+
+    /// `f[int]` or `Stack[int].new`: how to write the generic function `id`
+    /// with its type arguments, if it can be.
+    fn fn_example(&self, id: FnId) -> Option<String> {
+        let info = self.t.fn_info(id);
+        let own = self.fn_own_params(id);
+        match info.owner {
+            None => {
+                let ints = vec!["int"; own].join(", ");
+                Some(format!("{}[{ints}]", self.name(info.name)))
+            }
+            // A method can only have its own parameters inferred.
+            Some(_) if own > 0 => None,
+            Some(owner) => match self.decl_of(owner) {
+                Some(TypeRef::Template(t)) => {
+                    Some(format!("{}.{}", self.type_example(t), self.name(info.name)))
+                }
+                Some(TypeRef::Ty(_)) | None => None,
+            },
+        }
     }
 
     /// E0203 if a call doesn't have an argument for each of `params`.
@@ -1212,6 +1469,12 @@ impl Checker<'_> {
     /// may be passed as a different reference type (see `ref_coercion`);
     /// the conversion is recorded for lowering.
     pub(crate) fn coerce_arg(&mut self, a: ExprId, ty: Ty, param: Ty) -> bool {
+        // A named function whose parameter type wasn't known when it was
+        // checked takes its kind now.
+        if self.t.fn_values.contains_key(&a) && self.same_sig(ty, param) {
+            self.t.expr_ty[a.0 as usize] = param;
+            return true;
+        }
         if let Some(boxes) = self.ref_coercion(ty, param, false) {
             self.t.coercions.insert(a, Coercion { boxes, to: param });
             return true;
@@ -1239,11 +1502,29 @@ impl Checker<'_> {
     /// reference to its contents (`&Box[T]` to `&T`, `&mut Box[T]` to
     /// `&mut T` or `&T`), through any number of boxes. With
     /// `ignore_mutability`, also `&T` to `&mut T`, for the error message.
+    ///
+    /// A reference to a function becomes a borrowed function: a `&` or
+    /// `&mut` to a `fn` a `&fn` or `&mut fn`, but only a `&mut` to a
+    /// `mut fn` a `&mut fn`, and never a `&fn`, which could run twice at a
+    /// time.
     fn ref_coercion(&self, found: Ty, expected: Ty, ignore_mutability: bool) -> Option<u32> {
         if found == expected {
             return None;
         }
         let (mut inner, from_mut) = self.t.tcx.pointee(found)?;
+        if let Some(to) = self.t.tcx.fn_ty(expected)
+            && to.borrowed
+            && !ignore_mutability
+        {
+            let mut boxes = 0;
+            while let Some(contents) = self.t.tcx.box_inner(inner) {
+                inner = contents;
+                boxes += 1;
+            }
+            let from = self.t.tcx.fn_ty(inner).filter(|f| !f.borrowed)?;
+            let allowed = !from.mutable || (from_mut && to.mutable);
+            return (allowed && self.same_sig(inner, expected)).then_some(boxes);
+        }
         let (target, to_mut) = self.t.tcx.pointee(expected)?;
         if to_mut && !from_mut && !ignore_mutability {
             return None;

@@ -112,18 +112,18 @@ pub enum CallRes {
     Builtin(Builtin),
     /// A name that can't be called, which is reported already.
     Unresolved,
-    /// Any other expression: the call would be to its value. Nothing has
-    /// a value that can be called yet, so the type checker rejects these
-    /// (E0214) without checking the callee.
+    /// Any other expression: calls the function that is its value. The
+    /// callee has the type `Ty::ERROR` if it can't be called, which is
+    /// reported already.
     Expr(ExprId),
 }
 
 impl CallRes {
     pub fn args(self) -> ArgUse {
         match self {
-            CallRes::Fn(_) => ArgUse::Params,
+            CallRes::Fn(_) | CallRes::Expr(_) => ArgUse::Params,
             CallRes::Builtin(b) => b.args(),
-            CallRes::Variant(..) | CallRes::Unresolved | CallRes::Expr(_) => ArgUse::Owned,
+            CallRes::Variant(..) | CallRes::Unresolved => ArgUse::Owned,
         }
     }
 
@@ -189,6 +189,14 @@ pub enum MethodRes {
     /// receiver (which is moved) holds, or else `None`, dropping what the
     /// other variant holds.
     VariantToOption(u32),
+    /// `h.cb(args)`: calls the function in the field with this index of the
+    /// struct `h`, found through any references and boxes. `h` isn't an
+    /// argument: the function is read, where it is, after the arguments.
+    Field {
+        index: u32,
+        /// Whether it is a `mut fn`, which needs `h.cb` unshared.
+        mutable: bool,
+    },
 }
 
 impl MethodRes {
@@ -200,6 +208,9 @@ impl MethodRes {
             MethodRes::String(m) => Some(m.receiver()),
             MethodRes::Vec(m) => Some(m.receiver()),
             MethodRes::Clone | MethodRes::IsVariant(_) => Some(ReceiverKind::Ref),
+            // Its field is only borrowed.
+            MethodRes::Field { mutable: false, .. } => Some(ReceiverKind::Ref),
+            MethodRes::Field { mutable: true, .. } => Some(ReceiverKind::RefMut),
             MethodRes::Cast(_)
             | MethodRes::Unwrap
             | MethodRes::UnwrapOr
@@ -223,7 +234,8 @@ impl MethodRes {
             | MethodRes::MemReplace
             | MethodRes::MemTake
             | MethodRes::String(_)
-            | MethodRes::Vec(_) => ArgUse::Params,
+            | MethodRes::Vec(_)
+            | MethodRes::Field { .. } => ArgUse::Params,
             MethodRes::BoxNew | MethodRes::BoxInner | MethodRes::UnwrapOr => ArgUse::Owned,
             MethodRes::Cast(_)
             | MethodRes::Clone
@@ -395,13 +407,66 @@ impl VecMethod {
 /// `&mut T` to `&T`, and through boxes, `&Box[T]` to `&T` and
 /// `&mut Box[T]` to `&mut T` or `&T`. The argument is passed as a
 /// reborrow of the place it points to, with `boxes` more dereferences:
-/// `&*r`, `&**l` for `l: &Box[T]`.
+/// `&*r`, `&**l` for `l: &Box[T]`. A reference to a function becomes a
+/// borrowed function in the same way: `&f` a `&fn(..)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Coercion {
     /// How many boxes to look through after the reference.
     pub boxes: u32,
-    /// The parameter type: `&T` or `&mut T`.
+    /// The parameter type: `&T`, `&mut T`, `&fn(..)` or `&mut fn(..)`.
     pub to: Ty,
+}
+
+/// What the type checker finds out about a closure.
+#[derive(Clone, Debug)]
+pub struct ClosureInfo {
+    /// One for each parameter. A `_` has one too, which nothing uses.
+    pub params: Vec<LocalId>,
+    pub ret: Ty,
+    /// Whether the body changes something it reaches from a capture, or
+    /// may change it: then the closure is a `mut fn` or `&mut fn`.
+    pub mutable: bool,
+    pub mode: ClosureMode,
+    /// In the order of their first use in the body. What a closure inside
+    /// this one captures from outside of both is captured by both.
+    pub captures: Vec<Capture>,
+    /// A variable declared at a smaller depth (see `LocalInfo::depth`) is
+    /// a capture; the others are the closure's own.
+    pub depth: u32,
+}
+
+/// How a closure holds its captures.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClosureMode {
+    /// It borrows them: it is passed straight to a call that takes a
+    /// `&fn(..)` or `&mut fn(..)`, and gone when the call returns.
+    Borrow,
+    /// It owns them, so it can be stored and returned.
+    Own,
+}
+
+/// A variable outside of a closure that its body uses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Capture {
+    pub local: LocalId,
+    pub by: CaptureBy,
+    /// The first use; for `RefMut`, the first change.
+    pub span: Span,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaptureBy {
+    /// The value is copied in: it is Copy and only read, or it is a
+    /// reference or a borrowed function.
+    Copy,
+    /// The closure holds a `&` to the variable. Only in `Borrow` mode, as
+    /// is `RefMut`.
+    Ref,
+    /// The closure holds a `&mut` to the variable.
+    RefMut,
+    /// The variable is moved in, or copied if it is Copy; the body changes
+    /// the closure's own. Only in `Own` mode.
+    Move,
 }
 
 #[derive(Clone, Debug)]
@@ -410,6 +475,8 @@ pub struct LocalInfo {
     pub ty: Ty,
     pub mutable: bool,
     pub span: Span,
+    /// The number of closures around the declaration.
+    pub depth: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -465,7 +532,14 @@ pub struct Tables {
     pub fmt: HashMap<ExprId, Vec<FmtPiece>>,
     /// The type arguments of each call of a generic function or method,
     /// in the order of `FnInfo::generics`, by the `Call` or `MethodCall`.
+    /// For a generic function used as a value, by its key in `fn_values`.
     pub type_args: HashMap<ExprId, Vec<Ty>>,
+    /// Functions and methods used as values: `double`, `id[int]` or
+    /// `Shape.area`, by the whole expression. Its type is a `Fn`, or a
+    /// `FnRef` where one is expected.
+    pub fn_values: HashMap<ExprId, FnId>,
+    /// What is known about each closure, by the literal.
+    pub closures: HashMap<ExprId, ClosureInfo>,
     pub main_fn: Option<FnId>,
 }
 
@@ -495,8 +569,6 @@ impl Tables {
             // Also for `f[int]`, a function with type arguments.
             Some(&Res::Fn(id)) => CallRes::Fn(id),
             Some(&Res::Builtin(b)) => CallRes::Builtin(b),
-            // Not reached yet: calling a variable is E0214, and the type
-            // checker doesn't record what the name is.
             Some(Res::Local(_)) => CallRes::Expr(callee),
             None => match m.expr(callee).kind {
                 ExprKind::Name(_) => CallRes::Unresolved,
@@ -512,11 +584,10 @@ impl Tables {
         self.binding_where(m, pat, &|ty| !self.tcx.is_copy(ty))
     }
 
-    /// The first binding in `pat` that is a `&mut` reference.
+    /// The first binding in `pat` that is a `&mut` reference or a
+    /// `&mut fn`.
     pub fn mut_ref_binding(&self, m: &Module, pat: PatId) -> Option<PatId> {
-        self.binding_where(m, pat, &|ty| {
-            matches!(self.tcx.kind(ty), crate::TyKind::Ref(true, _))
-        })
+        self.binding_where(m, pat, &|ty| self.tcx.borrow_mutability(ty) == Some(true))
     }
 
     /// The first binding in `pat` whose type satisfies `pred`.

@@ -104,11 +104,18 @@ impl Checker<'_> {
 
     /// `base[index]`: an element of the vector `base`, reached through any
     /// references and boxes. The index is an `int`.
-    pub(crate) fn index_expr(&mut self, e: ExprId, base: ExprId, index: ExprId) -> Ty {
+    /// `expected` counts for `id[int]`, a function with its type arguments.
+    pub(crate) fn index_expr(
+        &mut self,
+        e: ExprId,
+        base: ExprId,
+        index: ExprId,
+        expected: Option<Ty>,
+    ) -> Ty {
         if let Some((name, items)) = self.bracketed(e)
             && items.iter().all(|&i| self.looks_like_type(i))
         {
-            return self.type_args_as_value(name, self.span(e));
+            return self.bracketed_value(e, name, &items, expected);
         }
         let base_ty = self.expr(base);
         let vec_ty = self.t.tcx.auto_deref(base_ty);

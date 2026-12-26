@@ -2,6 +2,7 @@
 //! by `ExprId` that later stages read alongside the AST.
 
 mod check;
+mod closure;
 pub mod endless;
 mod exhaust;
 mod expr;
@@ -22,10 +23,10 @@ mod vec;
 pub use check::{check, check_with};
 pub use format::FmtPiece;
 pub use tables::{
-    ArgUse, Builtin, CallRes, Coercion, FnId, FnInfo, FnSig, FnSource, LocalId, LocalInfo,
-    MethodRes, Res, StringMethod, Tables, VecMethod,
+    ArgUse, Builtin, CallRes, Capture, CaptureBy, ClosureInfo, ClosureMode, Coercion, FnId, FnInfo,
+    FnSig, FnSource, LocalId, LocalInfo, MethodRes, Res, StringMethod, Tables, VecMethod,
 };
 pub use ty::{
-    AdtDef, AdtId, AdtKind, AdtTemplate, Bound, BuiltinEnum, FieldDef, FloatTy, IntTy, ParamDef,
-    ParamId, TemplateId, Ty, TyCtx, TyKind, VariantDef,
+    AdtDef, AdtId, AdtKind, AdtTemplate, Bound, BuiltinEnum, FieldDef, FloatTy, FnTy, IntTy,
+    ParamDef, ParamId, TemplateId, Ty, TyCtx, TyKind, VariantDef,
 };

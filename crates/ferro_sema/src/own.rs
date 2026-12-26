@@ -8,8 +8,10 @@
 //!   moved, so the flow-sensitive check in `ferro_borrowck` (E0301) only
 //!   has to track whole variables;
 //! - aliasing (E0303, E0304), in the `alias` submodule.
+//!
+//! A borrowed function, `&fn(..)`, counts as a reference in all of them.
 
-mod alias;
+pub(crate) mod alias;
 
 use ferro_diag::Diagnostic;
 use ferro_syntax::ast::*;
@@ -32,6 +34,10 @@ pub(crate) enum TypePos {
 const ESCAPE_HINT: &str =
     "references can only be parameters; return and store values, not references to them";
 
+const FN_ESCAPE_HINT: &str = "a borrowed function can only be a parameter; a function that is stored or returned is owned: `fn(..)`";
+
+const REF_TO_REF: &str = "a reference can't point to another reference";
+
 impl Checker<'_> {
     /// Resolves a type written at `pos`. A reference type is allowed only
     /// as the whole type of a parameter; anywhere else it is E0310, and the
@@ -40,7 +46,7 @@ impl Checker<'_> {
         let ty = self.resolve_type(t);
         let ok = match (&t.kind, pos) {
             (TypeExprKind::Ref(_, inner), TypePos::Param) => {
-                self.reject_ref_types(inner, "a reference can't point to another reference")
+                self.reject_ref_types(inner, REF_TO_REF)
             }
             (_, TypePos::Param) => self.reject_ref_types(t, ""),
             (_, TypePos::Return) => self.reject_ref_types(t, "a function can't return a reference"),
@@ -56,13 +62,31 @@ impl Checker<'_> {
     /// Returns true if there were none.
     fn reject_ref_types(&mut self, t: &TypeExpr, what: &str) -> bool {
         match &t.kind {
-            TypeExprKind::Ref(..) => {
+            TypeExprKind::Ref(_, inner) => {
+                let hint = match inner.kind {
+                    TypeExprKind::Fn { .. } => FN_ESCAPE_HINT,
+                    _ => ESCAPE_HINT,
+                };
                 self.err(
                     Diagnostic::error("E0310", what.to_string())
                         .primary(t.span, "reference type not allowed here")
-                        .hint(ESCAPE_HINT),
+                        .hint(hint),
                 );
                 false
+            }
+            // Its parameters are parameters, and may be references.
+            TypeExprKind::Fn { params, ret, .. } => {
+                let mut ok = true;
+                for p in params {
+                    ok &= match &p.kind {
+                        TypeExprKind::Ref(_, inner) => self.reject_ref_types(inner, REF_TO_REF),
+                        _ => self.reject_ref_types(p, ""),
+                    };
+                }
+                if let Some(ret) = ret {
+                    ok &= self.reject_ref_types(ret, "a function can't return a reference");
+                }
+                ok
             }
             TypeExprKind::Tuple(elems) => {
                 let mut ok = true;
@@ -128,7 +152,8 @@ impl Checker<'_> {
         if self.type_exprs.contains(&e) {
             return false;
         }
-        let reported = self.escapes_in_parts(e, allowed);
+        // Nor is there a value in the parts of `id[int]` or `Shape.area`.
+        let reported = !self.t.fn_values.contains_key(&e) && self.escapes_in_parts(e, allowed);
         match self.ref_args.remove(&e) {
             // An error inside `e` is about the same reference: `id(Some(r))`.
             Some(arg) if !reported => {
@@ -163,6 +188,18 @@ impl Checker<'_> {
                     );
                 }
                 self.escapes_in(*a, false) || here
+            }
+            // One that borrows is a reference to what it captured.
+            ExprKind::Closure(c) => {
+                let here = !allowed && self.t.tcx.contains_ref(self.t.ty(e));
+                if here {
+                    self.err(
+                        Diagnostic::error("E0310", "a closure that borrows can't be created here")
+                            .primary(span, "only allowed as a call argument")
+                            .hint("pass the closure straight to the function that takes a `&fn(..)` or `&mut fn(..)`"),
+                    );
+                }
+                self.escapes_in(c.body, false) || here
             }
             ExprKind::Unary(_, a)
             | ExprKind::Deref(a)
@@ -329,11 +366,14 @@ impl Checker<'_> {
                     self.name(name.sym),
                     self.ty_name(ty)
                 );
-                self.err(
-                    Diagnostic::error("E0310", "a variable can't hold a reference")
-                        .primary(name.span, label)
-                        .hint("use the reference where it is, or bind it in a `match` arm"),
-                );
+                let d = Diagnostic::error("E0310", "a variable can't hold a reference")
+                    .primary(name.span, label);
+                self.err(d.hint(match self.t.tcx.kind(ty) {
+                    TyKind::FnRef { .. } => {
+                        "use the borrowed function where it is, or take an owned one, `fn(..)`"
+                    }
+                    _ => "use the reference where it is, or bind it in a `match` arm",
+                }));
                 return true;
             }
             PatKind::Tuple(elems) => elems.clone(),
@@ -410,7 +450,7 @@ impl MoveCheck<'_, '_> {
             .t
             .coercions
             .get(&e)
-            .is_some_and(|c| matches!(self.cx.t.tcx.kind(c.to), TyKind::Ref(false, _)));
+            .is_some_and(|c| self.cx.t.tcx.borrow_mutability(c.to) == Some(false));
         if !shared {
             self.mut_ref_out(e, None);
         }
@@ -423,7 +463,7 @@ impl MoveCheck<'_, '_> {
     /// pattern binding that gets the `&mut`.
     fn mut_ref_out(&mut self, e: ExprId, binding: Option<PatId>) {
         let ty = self.cx.t.ty(e);
-        if !matches!(self.cx.t.tcx.kind(ty), TyKind::Ref(true, _)) || !self.cx.behind_shared(e) {
+        if self.cx.t.tcx.borrow_mutability(ty) != Some(true) || !self.cx.behind_shared(e) {
             return;
         }
         let text = self.cx.place_text(e);
@@ -448,7 +488,8 @@ impl MoveCheck<'_, '_> {
         // Matching on a reference binds references, but a `let` can't
         // hold one.
         let suggest_ref_match = binding.is_some() && !is_let;
-        if self.cx.t.variant.contains_key(&e) {
+        // A variant and a named function are made here.
+        if self.cx.t.variant.contains_key(&e) || self.cx.t.fn_values.contains_key(&e) {
             return;
         }
         let span = self.cx.span(e);
@@ -551,8 +592,21 @@ impl MoveCheck<'_, '_> {
             }
             None => d,
         };
-        // Following a hint must not lead straight into E0225.
-        let d = if d.hints.iter().any(|h| h.contains(".clone()")) {
+        // Following a hint must not lead straight into E0225, or E0241 for
+        // what holds a function.
+        let d = if self.cx.t.tcx.holds_fn(moved) && d.code != "E0307" {
+            let mut d = d;
+            d.hints = vec![match self.cx.place_mutability(e) {
+                PlaceMut::BehindRef(false) => "use it where it is, or borrow it".to_string(),
+                PlaceMut::NotPlace | PlaceMut::Local(_) | PlaceMut::BehindRef(true) => {
+                    format!(
+                        "use it where it is, or {}",
+                        swap_out(&format!("&mut {text}"), takes)
+                    )
+                }
+            }];
+            d
+        } else if d.hints.iter().any(|h| h.contains(".clone()")) {
             self.cx.with_bound_hint(d, moved, Bound::Clone)
         } else {
             d
@@ -612,7 +666,7 @@ impl MoveCheck<'_, '_> {
 
     /// Checks the parts of `e`.
     fn visit(&mut self, e: ExprId) {
-        if self.cx.type_exprs.contains(&e) {
+        if self.cx.type_exprs.contains(&e) || self.cx.t.fn_values.contains_key(&e) {
             return;
         }
         match &self.cx.m.expr(e).kind {
@@ -627,6 +681,9 @@ impl MoveCheck<'_, '_> {
             | ExprKind::TypeArgs(..)
             | ExprKind::Type(_)
             | ExprKind::Error => {}
+            // Its body is a function of its own, and not checked yet:
+            // programs with closures are rejected.
+            ExprKind::Closure(_) => {}
             ExprKind::Ref(_, a)
             | ExprKind::Deref(a)
             | ExprKind::Field(a, _)

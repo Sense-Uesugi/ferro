@@ -10,7 +10,7 @@ use ferro_syntax::ast::*;
 use crate::check::Checker;
 use crate::expr::PlaceMut;
 use crate::generics::TypeRef;
-use crate::{Bound, MethodRes, Ty, TyKind};
+use crate::{Bound, FnTy, MethodRes, Ty, TyKind};
 
 /// The functions of `std`, for hints.
 const STD_FNS: &str = "call its functions by their full path: `std.mem.swap(&mut a, &mut b)`, `std.mem.replace(&mut place, value)`";
@@ -82,6 +82,21 @@ impl Checker<'_> {
             self.t.method.insert(e, MethodRes::Method(id));
             return ret;
         }
+        if let Some((index, f)) = self.fn_field(self_ty, name.sym) {
+            let mutable = f.mutable;
+            // Recorded first, so that `&` in the arguments counts as a call
+            // argument (E0310).
+            self.t.method.insert(e, MethodRes::Field { index, mutable });
+            let what = match self.is_place_form(recv) {
+                true => format!("function `{}`", self.callee_text(recv, Some(name))),
+                false => format!("the function in `{}`", self.name(name.sym)),
+            };
+            self.check_call_args(e, &what, &f.params, args);
+            if mutable {
+                self.check_mut_callee(recv, Some(name));
+            }
+            return f.ret;
+        }
         if method == "clone" {
             self.check_call_args(e, "method `clone`", &[], args);
             if !self.can_clone(clone_ty, name) {
@@ -126,11 +141,41 @@ impl Checker<'_> {
         Ty::ERROR
     }
 
-    /// Whether a `ty` can be copied with `.clone()`, called at `name`
-    /// (E0225 if not): a `T` only if it has the bound.
+    /// The field `sym` of the struct `ty`, if it holds a function (or a
+    /// box of one).
+    fn fn_field(&self, ty: Ty, sym: Symbol) -> Option<(u32, FnTy)> {
+        let tcx = &self.t.tcx;
+        let (_, def) = tcx.adt_of(ty)?;
+        let i = def.field_index(sym)?;
+        let f = tcx.fn_ty(tcx.auto_deref(def.fields()[i].ty))?;
+        Some((i as u32, f))
+    }
+
+    /// Whether a `ty` can be copied with `.clone()`, called at `name`: a
+    /// `T` only if it has the bound (E0225 if not), and nothing that holds
+    /// a function (E0241).
     fn can_clone(&mut self, ty: Ty, name: Ident) -> bool {
         if self.t.tcx.satisfies(ty, Bound::Clone) {
             return true;
+        }
+        if self.t.tcx.holds_fn(ty) {
+            let text = self.ty_name(ty);
+            let label = match self.t.tcx.fn_ty(ty) {
+                Some(_) => "a function can't be cloned".to_string(),
+                None => format!("a `{text}` holds a function, which can't be cloned"),
+            };
+            let hint = match self.t.tcx.fn_ty(ty) {
+                Some(f) if f.borrowed => "a borrowed function can be passed on as it is",
+                Some(_) => "pass it on as a borrowed function, `&f`, or make a second one",
+                None => "pass on a reference to it, or make a second one",
+            };
+            self.err(
+                Diagnostic::error("E0241", format!("`{text}` doesn't implement `Clone`"))
+                    .primary(name.span, label)
+                    .note("a function may hold values that can't be cloned")
+                    .hint(hint),
+            );
+            return false;
         }
         let msg = format!(
             "no method named `clone` found for type `{}`",

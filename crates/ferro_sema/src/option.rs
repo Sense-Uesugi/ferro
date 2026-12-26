@@ -125,30 +125,38 @@ impl Checker<'_> {
             .tcx
             .builtin_payload(ty, which.success())
             .expect("`Some` and `Ok` hold a value");
+        if self.returns_open() {
+            self.unknown_try_result(span, which, ty);
+            return value;
+        }
         let ret = self.ret_ty;
         if ret == Ty::ERROR {
             return value;
         }
-        let returns = format!("this function returns `{}`", self.ty_name(ret));
+        let closure = !self.closures.is_empty();
+        let function = if closure { "closure" } else { "function" };
+        let returns = format!("this {function} returns `{}`", self.ty_name(ret));
         if self.t.tcx.builtin_enum_of(ret) != Some(which) {
             let (exits, hint) = match which {
                 BuiltinEnum::Option => (
                     "`None`".to_string(),
-                    "make the function return an `Option`, or handle `None` here with `match` or `unwrap_or`".to_string(),
+                    format!(
+                        "make the {function} return an `Option`, or handle `None` here with `match` or `unwrap_or`"
+                    ),
                 ),
                 BuiltinEnum::Result => {
                     let err = self.t.tcx.builtin_payload(ty, BuiltinEnum::ERR).unwrap();
                     (
                         "the `Err`".to_string(),
                         format!(
-                            "make the function return a `Result[_, {}]`, or handle the error here with `match`",
+                            "make the {function} return a `Result[_, {}]`, or handle the error here with `match`",
                             self.ty_name(err)
                         ),
                     )
                 }
             };
             let msg = format!(
-                "the `?` operator on {} can only be used in a function that returns {}",
+                "the `?` operator on {} can only be used in a {function} that returns {}",
                 Generic::of(which).a_value(),
                 Generic::of(which).a_value()
             );
@@ -166,7 +174,7 @@ impl Checker<'_> {
             let ret_err = self.t.tcx.builtin_payload(ret, BuiltinEnum::ERR).unwrap();
             if err != ret_err {
                 let msg = format!(
-                    "`?` can't return an error of type `{}` from a function whose errors are `{}`",
+                    "`?` can't return an error of type `{}` from a {function} whose errors are `{}`",
                     self.ty_name(err),
                     self.ty_name(ret_err)
                 );

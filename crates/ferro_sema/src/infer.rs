@@ -9,11 +9,13 @@
 //!    but not of those whose own type depends on a hint;
 //! 3. the expected type;
 //! 4. the operands left out in step 2: first those that have a type
-//!    without a hint too (`1` is an `int`), then the rest (`None`).
+//!    without a hint too (`1` is an `int`), then the rest (`None`,
+//!    closures and generic functions).
 //!
 //! Every operand is checked exactly once, with its parameter type as the
-//! hint if that is fully known by then. A parameter that is still unknown
-//! at the end is E0237.
+//! hint if that is fully known by then. A closure or a generic function
+//! gets what is known of it: the `int` in `fn(int) -> U`. A parameter that
+//! is still unknown at the end is E0237.
 
 use std::collections::HashMap;
 
@@ -118,7 +120,12 @@ impl Checker<'_> {
                     }
                     continue;
                 }
-                let ty = self.expr_with(e, broken.then_some(Ty::ERROR));
+                let hint = match self.is_open_fn(e) {
+                    _ if broken => Some(Ty::ERROR),
+                    true => self.partial_fn(generics, declared, &map),
+                    false => None,
+                };
+                let ty = self.expr_with(e, hint);
                 if ty == Ty::NEVER {
                     never = true;
                 } else if self.arg_fault(ty) == Some(ArgFault::Error) {
@@ -130,7 +137,8 @@ impl Checker<'_> {
                     let param = self.t.tcx.subst(declared, &map);
                     broken |= !self.coerce_arg(e, ty, param);
                 } else {
-                    self.mismatch(ty, declared, self.span(e), None);
+                    let hint = self.borrowed_fn_hint(ty, declared);
+                    self.mismatch(ty, declared, self.span(e), hint);
                     broken = true;
                 }
             }
@@ -208,13 +216,18 @@ impl Checker<'_> {
     pub(crate) fn ref_arg_error(&mut self, arg: RefArg) {
         let name = self.t.tcx.param(arg.param).name.clone();
         let label = format!("this makes `{name}` a `{}`", self.ty_name(arg.ty));
+        let hint = if self.t.tcx.fn_ty(arg.ty).is_some() {
+            "pass an owned function, `fn(..)`, instead"
+        } else {
+            "pass a value instead, such as a copy made with `.clone()`"
+        };
         self.err(
             Diagnostic::error("E0310", "a type argument can't be or contain a reference")
                 .primary(arg.span, label)
                 .note(format!(
                     "generic code may store a `{name}`, and a reference can't be stored"
                 ))
-                .hint("pass a value instead, such as a copy made with `.clone()`"),
+                .hint(hint),
         );
     }
 
@@ -238,6 +251,44 @@ impl Checker<'_> {
                 .note("only the arguments and the expected type count, not what comes after")
                 .hint(hint),
         );
+    }
+
+    /// The function type `declared` with the parameters in `map` replaced
+    /// by their types, and the others of `generics` by `Ty::ERROR`: a hint
+    /// for an expression that can do with less than a whole type.
+    fn partial_fn(
+        &mut self,
+        generics: &[ParamId],
+        declared: Ty,
+        map: &HashMap<ParamId, Ty>,
+    ) -> Option<Ty> {
+        self.t.tcx.fn_ty(declared)?;
+        let known = |p| map.get(p).copied().unwrap_or(Ty::ERROR);
+        let map = generics.iter().map(|p| (*p, known(p))).collect();
+        Some(self.t.tcx.subst(declared, &map))
+    }
+
+    /// Whether `e` is a closure, or a generic function without its type
+    /// arguments, used as a value: its type depends on what is expected,
+    /// and it says itself what it still needs to know.
+    fn is_open_fn(&self, e: ExprId) -> bool {
+        let id = match &self.m.expr(e).kind {
+            ExprKind::Closure(_) => return true,
+            ExprKind::Name(sym) => match self.lookup(*sym) {
+                Some(Res::Fn(id)) => Some(id),
+                Some(Res::Local(_) | Res::Builtin(_)) | None => None,
+            },
+            ExprKind::Field(base, name) => match self.named_type(*base) {
+                Some(owner @ TypeRef::Template(_)) => self.methods.get(&(owner, name.sym)).copied(),
+                Some(TypeRef::Ty(ty)) => {
+                    let id = self.method_of(ty, name.sym);
+                    id.filter(|&id| self.fn_own_params(id) > 0)
+                }
+                None => None,
+            },
+            _ => None,
+        };
+        id.is_some_and(|id| !self.t.fn_info(id).generics.is_empty())
     }
 
     // ----- matching types ------------------------------------------------
@@ -278,9 +329,9 @@ impl Checker<'_> {
 
     /// Matches the type `found` of an operand against its declared type,
     /// through the conversions that `coerce_arg` makes: `&mut A` passes as
-    /// `&A`, and a reference to a box as a reference to its contents. A
-    /// box isn't looked into for a bare parameter: `&Box[P]` for `&T` makes
-    /// `T` a `Box[P]`.
+    /// `&A`, a reference to a box as a reference to its contents, and a
+    /// reference to a function as a borrowed function. A box isn't looked
+    /// into for a bare parameter: `&Box[P]` for `&T` makes `T` a `Box[P]`.
     fn match_operand(
         &self,
         generics: &[ParamId],
@@ -289,8 +340,14 @@ impl Checker<'_> {
         map: &mut HashMap<ParamId, Ty>,
     ) -> bool {
         let tcx = &self.t.tcx;
-        let Some((declared, _)) = tcx.pointee(declared) else {
-            return self.match_types(generics, declared, found, map);
+        let borrowed = |ty| tcx.fn_ty(ty).is_some_and(|f| f.borrowed);
+        let declared = match tcx.pointee(declared) {
+            // There is no variable or field behind a borrowed function
+            // that a reference could point to.
+            Some(_) if borrowed(found) => return false,
+            Some((inner, _)) => inner,
+            None if borrowed(declared) => declared,
+            None => return self.match_types(generics, declared, found, map),
         };
         // For an operand that isn't a reference, this finds the type that
         // the error about the missing `&` shows.
@@ -311,8 +368,9 @@ impl Checker<'_> {
     /// Finds the parameters `generics` in `declared` such that it becomes
     /// `found`, and adds those that aren't in `map` yet. False if the two
     /// have a different structure. Parameters that are known already, or
-    /// found twice, aren't compared.
-    fn match_types(
+    /// found twice, aren't compared, and neither is what kind of function
+    /// a function is.
+    pub(crate) fn match_types(
         &self,
         generics: &[ParamId],
         declared: Ty,
@@ -335,6 +393,10 @@ impl Checker<'_> {
             TyKind::Ref(a, _) => matches!(b, TyKind::Ref(b, _) if a == b),
             TyKind::Box(_) => matches!(b, TyKind::Box(_)),
             TyKind::Vec(_) => matches!(b, TyKind::Vec(_)),
+            TyKind::Fn { sig: a, .. } | TyKind::FnRef { sig: a, .. } => match b {
+                TyKind::Fn { sig: b, .. } | TyKind::FnRef { sig: b, .. } => a.len() == b.len(),
+                _ => false,
+            },
             TyKind::Adt(_) => {
                 matches!(b, TyKind::Adt(_)) && self.decl_of(declared) == self.decl_of(found)
             }
@@ -360,7 +422,11 @@ impl Checker<'_> {
     /// How much the type of `e` depends on a hint. Decides only in which
     /// order operands are checked: `e` itself isn't checked yet.
     fn needs(&self, e: ExprId) -> Needs {
+        if self.is_open_fn(e) {
+            return Needs::Hint;
+        }
         match &self.m.expr(e).kind {
+            ExprKind::Closure(_) => Needs::Hint,
             ExprKind::Int(_) | ExprKind::Float(_) => Needs::Better,
             ExprKind::Unary(_, a) | ExprKind::Ref(_, a) => self.needs(*a),
             ExprKind::Binary(op, a, b) => match op {
