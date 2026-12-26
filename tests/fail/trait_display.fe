@@ -1,0 +1,9 @@
+// Impls of `Display`: checked, but not possible yet.
+type A struct { x: int }
+type F struct { x: A }
+impl Display for A { fn to_string(&self) -> String { "A" } } // error: E0272 @ 4
+impl Display for F {} // error: E0261 @ 5
+fn call[T: Display](x: &T) -> String { x.to_string() } // error: E0225 @ 6
+fn qualified[T: Display](x: &T) -> String { Display.to_string(x) } // error: E0272 @ 7
+
+fn main() {}

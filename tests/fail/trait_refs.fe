@@ -1,0 +1,27 @@
+// A reference can't get out through `Self` or a type parameter.
+trait Keep {
+    fn keep(&self) -> Self
+    fn into(self) -> Self
+}
+impl Keep for &int { // error: E0266 @ 6
+    fn keep(&self) -> Self { *self }
+    fn into(self) -> Self { self }
+}
+impl Keep for int {
+    fn keep(&self) -> Self { *self }
+    fn into(self) -> Self { self }
+}
+fn id[T: Keep](x: T) -> T { x.into() }
+
+trait Bad {
+    fn get(&self) -> &int // error: E0310 @ 17
+    fn put(&self, x: Vec[&Self]) // error: E0310 @ 18
+}
+
+fn main() {
+    let n = 5
+    let r = id(&n) // error: E0310 @ 23
+    let s = Keep.into(&n) // error: E0310 @ 24
+    let t = Keep.keep(&&n) // error: E0310 @ 25
+    let ok = n.into() + Keep.keep(&n)
+}

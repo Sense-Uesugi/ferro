@@ -1,0 +1,74 @@
+// Two traits with a method of one name, and how a method is found.
+trait Shape {
+    fn name(&self) -> String
+    fn count() -> int { 1 }
+}
+
+trait Animal {
+    fn name(&self) -> String
+    fn count() -> int { 2 }
+    fn legs(&self) -> int { 4 }
+}
+
+type Turtle struct { shell: String }
+type Duck struct {}
+
+impl Shape for Turtle {
+    fn name(&self) -> String { "round " + self.shell }
+}
+impl Animal for Turtle {
+    fn name(&self) -> String { "turtle" }
+}
+
+// A method of the type itself comes first.
+impl Duck {
+    fn name(&self) -> String { "just a duck" }
+    fn legs(&self, wet: bool) -> int { if wet { 0 } else { 2 } }
+}
+impl Animal for Duck {
+    fn name(&self) -> String { "duck" }
+    fn legs(&self) -> int { 2 }
+}
+
+// The bound decides which method a `T` has.
+fn shape_name[T: Shape](x: &T) -> String { x.name() }
+fn animal_name[T: Animal](x: &T) -> String { x.name() }
+fn both[T: Shape + Animal](x: &T) -> String {
+    Shape.name(x) + ", " + Animal.name(x)
+}
+
+// A box has the method of its own, before the one of what is in it.
+trait Depth { fn depth(&self) -> int }
+impl Depth for int { fn depth(&self) -> int { 0 } }
+impl[T: Depth] Depth for Box[T] {
+    fn depth(&self) -> int { 1 + (**self).depth() }
+}
+trait Inner { fn inner(&self) -> int }
+impl Inner for int { fn inner(&self) -> int { *self } }
+
+// Variables and types can hide a trait.
+fn hidden(Shape: int) -> int { Shape + 1 }
+
+fn main() {
+    let t = Turtle { shell: "shell" }
+    println("{} / {}", Shape.name(&t), Animal.name(&t))
+    println("{} / {}", shape_name(&t), animal_name(&t))
+    println("{}", both(&t))
+    println("{}", t.legs())
+    let d = Duck {}
+    println("{} / {}", d.name(), animal_name(&d))
+    println("{} {}", d.legs(true), Animal.legs(&d))
+    println("{} {}", Duck.count(), hidden(4))
+    let b = Box.new(Box.new(7))
+    println("{} {}", b.depth(), b.inner())
+}
+
+// expect:
+// round shell / turtle
+// round shell / turtle
+// round shell, turtle
+// 4
+// just a duck / duck
+// 0 2
+// 2 5
+// 2 7

@@ -1,0 +1,26 @@
+// Impls of `Clone` and `Drop`: checked, but not possible yet.
+type A struct { x: int }
+type G[T] struct { x: T }
+impl Clone for A { fn clone(&self) -> A { A { x: 1 } } } // error: E0272 @ 4
+impl Drop for A { fn drop(&mut self) {} } // error: E0272 @ 5
+
+// Not in the right form.
+impl[T] Clone for G[T] {} // error: E0241 @ 8
+impl[T] Drop for G[T] { fn drop(self) {} } // error: E0263 @ 9
+
+// `clone` can be called with the trait's name.
+fn calls[T, U: Clone](a: &A, x: &T, y: &U) -> U {
+    let _ = Clone.clone(a)
+    let _ = Clone.clone(x) // error: E0241 @ 14
+    Clone.clone(y)
+}
+
+// Nobody calls `drop`.
+fn drops(a: A) {
+    var b = a
+    Drop.drop(&mut b) // error: E0270 @ 21
+    b.drop() // error: E0270 @ 22
+}
+fn bound[T: Drop](x: T) {} // error: E0270 @ 24
+
+fn main() {}

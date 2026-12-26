@@ -1,0 +1,77 @@
+// Calls of the functions of traits.
+trait Show {
+    fn show(&self) -> int
+    fn unit() -> Self
+    fn join(&self, other: &Self) -> int { 0 }
+}
+trait Other {
+    fn show(&self) -> int
+    fn unit() -> Self
+}
+type A struct { x: int }
+type G[T] struct { x: T }
+type No struct {}
+impl Show for A {
+    fn show(&self) -> int { 1 }
+    fn unit() -> A { A { x: 1 } }
+}
+impl Other for A {
+    fn show(&self) -> int { 2 }
+    fn unit() -> A { A { x: 2 } }
+}
+impl[T: Show] Show for G[T] {
+    fn show(&self) -> int { 1 }
+    fn unit() -> Self { G { x: T.unit() } }
+}
+
+// Two traits have the method.
+fn two(a: &A) {
+    a.show() // error: E0267 @ 29
+    let _ = A.unit() // error: E0267 @ 30
+    let _ = Show.show(a) + Other.show(a)
+    let _: A = Show.unit()
+    let _ = a.join(a)
+}
+fn two_bounds[T: Show + Other](x: &T) -> int { x.show() } // error: E0267 @ 35
+
+// A type, or a part of it, doesn't have the trait.
+fn needs[T: Show](x: &T) -> int { x.show() }
+fn missing(g: &G[f64], n: &No) {
+    needs(n) // error: E0241 @ 40
+    needs(g) // error: E0241 @ 41
+    let _ = g.show() // error: E0241 @ 42
+    let _ = Show.show(n) // error: E0241 @ 43
+    let _: G[bool] = G.unit() // error: E0241 @ 44
+    n.show() // error: E0225 @ 45
+    let _ = No.unit() // error: E0225 @ 46
+}
+fn no_bound[T](x: &T) -> int { x.show() } // error: E0225 @ 48
+fn no_bound_2[T]() -> T { T.unit() } // error: E0225 @ 49
+fn passed_on[T: Other](x: &T) -> int { needs(x) } // error: E0241 @ 50
+
+// The wrong kind of function, or none.
+fn kinds(g: &G[A]) {
+    let _ = G[A].show() // error: E0232 @ 54
+    let _ = g.unit() // error: E0232 @ 55
+    let _ = Show.shows(g) // error: E0225 @ 56
+    let _ = Show.show() // error: E0203 @ 57
+    let _ = Show.show(g, 1) // error: E0203 @ 58
+    let _ = g.show(1) // error: E0203 @ 59
+    let _ = g.join(&A { x: 1 }) // error: E0202 @ 60
+    let _ = Show.join(g, &A { x: 1 }) // error: E0202 @ 61
+}
+
+// Nothing says what `Self` is.
+fn open() {
+    let _ = Show.unit() // error: E0237 @ 66
+    let _ = G.unit() // error: E0237 @ 67
+}
+
+// A trait isn't a value, and `drop` runs by itself.
+fn values(a: &A) {
+    let _ = Show // error: E0201 @ 72
+    Drop.drop(a) // error: E0270 @ 73
+    let _ = Copy.copy(a) // error: E0225 @ 74
+}
+
+fn main() {}

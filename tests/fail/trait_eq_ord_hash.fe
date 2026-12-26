@@ -1,0 +1,24 @@
+// Impls of `Eq`, `Ord` and `Hash`: checked, but not possible yet.
+type A struct { x: int }
+type G[T] struct { x: T }
+type F struct { x: A }
+impl Eq for A {} // error: E0272 @ 5
+impl Ord for A { // error: E0272 @ 6
+    fn cmp(&self, other: &Self) -> Ordering { panic("no") }
+}
+impl[T: Hash] Hash for G[T] {} // error: E0272 @ 9
+
+// Not in the right form.
+impl[T] Eq for G[T] {} // error: E0241 @ 12
+impl Hash for F {} // error: E0241 @ 13
+impl Eq for F { fn equal(&self, other: &F) -> bool { true } } // error: E0262 @ 14
+impl Ord for F { fn cmp(&self, other: &F) -> int { 1 } } // error: E0263 @ 15
+
+// Calls.
+fn calls[T: Hash](a: &A, x: &T) {
+    let _ = Eq.eq(a, a) // error: E0272 @ 19
+    let _ = Hash.hash(x) // error: E0272 @ 20
+    let _ = x.hash() // error: E0225 @ 21
+}
+
+fn main() {}
