@@ -4,7 +4,7 @@ use ferro_diag::Span;
 use ferro_syntax::Symbol;
 use ferro_syntax::ast::{ExprId, ExprKind, FnDecl, Item, Module, PatId, PatKind, ReceiverKind};
 
-use crate::{FmtPiece, ParamId, Ty, TyCtx};
+use crate::{FmtPiece, ImplId, Op, ParamId, TraitId, Ty, TyCtx};
 
 /// Index into `Tables::locals`. Unique across the whole module.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -22,6 +22,18 @@ pub enum FnSource {
     Item(usize),
     /// Function `index` of the `impl` block at `Module::items[item]`.
     Method { item: usize, index: usize },
+    /// Function `index` of the trait at `Module::items[item]`.
+    Trait { item: usize, index: usize },
+}
+
+/// The part of a trait, or of an impl of one, that a function is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TraitItem {
+    /// Method `n` of the trait, as declared there. Calls name this one; see
+    /// `TraitMethod::func`.
+    Decl(TraitId, usize),
+    /// It belongs to an impl of a trait.
+    Impl(ImplId),
 }
 
 impl FnSource {
@@ -34,6 +46,10 @@ impl FnSource {
             FnSource::Method { item, index } => match &m.items[item] {
                 Item::Impl(imp) => &imp.fns[index],
                 _ => panic!("item {item} is not an impl block"),
+            },
+            FnSource::Trait { item, index } => match &m.items[item] {
+                Item::Trait(t) => &t.fns[index],
+                _ => panic!("item {item} is not a trait"),
             },
         }
     }
@@ -145,9 +161,17 @@ pub enum MethodRes {
     /// `x.as_T()`: a primitive conversion to the given type.
     Cast(Ty),
     /// `x.m(args)`: a method with a receiver. The receiver is passed first.
+    /// For a method of a trait, this is the function in the trait, and its
+    /// type argument is the type that is `Self`.
     Method(FnId),
-    /// `Type.f(args)`: an associated function (no receiver).
+    /// `Type.f(args)`: an associated function (no receiver). Also
+    /// `Trait.f(args)`, where a receiver is one of `args`.
     Assoc(FnId),
+    /// `x.eq(&y)`: the method of a built-in trait, on a receiver that is a
+    /// value of this type.
+    Op(Op, Ty),
+    /// `Eq.eq(&x, &y)`: the same, with the receiver as the first argument.
+    OpFn(Op, Ty),
     /// `x.clone()` on a type without its own `clone` method: a copy of
     /// the receiver, which is borrowed (through any references). A box is
     /// cloned with its contents.
@@ -197,6 +221,7 @@ impl MethodRes {
     pub fn receiver(self, t: &Tables) -> Option<ReceiverKind> {
         match self {
             MethodRes::Method(id) => t.fn_info(id).receiver,
+            MethodRes::Op(op, _) => Some(op.receiver()),
             MethodRes::String(m) => Some(m.receiver()),
             MethodRes::Vec(m) => Some(m.receiver()),
             MethodRes::Clone | MethodRes::IsVariant(_) => Some(ReceiverKind::Ref),
@@ -205,6 +230,7 @@ impl MethodRes {
             | MethodRes::UnwrapOr
             | MethodRes::VariantToOption(_) => Some(ReceiverKind::Value),
             MethodRes::Assoc(_)
+            | MethodRes::OpFn(..)
             | MethodRes::BoxNew
             | MethodRes::BoxInner
             | MethodRes::MemSwap
@@ -219,6 +245,8 @@ impl MethodRes {
         match self {
             MethodRes::Method(_)
             | MethodRes::Assoc(_)
+            | MethodRes::Op(..)
+            | MethodRes::OpFn(..)
             | MethodRes::MemSwap
             | MethodRes::MemReplace
             | MethodRes::MemTake
@@ -426,7 +454,9 @@ pub struct FnInfo {
     /// One local per parameter, in order (the receiver, `self`, first).
     pub params: Vec<LocalId>,
     /// The type of the `impl` block for methods and associated functions.
+    /// In a trait, the type parameter that stands for `Self`.
     pub owner: Option<Ty>,
+    pub trait_item: Option<TraitItem>,
     /// The type parameters: those of the `impl` block, then the
     /// function's own.
     pub generics: Vec<ParamId>,
@@ -484,6 +514,18 @@ impl Tables {
 
     pub fn fn_info(&self, id: FnId) -> &FnInfo {
         &self.fns[id.0 as usize]
+    }
+
+    /// What `Self` is in the method call `call`, if it calls a method of a
+    /// trait of the program.
+    pub fn trait_self_ty(&self, call: ExprId) -> Option<Ty> {
+        let MethodRes::Method(id) = self.method.get(&call)? else {
+            return None;
+        };
+        match self.fn_info(*id).trait_item? {
+            TraitItem::Decl(..) => self.type_args.get(&call)?.first().copied(),
+            TraitItem::Impl(_) => None,
+        }
     }
 
     /// What the `Call` expression `call`, whose callee is `callee`, calls.

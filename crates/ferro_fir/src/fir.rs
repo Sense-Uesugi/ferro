@@ -1,10 +1,10 @@
 use std::collections::HashMap;
 
 use ferro_diag::Span;
-pub use ferro_sema::{Bound, Op};
 pub use ferro_sema::{
-    AdtDef, FloatTy, FmtPiece, IntTy, ParamId, StringMethod, Ty, TyCtx, TyKind, VecMethod,
+    AdtDef, FloatTy, FmtPiece, IntTy, ParamId, StringMethod, TraitId, Ty, TyCtx, TyKind, VecMethod,
 };
+pub use ferro_sema::{Bound, Op};
 pub use ferro_syntax::ast::{BinOp, UnOp};
 
 /// A local slot. `Local(0)` is the return value; `Local(1..=param_count)`
@@ -170,7 +170,15 @@ pub enum StatementKind {
 pub enum Callee {
     /// Index into `FirModule::fns`, and the type arguments, in the order
     /// of `FirFn::generics`.
+    ///
+    /// For a method of a trait this is the function in the trait, with the
+    /// type that is `Self`. `mono::specialize` puts in the one of the impl.
     Fn(usize, Vec<Ty>),
+    /// `Hash.hash(&x)`: an operation on values of this type, which are
+    /// passed as references (see `TyCtx::op_sig`). After
+    /// `mono::specialize`, only those that the program doesn't define are
+    /// left.
+    Op(Op, Ty),
     Print {
         pieces: Vec<FmtPiece>,
         newline: bool,
@@ -213,7 +221,8 @@ impl Callee {
     pub fn function(&self) -> Option<(usize, &[Ty])> {
         match self {
             Callee::Fn(i, type_args) => Some((*i, type_args)),
-            Callee::Print { .. }
+            Callee::Op(..)
+            | Callee::Print { .. }
             | Callee::Panic { .. }
             | Callee::MemSwap
             | Callee::MemReplace
@@ -225,10 +234,11 @@ impl Callee {
         }
     }
 
-    /// `function`, to change it.
-    pub fn function_mut(&mut self) -> Option<(&mut usize, &mut Vec<Ty>)> {
+    /// The types written in the callee, to change them.
+    pub fn types_mut(&mut self) -> &mut [Ty] {
         match self {
-            Callee::Fn(i, type_args) => Some((i, type_args)),
+            Callee::Fn(_, type_args) => type_args,
+            Callee::Op(_, ty) => std::slice::from_mut(ty),
             Callee::Print { .. }
             | Callee::Panic { .. }
             | Callee::MemSwap
@@ -237,7 +247,7 @@ impl Callee {
             | Callee::String(_)
             | Callee::Vec(_)
             | Callee::ReadLine
-            | Callee::ReadFile => None,
+            | Callee::ReadFile => &mut [],
         }
     }
 }
@@ -295,9 +305,14 @@ pub struct FirFn {
     pub name: String,
     /// A name for the function that is unique in the program and a valid C
     /// identifier: `f_area` for a free function, `m0_area` for a method of
-    /// the first user-defined type, `g0_first` for the first instance of a
-    /// generic function.
+    /// the first user-defined type, `i0_area` for one of the first impl of a
+    /// trait, `g0_first` for the first instance of a generic function.
     pub symbol: String,
+    /// Which method of which trait this is, if it is declared in one. Calls
+    /// name it, but it only runs, as an instance, for impls that don't have
+    /// a version of their own. Without a default it never runs, and its
+    /// body is a lone `Unreachable`.
+    pub trait_method: Option<(TraitId, usize)>,
     /// The type parameters that the types below may mention. None are
     /// left after `mono::specialize`.
     pub generics: Vec<ParamId>,

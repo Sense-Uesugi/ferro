@@ -11,7 +11,7 @@ mod types;
 use ferro_sema::BuiltinEnum;
 use types::{
     GenTypes, box_inner_fn, box_new_fn, c_type, clone_value, drop_fn, empty_value, empty_vec,
-    field_name, int_c_type, variant_field_name, vec_fn, write_value,
+    field_name, int_c_type, op_value, variant_field_name, vec_fn, write_value,
 };
 
 pub struct CodegenOptions {
@@ -626,6 +626,11 @@ impl FnGen<'_> {
                             self.m.fns[*i].symbol,
                             args.join(", ")
                         );
+                    }
+                    Callee::Op(op, ty) => {
+                        let args: Vec<String> = args.iter().map(|a| self.operand(a)).collect();
+                        let value = op_value(self.m, *op, *ty, &args);
+                        let _ = writeln!(self.out, "    {} = {value};", self.place(dest));
                     }
                     Callee::Print {
                         pieces,

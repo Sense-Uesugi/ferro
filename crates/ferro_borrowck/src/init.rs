@@ -55,6 +55,7 @@ pub fn terminator_effects(t: &Terminator) -> Vec<Effect> {
             // A callee that reads a place must say so here.
             match callee {
                 Callee::Fn(..)
+                | Callee::Op(..)
                 | Callee::Print { .. }
                 | Callee::Panic { .. }
                 | Callee::MemSwap
@@ -418,6 +419,7 @@ mod tests {
             name: "f".into(),
             symbol: "f_f".into(),
             generics: vec![],
+            trait_method: None,
             type_args: vec![],
             param_count: 0,
             ret_ty: Ty::UNIT,

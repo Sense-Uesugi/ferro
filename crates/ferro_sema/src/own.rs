@@ -82,7 +82,8 @@ impl Checker<'_> {
                 }
                 ok
             }
-            TypeExprKind::Named(_) | TypeExprKind::Unit => true,
+            // `Dyn` is an error already.
+            TypeExprKind::Named(_) | TypeExprKind::Unit | TypeExprKind::Dyn(_) => true,
         }
     }
 
@@ -659,7 +660,7 @@ impl MoveCheck<'_, '_> {
             ExprKind::MethodCall(recv, name, args) => {
                 let res = self.cx.t.method.get(&e);
                 match res.and_then(|res| res.receiver(&self.cx.t)) {
-                    Some(ReceiverKind::Value) => self.by_value_receiver(*recv, *name),
+                    Some(ReceiverKind::Value) => self.by_value_receiver(e, *recv, *name),
                     // Borrowed, not a value (`E` in `E.V(x)`), or of a
                     // call that didn't resolve.
                     Some(ReceiverKind::Ref | ReceiverKind::RefMut) | None => self.visit(*recv),
@@ -755,12 +756,18 @@ impl MoveCheck<'_, '_> {
 
     /// The receiver of a method that takes `self` by value is moved. A
     /// receiver that is a reference would be moved out of (E0305), and
-    /// one that is a box would have its contents moved out (E0306).
-    fn by_value_receiver(&mut self, recv: ExprId, method: Ident) {
+    /// one that is a box would have its contents moved out (E0306). A
+    /// method of a trait can also take the box itself, or a copy.
+    fn by_value_receiver(&mut self, call: ExprId, recv: ExprId, method: Ident) {
         let tcx = &self.cx.t.tcx;
         let recv_ty = self.cx.t.ty(recv);
-        if tcx.deref_target(recv_ty).is_none() {
+        let self_ty = self.cx.t.trait_self_ty(call);
+        if tcx.deref_target(recv_ty).is_none() || self_ty == Some(recv_ty) {
             self.consumed(recv);
+            return;
+        }
+        if self_ty.is_some_and(|ty| tcx.is_copy(ty)) {
+            self.visit(recv);
             return;
         }
         let behind_ref = tcx.deref_mutability(recv_ty).is_some();

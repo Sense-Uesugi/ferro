@@ -917,6 +917,14 @@ impl Checker<'_> {
                 );
                 Ty::ERROR
             }
+            None if self.trait_by_name.contains_key(&sym) => {
+                let msg = format!(
+                    "`{}` is a trait and cannot be used as a value",
+                    self.name(sym)
+                );
+                self.err(Diagnostic::error("E0201", msg).primary(span, "not a value"));
+                Ty::ERROR
+            }
             None => {
                 let msg = format!("cannot find value `{}` in this scope", self.name(sym));
                 let d = Diagnostic::error("E0201", msg).primary(span, "not found in this scope");
@@ -1158,7 +1166,7 @@ impl Checker<'_> {
     }
 
     /// E0203 if a call doesn't have an argument for each of `params`.
-    fn check_arg_count(
+    pub(crate) fn check_arg_count(
         &mut self,
         call: ExprId,
         what: &str,
@@ -1271,7 +1279,9 @@ impl Checker<'_> {
     /// `sym`.
     pub(crate) fn find_variant(&self, sym: Symbol) -> Option<String> {
         let tcx = &self.t.tcx;
-        let plain = tcx.adts().iter().map(|d| (d.builtin, &d.name, &d.kind));
+        // `Ordering` isn't the program's: `Less` stays a name for anything.
+        let own = tcx.adts().iter().filter(|d| !tcx.is_ordering_def(d));
+        let plain = own.map(|d| (d.builtin, &d.name, &d.kind));
         let generic = tcx.templates().iter();
         let generic = generic.map(|t| (t.builtin, &t.name, &t.kind));
         plain

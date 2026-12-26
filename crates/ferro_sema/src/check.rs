@@ -9,11 +9,12 @@ use ferro_syntax::{Interner, Symbol};
 
 use crate::endless::EndlessField;
 use crate::generics::TypeRef;
+use crate::impls::TraitImpl;
 use crate::infer::RefArg;
 use crate::own::TypePos;
 use crate::{
     AdtDef, AdtKind, AdtTemplate, FieldDef, FnId, FnInfo, FnSig, FnSource, LocalId, LocalInfo,
-    ParamId, Tables, TemplateId, Ty, TyKind, VariantDef,
+    ParamId, Tables, TemplateId, TraitId, Ty, TyKind, VariantDef,
 };
 
 pub fn check(module: &Module, interner: &Interner, diags: &mut Diagnostics) -> Tables {
@@ -41,6 +42,9 @@ pub fn check_with(
         type_by_name: HashMap::new(),
         type_spans: HashMap::new(),
         methods: HashMap::new(),
+        trait_by_name: HashMap::new(),
+        trait_items: HashMap::new(),
+        trait_impls: HashMap::new(),
         self_ty: None,
         type_params: vec![],
         fn_type_params: HashMap::new(),
@@ -54,6 +58,7 @@ pub fn check_with(
     };
     cx.collect_types();
     cx.collect_fns();
+    cx.check_trait_impls();
     if require_main {
         cx.check_main();
     }
@@ -104,6 +109,14 @@ pub(crate) struct Checker<'a> {
     /// Methods and associated functions by (`impl` type, name). See
     /// `method_of`.
     pub(crate) methods: HashMap<(TypeRef, Symbol), FnId>,
+    /// The program's traits by name.
+    pub(crate) trait_by_name: HashMap<Symbol, TraitId>,
+    /// The same by the index of the item. Without those whose name was
+    /// taken.
+    pub(crate) trait_items: HashMap<usize, TraitId>,
+    /// The impls of traits by the index of the item, until they are
+    /// checked.
+    pub(crate) trait_impls: HashMap<usize, TraitImpl>,
     /// The type `Self` refers to: the `impl` type, while checking one.
     pub(crate) self_ty: Option<Ty>,
     /// The type parameters in scope. `Ty::ERROR` for one that an `impl`
@@ -167,12 +180,33 @@ impl Checker<'_> {
                 Some(ty) => ty,
                 None => {
                     self.err(
-                        Diagnostic::error("E0204", "`Self` is only available inside `impl` blocks")
-                            .primary(t.span, "not inside an `impl`"),
+                        Diagnostic::error(
+                            "E0204",
+                            "`Self` is only available inside `impl` blocks and traits",
+                        )
+                        .primary(t.span, "not inside an `impl`"),
                     );
                     Ty::ERROR
                 }
             },
+            TypeExprKind::Dyn(name) => {
+                let text = self.name(name.sym).to_string();
+                let d = match self.find_trait(name.sym) {
+                    Some(_) => Diagnostic::error("E0272", "`dyn` types aren't supported yet")
+                        .primary(t.span, "not supported")
+                        .hint(format!("use a type parameter: `T: {text}`")),
+                    None => match self.type_not_trait(*name) {
+                        Some(d) => d,
+                        None => {
+                            let msg = format!("cannot find trait `{text}` in this scope");
+                            let d = Diagnostic::error("E0204", msg).primary(name.span, "not found");
+                            self.similar_name_hint(d, name.sym, self.trait_names())
+                        }
+                    },
+                };
+                self.err(d);
+                Ty::ERROR
+            }
             &TypeExprKind::Named(sym) => {
                 if let Some(ty) = self.type_param(sym) {
                     return ty;
@@ -300,6 +334,18 @@ impl Checker<'_> {
         };
         match user.or_else(|| plain_builtin_type(self.name(sym))) {
             Some(ty) => ty,
+            None if self.find_trait(sym).is_some() => {
+                let text = self.name(sym);
+                let msg = format!("`{text}` is a trait, not a type");
+                self.err(
+                    Diagnostic::error("E0260", msg)
+                        .primary(span, "expected a type")
+                        .hint(format!(
+                            "for any type with this trait, use a type parameter: `T: {text}`"
+                        )),
+                );
+                Ty::ERROR
+            }
             None => {
                 let msg = format!("cannot find type `{}` in this scope", self.name(sym));
                 let d = Diagnostic::error("E0204", msg).primary(span, "not found");
@@ -330,7 +376,7 @@ impl Checker<'_> {
             let name = match item {
                 Item::Struct(st) => st.name,
                 Item::Enum(en) => en.name,
-                Item::Fn(_) | Item::Impl(_) => continue,
+                Item::Fn(_) | Item::Impl(_) | Item::Trait(_) => continue,
             };
             if is_builtin_type_name(self.name(name.sym)) {
                 let msg = format!("the name `{}` is a built-in type", self.name(name.sym));
@@ -356,12 +402,14 @@ impl Checker<'_> {
             self.type_spans.insert(name.sym, name.span);
             items.push(item);
         }
+        self.collect_trait_names();
+        self.declare_ordering();
         let mut decls = vec![];
         for item in items {
             let (name, generics, kind) = match item {
                 Item::Struct(st) => (st.name, &st.generics, AdtKind::Struct(vec![])),
                 Item::Enum(en) => (en.name, &en.generics, AdtKind::Enum(vec![])),
-                Item::Fn(_) | Item::Impl(_) => unreachable!(),
+                Item::Fn(_) | Item::Impl(_) | Item::Trait(_) => unreachable!(),
             };
             let params = self.declare_type_params(generics);
             let text = self.name(name.sym).to_string();
@@ -385,12 +433,13 @@ impl Checker<'_> {
             self.type_by_name.insert(name.sym, decl);
             decls.push((decl, item, std::mem::take(&mut self.type_params)));
         }
+        self.collect_impl_headers();
         for (decl, item, type_params) in &mut decls {
             self.type_params = std::mem::take(type_params);
             let kind = match item {
                 Item::Struct(st) => AdtKind::Struct(self.resolve_fields(&st.fields)),
                 Item::Enum(en) => AdtKind::Enum(self.resolve_variants(&en.variants)),
-                Item::Fn(_) | Item::Impl(_) => unreachable!(),
+                Item::Fn(_) | Item::Impl(_) | Item::Trait(_) => unreachable!(),
             };
             match *decl {
                 TypeRef::Ty(ty) => {
@@ -424,6 +473,18 @@ impl Checker<'_> {
                         .hint(hint),
                 );
             }
+        }
+    }
+
+    /// Declares the built-in `Ordering`, if the program mentions it and has
+    /// nothing of its own with that name.
+    fn declare_ordering(&mut self) {
+        let Some(sym) = self.interner.find("Ordering") else {
+            return;
+        };
+        if !self.type_spans.contains_key(&sym) && !self.trait_by_name.contains_key(&sym) {
+            let ty = self.t.tcx.ordering();
+            self.type_by_name.insert(sym, TypeRef::Ty(ty));
         }
     }
 
@@ -530,7 +591,9 @@ impl Checker<'_> {
                     let id = self.collect_fn(f, FnSource::Item(i), None, &[]);
                     self.register_free_fn(f, id);
                 }
+                Item::Impl(imp) if imp.trait_name.is_some() => self.collect_trait_impl(i, imp),
                 Item::Impl(imp) => self.collect_impl(i, imp),
+                Item::Trait(t) => self.collect_trait(i, t),
                 Item::Struct(_) | Item::Enum(_) => {}
             }
         }
@@ -600,7 +663,7 @@ impl Checker<'_> {
     /// Resolves a function's signature and creates its parameter locals.
     /// `owner` is the `impl` type for methods and associated functions, and
     /// `impl_params` are the type parameters of the `impl` block.
-    fn collect_fn(
+    pub(crate) fn collect_fn(
         &mut self,
         f: &FnDecl,
         source: FnSource,
@@ -655,6 +718,7 @@ impl Checker<'_> {
             sig: FnSig { params, ret },
             params: param_locals,
             owner,
+            trait_item: None,
             generics,
             receiver: receiver.map(|r| r.kind),
             source,
@@ -700,6 +764,10 @@ impl Checker<'_> {
     fn check_fn(&mut self, id: FnId) {
         let info = self.t.fns[id.0 as usize].clone();
         let f = info.source.decl(self.m);
+        // A method that a trait only declares.
+        let Some(body) = &f.body else {
+            return;
+        };
         self.self_ty = info.owner;
         self.type_params = self.fn_type_params.remove(&id).unwrap_or_default();
         self.ret_ty = info.sig.ret;
@@ -709,12 +777,12 @@ impl Checker<'_> {
             scope.insert(self.t.local(*local).name, *local);
         }
         self.scopes = vec![scope];
-        let body_ty = self.block(&f.body, Some(info.sig.ret));
-        let span = f.body.tail.map(|t| self.span(t)).unwrap_or(f.body.span);
+        let body_ty = self.block(body, Some(info.sig.ret));
+        let span = body.tail.map(|t| self.span(t)).unwrap_or(body.span);
         self.coerce(body_ty, info.sig.ret, span);
-        self.check_ref_escapes(&f.body);
-        self.check_moves(&f.body);
-        self.check_aliasing(&f.body);
+        self.check_ref_escapes(body);
+        self.check_moves(body);
+        self.check_aliasing(body);
     }
 
     // ----- helpers -------------------------------------------------------
@@ -839,7 +907,7 @@ pub(crate) fn is_builtin_type_name(name: &str) -> bool {
 
 /// The built-in types that take no type arguments, by name: the scalars
 /// and `String`.
-fn plain_builtin_type(name: &str) -> Option<Ty> {
+pub(crate) fn plain_builtin_type(name: &str) -> Option<Ty> {
     match name {
         "String" => Some(Ty::STRING),
         _ => primitive_type(name),

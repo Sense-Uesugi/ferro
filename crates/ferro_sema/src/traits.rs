@@ -85,14 +85,7 @@ pub enum Op {
 }
 
 impl Op {
-    pub const ALL: [Op; 6] = [
-        Op::Clone,
-        Op::Eq,
-        Op::Ord,
-        Op::Hash,
-        Op::Display,
-        Op::Drop,
-    ];
+    pub const ALL: [Op; 6] = [Op::Clone, Op::Eq, Op::Ord, Op::Hash, Op::Display, Op::Drop];
 
     pub fn bound(self) -> Bound {
         match self {
@@ -339,6 +332,20 @@ impl TyCtx {
             return None;
         }
         self.impl_by_ctor.get(&(b, self.ctor(ty)?)).copied()
+    }
+
+    /// The impl of `b` for the types with the constructor `ctor`.
+    pub fn impl_for(&self, b: Bound, ctor: TyCtor) -> Option<ImplId> {
+        self.impl_by_ctor.get(&(b, ctor)).copied()
+    }
+
+    /// The parameter of the impl `id` that is type argument `n` of its type.
+    pub fn impl_param(&self, id: ImplId, n: usize) -> ParamId {
+        let arg = self.parts(self.kind(self.impl_def(id).ty))[n];
+        match self.kind(arg) {
+            TyKind::Param(p) => *p,
+            _ => unreachable!("the type arguments of an impl are parameters"),
+        }
     }
 
     /// The types that the parameters of the impl `id` are for `ty`, one of
@@ -604,5 +611,15 @@ impl TyCtx {
     /// True if `ty` is the built-in `Ordering`.
     pub fn is_ordering(&self, ty: Ty) -> bool {
         self.ordering == Some(ty)
+    }
+
+    pub(crate) fn is_ordering_def(&self, def: &AdtDef) -> bool {
+        let ordering = self.ordering.and_then(|ty| self.adt_of(ty));
+        ordering.is_some_and(|(_, d)| std::ptr::eq(d, def))
+    }
+
+    /// True if the parameter `p` stands for `Self` in a trait.
+    pub fn is_self_param(&self, p: ParamId) -> bool {
+        self.traits.iter().any(|t| t.self_param == p)
     }
 }

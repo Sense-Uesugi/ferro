@@ -9,6 +9,7 @@ mod for_loop;
 pub mod format;
 mod generics;
 mod hints;
+mod impls;
 mod infer;
 mod method;
 mod option;
@@ -16,6 +17,7 @@ mod own;
 mod pat;
 mod string;
 mod tables;
+mod trait_call;
 mod traits;
 mod ty;
 mod vec;
@@ -24,12 +26,12 @@ pub use check::{check, check_with};
 pub use format::FmtPiece;
 pub use tables::{
     ArgUse, Builtin, CallRes, Coercion, FnId, FnInfo, FnSig, FnSource, LocalId, LocalInfo,
-    MethodRes, Res, StringMethod, Tables, VecMethod,
+    MethodRes, Res, StringMethod, Tables, TraitItem, VecMethod,
 };
 pub use traits::{
     Bound, ImplDef, ImplId, ImplSource, Missing, Op, OpImpl, TraitDef, TraitId, TraitMethod, TyCtor,
 };
 pub use ty::{
-    AdtDef, AdtId, AdtKind, AdtTemplate, BuiltinEnum, FieldDef, FloatTy, IntTy, ParamDef,
-    ParamId, TemplateId, Ty, TyCtx, TyKind, VariantDef,
+    AdtDef, AdtId, AdtKind, AdtTemplate, BuiltinEnum, FieldDef, FloatTy, IntTy, ParamDef, ParamId,
+    TemplateId, Ty, TyCtx, TyKind, VariantDef,
 };

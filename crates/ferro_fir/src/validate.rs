@@ -401,6 +401,38 @@ impl Validator<'_> {
         }
     }
 
+    /// A call of the operation `op` on `ty`: references to its operands, and
+    /// a destination for the result (see `TyCtx::op_sig`).
+    fn op_call(&self, op: Op, ty: Ty, args: &[Operand], dest_ty: Ty) -> Result<(), String> {
+        self.only_own_params(ty)?;
+        let tcx = &self.m.tcx;
+        if op == Op::Drop || !self.can(ty, op.bound()) {
+            return Err("isn't there".into());
+        }
+        let (count, ret_ok) = match op {
+            Op::Clone => (1, dest_ty == ty),
+            Op::Eq => (2, dest_ty == Ty::BOOL),
+            Op::Ord => (2, tcx.is_ordering(dest_ty)),
+            Op::Hash => (1, dest_ty == Ty::U64),
+            Op::Display => (1, dest_ty == Ty::STRING),
+            Op::Drop => (1, dest_ty == Ty::UNIT),
+        };
+        if !ret_ok {
+            return Err(format!("result stored in a `{}`", self.ty_name(dest_ty)));
+        }
+        if args.len() != count {
+            return Err(format!("{} argument(s)", args.len()));
+        }
+        for a in args {
+            let found = self.operand_ty(a)?;
+            // A `!` argument is never passed.
+            if found != Ty::NEVER && tcx.pointee(found) != Some((ty, false)) {
+                return Err(format!("argument of type `{}`", self.ty_name(found)));
+            }
+        }
+        Ok(())
+    }
+
     /// A call of the `String` method `m`: the receiver reference, then
     /// the method's arguments, and a destination for what it returns.
     fn string_call(&self, m: StringMethod, args: &[Operand], dest_ty: Ty) -> Result<(), String> {
@@ -644,6 +676,14 @@ impl Validator<'_> {
                         }
                         Ok(())
                     }
+                    Callee::Op(op, ty) => {
+                        let name = format!("{op:?}");
+                        if target.is_none() {
+                            return Err(format!("call to `{name}` has no return block"));
+                        }
+                        self.op_call(*op, *ty, args, dest_ty)
+                            .map_err(|e| format!("`{name}` on `{}`: {e}", self.ty_name(*ty)))
+                    }
                     Callee::Print { pieces, .. } => {
                         let placeholders = pieces
                             .iter()
@@ -774,6 +814,7 @@ mod tests {
             name: "main".into(),
             symbol: "f_main".into(),
             generics: vec![],
+            trait_method: None,
             type_args: vec![],
             param_count: 0,
             ret_ty: Ty::UNIT,

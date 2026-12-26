@@ -415,6 +415,13 @@ impl Checker<'_> {
                 if self.is_builtin_name(*recv, "Vec") {
                     return Needs::Hint;
                 }
+                if self.trait_ref(*recv).is_some() {
+                    // `Self` comes from the arguments, or from the hint.
+                    return match args.first() {
+                        Some(_) => Needs::Nothing,
+                        None => Needs::Hint,
+                    };
+                }
                 match self.named_type(*recv) {
                     Some(TypeRef::Template(t)) => {
                         if let Some(needs) = self.variant_needs(t, name.sym, args) {
@@ -422,6 +429,7 @@ impl Checker<'_> {
                         }
                         match self.methods.get(&(TypeRef::Template(t), name.sym)) {
                             Some(&id) => self.fn_needs(id, 0, args),
+                            None if self.template_has_trait_fn(t, name.sym) => Needs::Hint,
                             None => Needs::Nothing,
                         }
                     }

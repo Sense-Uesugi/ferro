@@ -186,6 +186,21 @@ pub(crate) fn clone_value(m: &FirModule, v: &str, ty: Ty) -> String {
     }
 }
 
+/// A C expression for the result of `op`, called like a method, for the
+/// type `ty`. `args` are pointers to its operands. The program doesn't
+/// define this operation itself (see `Callee::Op`).
+pub(crate) fn op_value(m: &FirModule, op: Op, ty: Ty, args: &[String]) -> String {
+    match op {
+        Op::Clone => clone_value(m, &format!("(*{})", args[0]), ty),
+        // Sema refuses these calls as long as `Op::pending` says so.
+        Op::Eq => unreachable!("`Eq.eq` can't be called yet"),
+        Op::Ord => unreachable!("`Ord.cmp` can't be called yet"),
+        Op::Hash => unreachable!("`Hash.hash` can't be called yet"),
+        Op::Display => unreachable!("`Display.to_string` can't be called yet"),
+        Op::Drop => unreachable!("a program can't call `drop`"),
+    }
+}
+
 /// The name of the generated function that does `op` to a vector of
 /// type `ty`: `ferro_vec7_push`.
 pub(crate) fn vec_fn(m: &FirModule, ty: Ty, op: &str) -> String {

@@ -10,7 +10,8 @@ use ferro_syntax::ast::*;
 use crate::check::Checker;
 use crate::expr::PlaceMut;
 use crate::generics::TypeRef;
-use crate::{Bound, MethodRes, Ty, TyKind};
+use crate::trait_call::{CallSite, Offer};
+use crate::{Bound, MethodRes, Op, Ty, TyKind};
 
 /// The functions of `std`, for hints.
 const STD_FNS: &str = "call its functions by their full path: `std.mem.swap(&mut a, &mut b)`, `std.mem.replace(&mut place, value)`";
@@ -35,6 +36,15 @@ impl Checker<'_> {
         if let Some(module) = self.std_module(recv) {
             return self.std_call(e, recv, module, name, args, expected);
         }
+        let site = CallSite {
+            e,
+            name,
+            args,
+            expected,
+        };
+        if let Some(ret) = self.call_on_plain_type(site, recv) {
+            return ret;
+        }
         if self.is_builtin_name(recv, "Box") {
             self.t.expr_ty[recv.0 as usize] = Ty::UNIT;
             return self.box_call(e, name, args, expected);
@@ -51,6 +61,10 @@ impl Checker<'_> {
             self.t.expr_ty[recv.0 as usize] = Ty::UNIT;
             return self.type_call(e, owner, name, args, expected);
         }
+        if let Some(bound) = self.trait_ref(recv) {
+            self.t.expr_ty[recv.0 as usize] = Ty::UNIT;
+            return self.qualified_call(site, bound);
+        }
         let recv_ty = self.expr(recv);
         if recv_ty == Ty::ERROR {
             self.check_args_only(args);
@@ -58,20 +72,17 @@ impl Checker<'_> {
         }
         let method = self.name(name.sym).to_string();
         let self_ty = self.t.tcx.auto_deref(recv_ty);
+        if let Some((ty, offers)) = self.find_offers(recv_ty, name.sym)
+            && offers[..] != [Offer::Op(Op::Clone)]
+        {
+            return self.offered_call(site, recv, ty, &offers);
+        }
         // A box is cloned as a whole, with its contents, as in Rust.
         let clone_ty = self.t.tcx.strip_refs(recv_ty);
         let clones_box = method == "clone" && self.t.tcx.box_inner(clone_ty).is_some();
         if !clones_box && let Some(id) = self.method_of(self_ty, name.sym) {
             let Some(receiver) = self.t.fn_info(id).receiver else {
-                self.check_args_only(args);
-                let msg = format!("`{method}` is an associated function, not a method");
-                let hint = format!("call it as `{}.{method}(...)`", self.ty_name(self_ty));
-                self.err(
-                    Diagnostic::error("E0232", msg)
-                        .primary(name.span, "")
-                        .hint(hint),
-                );
-                return Ty::ERROR;
+                return self.not_a_method(name, self_ty, args);
             };
             if receiver == ReceiverKind::RefMut {
                 self.check_mut_borrow(recv, true);
@@ -107,6 +118,26 @@ impl Checker<'_> {
             self.t.method.insert(e, MethodRes::Cast(target));
             return target;
         }
+        if method == Op::Drop.method() && self.t.tcx.impl_of(Bound::Drop, self_ty).is_some() {
+            self.check_args_only(args);
+            self.drop_called(name);
+            return Ty::ERROR;
+        }
+        if self.method_arity(self_ty, name.sym).is_none() {
+            if !self.user_offers(self_ty, name.sym, false).is_empty() {
+                return self.not_a_method(name, self_ty, args);
+            }
+            let msg = format!(
+                "no method named `{method}` found for type `{}`",
+                self.ty_name(recv_ty)
+            );
+            let d = Diagnostic::error("E0225", msg).primary(name.span, "method not found");
+            if let Ok(d) = self.trait_hint(d, self_ty, name.sym) {
+                self.check_args_only(args);
+                self.err(d);
+                return Ty::ERROR;
+            }
+        }
         if let Some(which) = self.t.tcx.builtin_enum_of(self_ty) {
             return self.builtin_enum_method(e, self_ty, which, name, args);
         }
@@ -124,6 +155,44 @@ impl Checker<'_> {
         let d = Diagnostic::error("E0225", msg).primary(name.span, "method not found");
         self.err(self.similar_name_hint(d, name.sym, self.user_method_names(self_ty, true)));
         Ty::ERROR
+    }
+
+    /// E0232 for `x.name(args)` with an `x: ty`, where `name` has no
+    /// receiver.
+    fn not_a_method(&mut self, name: Ident, ty: Ty, args: &[ExprId]) -> Ty {
+        self.check_args_only(args);
+        let method = self.name(name.sym);
+        let msg = format!("`{method}` is an associated function, not a method");
+        let hint = format!("call it as `{}.{method}(...)`", self.ty_name(ty));
+        let d = Diagnostic::error("E0232", msg).primary(name.span, "");
+        self.err(d.hint(hint));
+        Ty::ERROR
+    }
+
+    /// The trait that the receiver `e` of a call names, if it isn't a
+    /// variable or a type: the `Shape` of `Shape.area(&c)`.
+    pub(crate) fn trait_ref(&self, e: ExprId) -> Option<Bound> {
+        let ExprKind::Name(sym) = self.m.expr(e).kind else {
+            return None;
+        };
+        self.find_trait(sym).filter(|_| !self.is_local(sym))
+    }
+
+    /// `int.zero()`: a function that a trait of the program gives a type
+    /// whose name is a word of the language.
+    fn call_on_plain_type(&mut self, site: CallSite<'_>, recv: ExprId) -> Option<Ty> {
+        let ExprKind::Name(sym) = self.m.expr(recv).kind else {
+            return None;
+        };
+        let ty = crate::check::plain_builtin_type(self.name(sym))?;
+        // `String.new`
+        let own = ty == Ty::STRING && self.name(site.name.sym) == "new";
+        if own || self.lookup(sym).is_some() || self.named_type(recv).is_some() {
+            return None;
+        }
+        let ret = self.trait_assoc_call(site, TypeRef::Ty(ty))?;
+        self.t.expr_ty[recv.0 as usize] = Ty::UNIT;
+        Some(ret)
     }
 
     /// Whether a `ty` can be copied with `.clone()`, called at `name`
@@ -170,6 +239,17 @@ impl Checker<'_> {
             return Ty::ERROR;
         }
         let ty = self.decl_ty(owner);
+        if !self.has_own_assoc(ty, name.sym) {
+            let site = CallSite {
+                e,
+                name,
+                args,
+                expected,
+            };
+            if let Some(ret) = self.trait_assoc_call(site, owner) {
+                return ret;
+            }
+        }
         if self.t.tcx.vec_elem(ty).is_some() {
             return self.vec_assoc_call(e, name, args, Some(ty));
         }
@@ -185,6 +265,18 @@ impl Checker<'_> {
             return self.qualified_variant(e, owner, name, Some(args), expected);
         }
         self.assoc_call(e, owner, name, args, expected)
+    }
+
+    /// Whether `ty` itself has an associated function or a variant called
+    /// `sym`, which hides the functions of traits.
+    fn has_own_assoc(&self, ty: Ty, sym: Symbol) -> bool {
+        let tcx = &self.t.tcx;
+        let variant = |(_, def): (_, &crate::AdtDef)| def.variant_index(sym).is_some();
+        match self.name(sym) {
+            "new" if tcx.vec_elem(ty).is_some() || tcx.box_inner(ty).is_some() => true,
+            "into_inner" if tcx.box_inner(ty).is_some() => true,
+            _ => tcx.adt_of(ty).is_some_and(variant) || self.method_of(ty, sym).is_some(),
+        }
     }
 
     /// `Box[inner].name(args)`. Like `Box.name(args)`, but the argument
@@ -437,15 +529,10 @@ impl Checker<'_> {
         let method = self.name(name.sym).to_string();
         let ty = self.decl_ty(owner);
         let owner_name = self.decl_name(owner);
-        let Some(id) = self.method_of(ty, name.sym) else {
-            self.check_args_only(args);
-            let msg =
-                format!("no associated function named `{method}` found for type `{owner_name}`");
-            let d = Diagnostic::error("E0225", msg).primary(name.span, "not found");
-            self.err(self.similar_name_hint(d, name.sym, self.user_method_names(ty, false)));
-            return Ty::ERROR;
-        };
-        if self.t.fn_info(id).receiver.is_some() {
+        let id = self.method_of(ty, name.sym);
+        if id.is_some_and(|id| self.t.fn_info(id).receiver.is_some())
+            || (id.is_none() && !self.user_offers(ty, name.sym, true).is_empty())
+        {
             self.check_args_only(args);
             let msg = format!("`{method}` is a method, not an associated function");
             self.err(
@@ -455,6 +542,17 @@ impl Checker<'_> {
             );
             return Ty::ERROR;
         }
+        let Some(id) = id else {
+            self.check_args_only(args);
+            let msg =
+                format!("no associated function named `{method}` found for type `{owner_name}`");
+            let d = Diagnostic::error("E0225", msg).primary(name.span, "not found");
+            self.err(match self.trait_hint(d, ty, name.sym) {
+                Ok(d) => d,
+                Err(d) => self.similar_name_hint(d, name.sym, self.user_method_names(ty, false)),
+            });
+            return Ty::ERROR;
+        };
         let what = format!("function `{owner_name}.{method}`");
         let known = match owner {
             TypeRef::Ty(ty) => self.type_args_of(ty),

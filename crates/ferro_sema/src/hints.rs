@@ -133,7 +133,7 @@ impl Checker<'_> {
     /// The number of arguments of the method `sym` of `ty` (after
     /// auto-deref), if `ty` has such a method: for the hint on `v.len`
     /// written without parentheses.
-    fn method_arity(&mut self, ty: Ty, sym: Symbol) -> Option<usize> {
+    pub(crate) fn method_arity(&mut self, ty: Ty, sym: Symbol) -> Option<usize> {
         let name = self.name(sym).to_string();
         let name = name.as_str();
         let conversion = name

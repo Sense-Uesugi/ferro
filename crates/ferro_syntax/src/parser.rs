@@ -19,6 +19,8 @@ pub fn parse(file: &SourceFile, interner: &mut Interner, diags: &mut Diagnostics
     let self_type = interner.intern("Self");
     let mut_sym = interner.intern("mut");
     let vec_sym = interner.intern("vec");
+    let trait_sym = interner.intern("trait");
+    let dyn_sym = interner.intern("dyn");
     Parser {
         tokens,
         pos: 0,
@@ -29,6 +31,8 @@ pub fn parse(file: &SourceFile, interner: &mut Interner, diags: &mut Diagnostics
         self_type,
         mut_sym,
         vec_sym,
+        trait_sym,
+        dyn_sym,
         no_struct_lit: false,
     }
     .parse_module()
@@ -48,6 +52,10 @@ struct Parser<'a> {
     mut_sym: Symbol,
     /// The symbol for `vec`: `vec[` always starts a vector literal.
     vec_sym: Symbol,
+    /// The symbols for `trait` and `dyn`, which are names everywhere but at
+    /// the start of an item and of a type.
+    trait_sym: Symbol,
+    dyn_sym: Symbol,
     /// Set while parsing the condition of `if`/`while`, where `x {` starts
     /// the body rather than a struct literal (as in Rust).
     no_struct_lit: bool,
@@ -161,15 +169,23 @@ impl Parser<'_> {
         }
     }
 
-    /// Skip to the next item keyword (`fn`, `type`, `impl`) or end of file.
+    /// Skip to the next item keyword (`fn`, `type`, `impl`, `trait`) or end
+    /// of file.
     fn recover_item(&mut self) {
         self.bump();
         while !matches!(
             self.peek(),
             TokenKind::Fn | TokenKind::Type | TokenKind::Impl | TokenKind::Eof
-        ) {
+        ) && !self.at_name_after(self.trait_sym)
+        {
             self.bump();
         }
+    }
+
+    /// Whether the current token is the word `word` and a name follows:
+    /// `trait Shape`, `dyn Shape`.
+    fn at_name_after(&self, word: Symbol) -> bool {
+        *self.peek() == TokenKind::Ident(word) && matches!(self.peek_at(1), TokenKind::Ident(_))
     }
 
     /// The index of the token that closes the `{` at token index `open`,
@@ -246,7 +262,7 @@ impl Parser<'_> {
             self.skip_newlines();
             match self.peek() {
                 TokenKind::Eof => break,
-                TokenKind::Fn => match self.parse_fn() {
+                TokenKind::Fn => match self.parse_fn(false) {
                     Some(f) => self.module.items.push(Item::Fn(f)),
                     None => self.recover_item(),
                 },
@@ -258,8 +274,12 @@ impl Parser<'_> {
                     Some(item) => self.module.items.push(item),
                     None => self.recover_item(),
                 },
+                TokenKind::Ident(sym) if *sym == self.trait_sym => match self.parse_trait() {
+                    Some(item) => self.module.items.push(item),
+                    None => self.recover_item(),
+                },
                 _ => {
-                    self.error_expected("an item (`fn`, `type` or `impl`)");
+                    self.error_expected("an item (`fn`, `type`, `trait` or `impl`)");
                     self.recover_item();
                 }
             }
@@ -313,6 +333,7 @@ impl Parser<'_> {
                 self.skip_newlines();
                 let bound = self.expect_ident("a bound, such as `Copy`")?;
                 params.last_mut()?.bounds.push(bound);
+                self.skip_trait_args(bound.span);
                 if !self.eat(&TokenKind::Plus) {
                     break;
                 }
@@ -481,7 +502,115 @@ impl Parser<'_> {
         Some((variants, end))
     }
 
-    /// `impl Name { fn ... }` or `impl[T] Name[T] { fn ... }`
+    /// E0272: `what`, at `span`, is a kind of trait that Ferro doesn't have
+    /// yet.
+    fn unsupported(&mut self, what: &str, span: Span, hint: &str) {
+        let d = Diagnostic::error("E0272", format!("{what} aren't supported yet"));
+        self.diags.push(d.primary(span, "not supported").hint(hint));
+    }
+
+    /// Reports and skips type arguments after the name of a trait, which
+    /// ends at `name`.
+    fn skip_trait_args(&mut self, name: Span) -> bool {
+        if self.at(&TokenKind::LBracket)
+            && let Some(close) = self.closing_bracket(self.pos)
+        {
+            self.pos = close + 1;
+            self.unsupported(
+                "traits with type parameters",
+                name.to(self.prev_span()),
+                "a trait can have methods and associated functions; the only type they can leave open is `Self`",
+            );
+            return true;
+        }
+        false
+    }
+
+    /// `trait Name { fn a(&self)  fn b(&self) { ... } ... }`
+    fn parse_trait(&mut self) -> Option<Item> {
+        let start = self.bump().span;
+        let name = self.expect_ident("a trait name")?;
+        let unsupported = self.skip_trait_args(name.span);
+        if self.at(&TokenKind::Colon) {
+            let colon = self.bump().span;
+            while !matches!(
+                self.peek(),
+                TokenKind::LBrace | TokenKind::Newline | TokenKind::Eof
+            ) {
+                self.bump();
+            }
+            self.unsupported(
+                "traits that build on other traits",
+                colon.to(self.prev_span()),
+                "ask for each trait where you need it: `[T: A + B]`",
+            );
+        }
+        self.expect(TokenKind::LBrace)?;
+        let (mut fns, complete, end) = self.parse_fns(true, true)?;
+        for f in &fns {
+            if let (Some(first), Some(last)) = (f.generics.first(), f.generics.last()) {
+                let span = first.name.span.to(last.name.span);
+                self.unsupported(
+                    "type parameters on the methods of a trait",
+                    span,
+                    "make it a function outside the trait",
+                );
+            }
+        }
+        if unsupported {
+            fns.clear();
+        }
+        Some(Item::Trait(TraitDecl {
+            name,
+            fns,
+            incomplete: unsupported || !complete,
+            span: start.to(end),
+        }))
+    }
+
+    /// The functions between the `{` before the current token and its `}`,
+    /// whether that is all of them, and the span of the `}`. For an `impl`
+    /// block, `of_trait` says whether it is one of a trait.
+    fn parse_fns(&mut self, in_trait: bool, of_trait: bool) -> Option<(Vec<FnDecl>, bool, Span)> {
+        let close = self.matching_brace(self.pos - 1);
+        let mut fns = vec![];
+        let mut complete = true;
+        loop {
+            while self.eat(&TokenKind::Newline) || self.eat(&TokenKind::Semi) {}
+            let span = self.peek_span();
+            match self.peek() {
+                TokenKind::RBrace => break,
+                TokenKind::Eof => break,
+                TokenKind::Fn => {
+                    if let Some(f) = self.parse_fn(in_trait) {
+                        fns.push(f);
+                        continue;
+                    }
+                }
+                TokenKind::Type if of_trait => {
+                    let hint = "a trait can have methods and associated functions";
+                    self.unsupported("types in traits", span, hint);
+                }
+                TokenKind::Let if of_trait => {
+                    let hint = "use an associated function without parameters";
+                    self.unsupported("constants in traits", span, hint);
+                }
+                _ => {
+                    self.error_expected(match in_trait {
+                        true => "`fn` or `}` in the trait",
+                        false => "`fn` or `}` in the `impl` block",
+                    });
+                }
+            }
+            complete = false;
+            self.recover_in_impl(close);
+        }
+        let end = self.expect(TokenKind::RBrace)?;
+        Some((fns, complete, end))
+    }
+
+    /// `impl Name { fn ... }`, `impl[T] Name[T] { fn ... }` or
+    /// `impl Trait for Type { fn ... }`
     fn parse_impl(&mut self) -> Option<Item> {
         let start = self.expect(TokenKind::Impl)?;
         // `impl[T Name[T] {`: a name before `[` or `{` is the type.
@@ -496,32 +625,39 @@ impl Parser<'_> {
             }
             return None;
         };
-        let ty = self.parse_impl_type(&generics)?;
+        let trait_name = self.parse_impl_trait();
+        let ty = match trait_name {
+            Some(_) => self.parse_type()?,
+            None => self.parse_impl_type(&generics)?,
+        };
         self.expect(TokenKind::LBrace)?;
-        let close = self.matching_brace(self.pos - 1);
-        let mut fns = vec![];
-        loop {
-            while self.eat(&TokenKind::Newline) || self.eat(&TokenKind::Semi) {}
-            match self.peek() {
-                TokenKind::RBrace => break,
-                TokenKind::Eof => break,
-                TokenKind::Fn => match self.parse_fn() {
-                    Some(f) => fns.push(f),
-                    None => self.recover_in_impl(close),
-                },
-                _ => {
-                    self.error_expected("`fn` or `}` in the `impl` block");
-                    self.recover_in_impl(close);
-                }
-            }
-        }
-        let end = self.expect(TokenKind::RBrace)?;
+        let (fns, complete, end) = self.parse_fns(false, trait_name.is_some())?;
         Some(Item::Impl(ImplDecl {
             generics,
+            trait_name,
             ty,
             fns,
+            incomplete: !complete,
             span: start.to(end),
         }))
+    }
+
+    /// `Trait for` after `impl`, if it is there.
+    fn parse_impl_trait(&mut self) -> Option<Ident> {
+        let TokenKind::Ident(sym) = *self.peek() else {
+            return None;
+        };
+        let after = match self.peek_at(1) {
+            TokenKind::LBracket => self.closing_bracket(self.pos + 1)? + 1,
+            _ => self.pos + 1,
+        };
+        if self.tokens[after].kind != TokenKind::For {
+            return None;
+        }
+        let span = self.bump().span;
+        self.skip_trait_args(span);
+        self.bump();
+        Some(Ident { sym, span })
     }
 
     /// `Name` or `Name[T]` after `impl`.
@@ -607,7 +743,8 @@ impl Parser<'_> {
         }
     }
 
-    fn parse_fn(&mut self) -> Option<FnDecl> {
+    /// A function. In a trait it may end after its signature.
+    fn parse_fn(&mut self, in_trait: bool) -> Option<FnDecl> {
         let start = self.expect(TokenKind::Fn)?;
         let name = self.expect_ident("a function name")?;
         let generics = self.parse_generics(|p| p.at(&TokenKind::LParen))?;
@@ -643,8 +780,15 @@ impl Parser<'_> {
         } else {
             None
         };
-        let body = self.parse_block()?;
-        let span = start.to(body.span);
+        let ends = matches!(
+            self.peek(),
+            TokenKind::Newline | TokenKind::Semi | TokenKind::RBrace
+        );
+        let body = match in_trait && ends {
+            true => None,
+            false => Some(self.parse_block()?),
+        };
+        let span = start.to(self.prev_span());
         Some(FnDecl {
             name,
             generics,
@@ -685,6 +829,7 @@ impl Parser<'_> {
                     span,
                 })
             }
+            TokenKind::Ident(_) if self.at_name_after(self.dyn_sym) => self.parse_dyn(),
             TokenKind::Ident(sym) => {
                 let span = self.bump().span;
                 if !self.at(&TokenKind::LBracket) {
@@ -717,6 +862,27 @@ impl Parser<'_> {
                 None
             }
         }
+    }
+
+    /// `dyn Trait`
+    fn parse_dyn(&mut self) -> Option<TypeExpr> {
+        let start = self.bump().span;
+        let name = self.expect_ident("a trait name")?;
+        self.skip_trait_args(name.span);
+        if self.at(&TokenKind::Plus) {
+            while self.eat(&TokenKind::Plus) {
+                self.expect_ident("a trait name")?;
+            }
+            self.unsupported(
+                "`dyn` types with several traits",
+                start.to(self.prev_span()),
+                "declare one trait with all the methods",
+            );
+        }
+        Some(TypeExpr {
+            kind: TypeExprKind::Dyn(name),
+            span: start.to(self.prev_span()),
+        })
     }
 
     /// `[A, B]` after a type name. Returns the types and the span of the
@@ -1309,7 +1475,11 @@ impl Parser<'_> {
     fn parse_brackets(&mut self, base: ExprId) -> Option<ExprId> {
         let open = self.pos;
         let items = self.with_struct_lits(true, |p| {
-            p.parse_delimited(TokenKind::LBracket, TokenKind::RBracket, Self::parse_expr)
+            p.parse_delimited(
+                TokenKind::LBracket,
+                TokenKind::RBracket,
+                Self::parse_bracket_item,
+            )
         });
         let Some((items, trailing_comma, end)) = items else {
             return self.skip_brackets(base, open);
@@ -1325,11 +1495,26 @@ impl Parser<'_> {
             }
             // `f[g[]]`
             _ if items.iter().any(|&e| self.is_error(e)) => ExprKind::Error,
-            [index] if !trailing_comma => ExprKind::Index(base, index),
+            [index]
+                if !trailing_comma
+                    && !matches!(self.module.expr(index).kind, ExprKind::Type(_)) =>
+            {
+                ExprKind::Index(base, index)
+            }
             _ => ExprKind::TypeArgs(base, items),
         };
         let span = self.span_of(base).to(end);
         Some(self.alloc(kind, span))
+    }
+
+    /// An index, or a type argument.
+    fn parse_bracket_item(&mut self) -> Option<ExprId> {
+        if !self.at_name_after(self.dyn_sym) {
+            return self.parse_expr();
+        }
+        let ty = self.parse_dyn()?;
+        let span = ty.span;
+        Some(self.alloc(ExprKind::Type(ty), span))
     }
 
     /// After an error in the bracket at token index `open`: skips to its
@@ -1918,7 +2103,6 @@ v"
         one_error("fn f[T: A +, U]() {}", "(fn f[T: A, U] () (block))");
         one_error("fn f[T U: A]() {}", "(fn f[T, U] () (block))");
         one_error("fn f[1, U]() {}", "(fn f[U] () (block))");
-        one_error("fn f[T: G[int], U]() {}", "(fn f[T: G, U] () (block))");
         one_error("fn f[T: Fn(int)](x: T) {}", "(fn f[T: Fn] (x: T) (block))");
         one_error("impl[T] S[T U] {}", "(impl[T] S[T])");
         // Without the `]`, the rest of the header is found by its look.
@@ -2119,6 +2303,77 @@ v"
         );
         assert_eq!(body("Self.new(1)"), "(block => (method Self new 1))");
         assert_eq!(parse_str("impl P { 1 }").1, vec!["E0101"]);
+    }
+
+    #[test]
+    fn traits() {
+        assert_eq!(
+            ok(
+                "trait Shape {\n  fn area(&self) -> f64\n  fn unit() -> Self; fn name(&self) { 1 }\n  fn last(self) }"
+            ),
+            "(trait Shape (fn area (&self) -> f64) (fn unit () -> Self) \
+(fn name (&self) (block => 1)) (fn last (self)))"
+        );
+        assert_eq!(ok("trait A {}"), "(trait A)");
+        assert_eq!(
+            ok("impl Shape for Circle { fn area(&self) -> f64 { 1 } }"),
+            "(impl Shape for Circle (fn area (&self) -> f64 (block => 1)))"
+        );
+        assert_eq!(ok("impl Eq for P {}"), "(impl Eq for P)");
+        assert_eq!(
+            ok("impl[A: Show, B] Show for (A, B) {}\nimpl Show for &dyn T {}"),
+            "(impl[A: Show, B] Show for (A, B))\n(impl Show for &dyn T)"
+        );
+        assert_eq!(
+            ok("fn f(a: &dyn A, b: Box[dyn B]) { g[dyn A](a) }"),
+            "(fn f (a: &dyn A b: Box[dyn B]) (block => (call (type-args g (type dyn A)) a)))"
+        );
+        // Only special where nothing else could stand.
+        assert_eq!(
+            ok("fn trait(dyn: dyn) -> trait { let trait = dyn }"),
+            "(fn trait (dyn: dyn) -> trait (block (let trait dyn)))"
+        );
+        // Only a trait may leave out a body.
+        assert_eq!(parse_str("impl A for B {\n fn f()\n}").1, vec!["E0101"]);
+        assert_eq!(parse_str("fn f()\nfn g() {}").1, vec!["E0101"]);
+    }
+
+    #[test]
+    fn trait_forms_that_are_not_supported() {
+        let one_error = |src: &str, expected: &str| {
+            let (dump, codes) = parse_str(src);
+            assert_eq!(codes, vec!["E0272"], "{src}");
+            assert_eq!(dump, expected, "{src}");
+        };
+        one_error("trait A: B + C { fn f() }", "(trait A (fn f ()))");
+        one_error("trait Into[T] { fn into(self) -> T }", "(trait Into)");
+        one_error("trait A {\n  type Item\n  fn f()\n}", "(trait A (fn f ()))");
+        one_error("trait A {\n  let N: int = 1\n}", "(trait A)");
+        one_error("trait A { fn f[U](u: U) }", "(trait A (fn f[U] (u: U)))");
+        one_error("impl Into[int] for P {}", "(impl Into for P)");
+        one_error("impl A for P {\n  type Item = int\n}", "(impl A for P)");
+        one_error("fn f[T: G[int], U]() {}", "(fn f[T: G, U] () (block))");
+        one_error("fn f(x: &dyn A + B) {}", "(fn f (x: &dyn A) (block))");
+    }
+
+    #[test]
+    fn trait_errors_recover() {
+        // One error, and what follows is still there.
+        for bad in [
+            "trait {}",
+            "trait A }",
+            "trait A { 1 }",
+            "trait A { fn }",
+            "impl A for {}",
+            "impl for B {}",
+            "impl A for B",
+        ] {
+            let (dump, codes) = parse_str(&format!("{bad}\nfn main() {{}}"));
+            assert_eq!(codes, vec!["E0101"], "{bad}");
+            assert!(dump.ends_with("(fn main () (block))"), "{bad}: {dump}");
+        }
+        let (dump, codes) = parse_str("42\ntrait A {}");
+        assert_eq!((dump.as_str(), codes), ("(trait A)", vec!["E0101"]));
     }
 
     #[test]

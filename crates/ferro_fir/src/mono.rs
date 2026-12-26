@@ -1,5 +1,7 @@
 //! Specialization: replaces generic functions by one copy per combination
-//! of type arguments, so that the backends never see a type parameter.
+//! of type arguments, so that the backends never see a type parameter. A
+//! call of a trait's method becomes a call of the one that the impl for
+//! the type has.
 //!
 //! It runs on finished FIR, after borrow checking and drop elaboration.
 //! The generic body was checked for every type at once, with a parameter
@@ -14,7 +16,10 @@
 
 use std::collections::HashMap;
 
+use ferro_sema::OpImpl;
+
 use crate::fir::*;
+use crate::ops::ops_of;
 
 /// Limits that no real program reaches. The growth check refuses programs
 /// that need endlessly many instances, so passing one is a compiler bug;
@@ -26,7 +31,11 @@ const MAX_NESTING: u32 = 500;
 /// same order, then the instances that they need, directly or through
 /// other instances, in the order in which they are first called.
 pub fn specialize(m: FirModule) -> FirModule {
-    if !m.has_generics() {
+    let user_ops: Vec<Op> = Op::ALL
+        .into_iter()
+        .filter(|&op| m.tcx.has_user_op(op))
+        .collect();
+    if !m.has_generics() && user_ops.is_empty() {
         return m;
     }
     let mut fns = vec![];
@@ -52,6 +61,8 @@ pub fn specialize(m: FirModule) -> FirModule {
         instances: vec![],
         known: HashMap::new(),
         nesting: HashMap::new(),
+        user_ops,
+        ops: HashMap::new(),
     };
     for f in &mut fns {
         s.queue_calls(f);
@@ -65,7 +76,7 @@ pub fn specialize(m: FirModule) -> FirModule {
         fns,
         main,
         tcx: s.tcx,
-        ops: HashMap::new(),
+        ops: s.ops,
     }
 }
 
@@ -91,6 +102,10 @@ struct Specializer {
     known: HashMap<(usize, Vec<Ty>), usize>,
     /// The answers of `nesting`.
     nesting: HashMap<Ty, u32>,
+    /// The operations that some type of the program defines.
+    user_ops: Vec<Op>,
+    /// See `FirModule::ops`.
+    ops: HashMap<(Op, Ty), Option<usize>>,
 }
 
 impl Specializer {
@@ -125,27 +140,70 @@ impl Specializer {
     /// Points the calls in `f`, whose types have no parameters, at the
     /// functions of the result, and asks for the instances among them.
     fn queue_calls(&mut self, f: &mut FirFn) {
+        for (op, ty, _) in ops_of(&self.tcx, f) {
+            self.queue_op(op, ty);
+        }
         for bb in &mut f.blocks {
-            if let Terminator::Call { callee, .. } = &mut bb.term
-                && let Some((i, args)) = callee.function_mut()
-            {
-                *i = self.target(*i, std::mem::take(args));
+            let Terminator::Call { callee, .. } = &mut bb.term else {
+                continue;
+            };
+            match callee {
+                Callee::Fn(i, args) => *i = self.target(*i, std::mem::take(args)),
+                Callee::Op(op, ty) => {
+                    if let Some(&Some(i)) = self.ops.get(&(*op, *ty)) {
+                        *callee = Callee::Fn(i, vec![]);
+                    }
+                }
+                Callee::Print { .. }
+                | Callee::Panic { .. }
+                | Callee::MemSwap
+                | Callee::MemReplace
+                | Callee::MemTake
+                | Callee::String(_)
+                | Callee::Vec(_)
+                | Callee::ReadLine
+                | Callee::ReadFile => {}
             }
         }
-        self.queue_generated_calls(f);
     }
 
-    /// The place for calls that the backends add. Dropping, cloning,
-    /// comparing or hashing a value will run functions of the program once
-    /// a type can define those itself. Each such function that `f` can
-    /// reach through its types has to be asked for here with `target`, and
-    /// recorded in the module by type, so that the generated code can name
-    /// it. Today that code calls only itself and the runtime.
-    fn queue_generated_calls(&mut self, _f: &FirFn) {}
+    /// Asks for the functions of the program that `op` on a value of type
+    /// `ty` runs: its own, and those for its parts. The code that the
+    /// backends generate for an operation finds them in `ops`.
+    fn queue_op(&mut self, op: Op, ty: Ty) {
+        if !self.user_ops.contains(&op) {
+            return;
+        }
+        let mut todo = vec![ty];
+        while let Some(ty) = todo.pop() {
+            if self.ops.contains_key(&(op, ty)) {
+                continue;
+            }
+            let (user, parts) = match self.tcx.op_impl(op, ty) {
+                OpImpl::User(f, args) => {
+                    // The parts of a value are dropped after its `drop`.
+                    let parts = op == Op::Drop;
+                    (Some(self.target(f.0 as usize, args)), parts)
+                }
+                OpImpl::Builtin => (None, true),
+            };
+            self.ops.insert((op, ty), user);
+            if parts {
+                todo.extend(self.tcx.op_parts(op, ty));
+            }
+        }
+    }
 
     /// The index in the result of function `i` of the generic program, or
-    /// of its instance with the type arguments `args`.
-    fn target(&mut self, i: usize, args: Vec<Ty>) -> usize {
+    /// of its instance with the type arguments `args`. For the method of a
+    /// trait, it is the one that the type `args[0]` has.
+    fn target(&mut self, mut i: usize, mut args: Vec<Ty>) -> usize {
+        if let Source::Generic(f) = &self.sources[i]
+            && let Some((t, n)) = f.trait_method
+        {
+            let (f, its_args) = self.tcx.trait_fn(t, n, args[0]);
+            (i, args) = (f.0 as usize, its_args);
+        }
         let name = match &self.sources[i] {
             Source::Ordinary(new) => {
                 assert!(args.is_empty(), "type arguments for an ordinary function");
@@ -240,9 +298,7 @@ fn for_each_ty(f: &mut FirFn, mut g: impl FnMut(&mut Ty)) {
         match &mut bb.term {
             Terminator::Branch { cond, .. } => operand_ty(cond, &mut g),
             Terminator::Call { callee, args, .. } => {
-                if let Some((_, type_args)) = callee.function_mut() {
-                    type_args.iter_mut().for_each(&mut g);
-                }
+                callee.types_mut().iter_mut().for_each(&mut g);
                 for a in args {
                     operand_ty(a, &mut g);
                 }
@@ -285,7 +341,7 @@ fn operand_ty(op: &mut Operand, g: &mut impl FnMut(&mut Ty)) {
 #[cfg(test)]
 pub(crate) mod tests {
     use ferro_diag::Span;
-    use ferro_sema::{AdtKind, AdtTemplate, FieldDef, ParamDef};
+    use ferro_sema::{AdtDef, AdtKind, AdtTemplate, FieldDef, FnId, ImplDef, ParamDef};
     use ferro_syntax::Symbol;
 
     use super::*;
@@ -355,6 +411,7 @@ pub(crate) mod tests {
                 name: name.into(),
                 symbol: format!("f_{base}"),
                 generics: generics.to_vec(),
+                trait_method: None,
                 type_args: vec![],
                 param_count: 0,
                 ret_ty: Ty::UNIT,
@@ -528,5 +585,155 @@ pub(crate) mod tests {
         p.func("main", &[], &[], &[(0, &[Ty::I64, Ty::I64])]);
         p.m.main = 1;
         specialize(p.m);
+    }
+    /// Declares `impl[params] bound for ty` with the function `f`.
+    pub(crate) fn add_impl(
+        p: &mut Program,
+        bound: Bound,
+        params: &[ParamId],
+        ty: Ty,
+        f: Option<u32>,
+    ) {
+        let def = ImplDef {
+            bound,
+            params: params.to_vec(),
+            ty,
+            span: Span::default(),
+            methods: vec![f.map(FnId)],
+        };
+        p.m.tcx.add_impl(def).unwrap();
+    }
+
+    fn struct_kind(tys: &[Ty]) -> AdtKind {
+        let field = |&ty: &Ty| FieldDef {
+            name: "f".into(),
+            sym: Symbol(0),
+            ty,
+        };
+        AdtKind::Struct(tys.iter().map(field).collect())
+    }
+
+    #[test]
+    fn operations_ask_for_the_functions_of_impls() {
+        // `type File struct { name: String }`, with `Drop` and `Clone`, and
+        // `type Pair[Q] struct { a: Q, b: File }`, with a `Drop` of its
+        // own. `f[T]` clones and drops a `Vec[Pair[T]]`.
+        let mut p = Program::new();
+        let file = p.m.tcx.add_adt(AdtDef {
+            name: "File".into(),
+            span: Span::default(),
+            kind: struct_kind(&[Ty::STRING]),
+            builtin: None,
+            generic: None,
+        });
+        let (qp, q) = p.param("Q", &[]);
+        let pair = p.m.tcx.add_template(AdtTemplate {
+            name: "Pair".into(),
+            span: Span::default(),
+            params: vec![qp],
+            kind: struct_kind(&[q, file]),
+            builtin: None,
+        });
+        let (up, u) = p.param("U", &[]);
+        let (tp, t) = p.param("T", &[Bound::Clone]);
+        let pair_u = p.m.tcx.instance(pair, vec![u]);
+        let pair_t = p.m.tcx.instance(pair, vec![t]);
+        let vec_pair = p.vec(pair_t);
+        p.func("main", &[], &[], &[(1, &[Ty::I64])]);
+        p.func("f", &[tp], &[vec_pair, vec_pair], &[]);
+        p.func("File.drop", &[], &[], &[]);
+        p.func("File.clone", &[], &[], &[]);
+        p.func("Pair.drop", &[up], &[], &[]);
+        add_impl(&mut p, Bound::Drop, &[], file, Some(2));
+        add_impl(&mut p, Bound::Clone, &[], file, Some(3));
+        add_impl(&mut p, Bound::Drop, &[up], pair_u, Some(4));
+        // The program's `==` is the compiler's version, which needs no
+        // function.
+        add_impl(&mut p, Bound::Eq, &[], file, None);
+        let stmt = |kind| Statement {
+            kind,
+            span: Span::default(),
+        };
+        let (a, b) = (Place::local(Local(1)), Place::local(Local(2)));
+        p.m.fns[1].blocks[0].stmts = vec![
+            stmt(StatementKind::Assign(b, Rvalue::Clone(a.clone()))),
+            stmt(StatementKind::Drop {
+                place: a,
+                flag: None,
+            }),
+        ];
+        crate::validate(&p.m).unwrap();
+        let mut m = specialize(p.m);
+        crate::validate(&m).unwrap();
+        assert_eq!(
+            summary(&m),
+            [
+                "f_main main: g0_f",
+                "f_drop File.drop: ",
+                "f_clone File.clone: ",
+                "g0_f f[i64]: ",
+                "g1_drop Pair.drop[i64]: ",
+            ]
+        );
+        let pair_int = m.tcx.instance(pair, vec![Ty::I64]);
+        let vec_pair = m.tcx.intern(TyKind::Vec(pair_int));
+        let user = |op, ty| m.user_op(op, ty).map(|f| f.full_name(&m.tcx));
+        assert_eq!(user(Op::Drop, file).as_deref(), Some("File.drop"));
+        assert_eq!(user(Op::Clone, file).as_deref(), Some("File.clone"));
+        assert_eq!(user(Op::Drop, pair_int).as_deref(), Some("Pair.drop[i64]"));
+        assert_eq!(user(Op::Eq, file), None);
+        // The compiler's versions are listed too, if they run.
+        for (op, ty) in [
+            (Op::Clone, pair_int),
+            (Op::Clone, vec_pair),
+            (Op::Drop, vec_pair),
+        ] {
+            assert_eq!(m.ops.get(&(op, ty)), Some(&None), "{op:?}");
+        }
+        assert!(!m.ops.contains_key(&(Op::Eq, file)));
+    }
+
+    #[test]
+    fn a_called_operation_becomes_a_call() {
+        // `Clone.clone(&x)` for a `File` with an impl, and for an `int`.
+        let mut p = Program::new();
+        let file = p.m.tcx.add_adt(AdtDef {
+            name: "File".into(),
+            span: Span::default(),
+            kind: struct_kind(&[]),
+            builtin: None,
+            generic: None,
+        });
+        let refs = [file, Ty::I64].map(|ty| p.m.tcx.intern(TyKind::Ref(false, ty)));
+        p.func("main", &[], &[file, Ty::I64, refs[0], refs[1]], &[]);
+        p.func("File.clone", &[], &[], &[]);
+        add_impl(&mut p, Bound::Clone, &[], file, Some(1));
+        let clone = &mut p.m.fns[1];
+        clone.param_count = 1;
+        clone.ret_ty = file;
+        clone.locals = [file, refs[0]]
+            .map(|ty| LocalDecl { ty, name: None })
+            .into();
+        let call = |ty, dest, arg, next| BasicBlock {
+            stmts: vec![],
+            term: Terminator::Call {
+                callee: Callee::Op(Op::Clone, ty),
+                args: vec![Operand::Copy(Place::local(Local(arg)))],
+                dest: Place::local(Local(dest)),
+                target: Some(BlockId(next)),
+                span: Span::default(),
+            },
+        };
+        let end = p.m.fns[0].blocks.pop().unwrap();
+        p.m.fns[0].blocks = vec![call(file, 1, 3, 1), call(Ty::I64, 2, 4, 2), end];
+        crate::validate(&p.m).unwrap();
+        let m = specialize(p.m);
+        crate::validate(&m).unwrap();
+        let callee = |b: usize| match &m.fns[0].blocks[b].term {
+            Terminator::Call { callee, .. } => callee,
+            _ => panic!("no call"),
+        };
+        assert!(matches!(callee(0), Callee::Fn(1, args) if args.is_empty()));
+        assert!(matches!(callee(1), Callee::Op(Op::Clone, Ty::I64)));
     }
 }

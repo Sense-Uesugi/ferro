@@ -5,6 +5,7 @@ mod fir;
 pub mod growth;
 mod lower;
 pub mod mono;
+mod ops;
 pub mod pretty;
 mod validate;
 

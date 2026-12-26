@@ -89,15 +89,18 @@ impl Checker<'_> {
         for g in generics {
             let mut bounds = vec![];
             for b in &g.bounds {
-                let name = self.name(b.sym);
-                match Bound::builtin(name).filter(|b| *b != Bound::Drop) {
+                match self.find_trait(b.sym) {
+                    Some(Bound::Drop) => {
+                        let d = Diagnostic::error("E0270", "`Drop` can't be a bound");
+                        self.err(
+                            d.primary(b.span, "not allowed here")
+                                .note("every type can be dropped, so the bound would say nothing"),
+                        );
+                    }
                     Some(bound) if !bounds.contains(&bound) => bounds.push(bound),
                     Some(_) => {}
                     None => {
-                        let msg = format!("cannot find bound `{name}` in this scope");
-                        let d = Diagnostic::error("E0204", msg)
-                            .primary(b.span, "not found")
-                            .hint("a bound is one of `Copy`, `Clone`, `Eq` and `Ord`");
+                        let d = self.unknown_bound(*b);
                         self.err(d);
                     }
                 }
@@ -119,8 +122,19 @@ impl Checker<'_> {
         params
     }
 
+    /// The error for the bound `b`, which isn't a trait.
+    fn unknown_bound(&self, b: Ident) -> Diagnostic {
+        if let Some(d) = self.type_not_trait(b) {
+            return d;
+        }
+        let msg = format!("cannot find bound `{}` in this scope", self.name(b.sym));
+        Diagnostic::error("E0204", msg)
+            .primary(b.span, "not found")
+            .hint("a bound is one of `Copy`, `Clone`, `Eq`, `Ord`, `Hash` and `Display`, or a trait of the program")
+    }
+
     /// Reports E0212 and returns true if `name` can't be the name of a new
-    /// type parameter: it is a type's or another parameter's.
+    /// type parameter: it is a type's, a trait's or another parameter's.
     fn param_name_taken(&mut self, name: Ident) -> bool {
         let text = self.name(name.sym).to_string();
         let d = if is_builtin_type_name(&text) {
@@ -131,6 +145,11 @@ impl Checker<'_> {
             Diagnostic::error("E0212", msg)
                 .primary(name.span, "can't be used as a type parameter")
                 .secondary(span, "the type is defined here")
+        } else if let Some(&t) = self.trait_by_name.get(&name.sym) {
+            let msg = format!("the name `{text}` is taken by a trait");
+            Diagnostic::error("E0212", msg)
+                .primary(name.span, "can't be used as a type parameter")
+                .secondary(self.t.tcx.trait_def(t).span, "the trait is defined here")
         } else if let Some(prev) = self.type_param(name.sym)
             && let TyKind::Param(p) = *self.t.tcx.kind(prev)
         {
@@ -156,7 +175,10 @@ impl Checker<'_> {
                 (Ident { sym: *sym, span }, &[][..])
             }
             TypeExprKind::Generic(name, args) => (*name, &args[..]),
-            TypeExprKind::Unit | TypeExprKind::Tuple(_) | TypeExprKind::Ref(..) => {
+            TypeExprKind::Unit
+            | TypeExprKind::Tuple(_)
+            | TypeExprKind::Ref(..)
+            | TypeExprKind::Dyn(_) => {
                 unreachable!("the parser only allows named types")
             }
         };
@@ -183,16 +205,27 @@ impl Checker<'_> {
                 return Ty::ERROR;
             }
             Some(&TypeRef::Template(t)) => t,
+            None if is_builtin_type_name(&text) => {
+                let msg = format!("cannot define methods for the built-in type `{text}`");
+                let d = Diagnostic::error("E0230", msg).primary(imp.ty.span, "");
+                let d = self.similar_name_hint(d, name.sym, self.type_names());
+                self.err(d.hint(format!(
+                    "a trait of your own can have an impl for it: `impl Trait for {text}`"
+                )));
+                return Ty::ERROR;
+            }
+            None if self.trait_by_name.contains_key(&name.sym) => {
+                let msg = format!("`{text}` is a trait, not a type");
+                self.err(
+                    Diagnostic::error("E0260", msg)
+                        .primary(imp.ty.span, "expected a type")
+                        .hint(format!("name the type too: `impl {text} for Type`")),
+                );
+                return Ty::ERROR;
+            }
             None => {
-                let (code, msg) = if is_builtin_type_name(&text) {
-                    (
-                        "E0230",
-                        format!("cannot define methods for the built-in type `{text}`"),
-                    )
-                } else {
-                    ("E0204", format!("cannot find type `{text}` in this scope"))
-                };
-                let d = Diagnostic::error(code, msg).primary(imp.ty.span, "");
+                let msg = format!("cannot find type `{text}` in this scope");
+                let d = Diagnostic::error("E0204", msg).primary(imp.ty.span, "");
                 self.err(self.similar_name_hint(d, name.sym, self.type_names()));
                 return Ty::ERROR;
             }
@@ -273,11 +306,16 @@ impl Checker<'_> {
             }
             let def = self.t.tcx.param(p);
             let bounds = def.bounds.iter();
-            let Some(&b) = bounds.into_iter().find(|b| !self.t.tcx.satisfies(ty, **b)) else {
+            let failed = |&b: &Bound| Some((b, self.t.tcx.find_impl(b, ty).err()?));
+            let Some((b, missing)) = bounds.into_iter().find_map(failed) else {
                 continue;
             };
             ok = false;
-            let (param, param_span, bound) = (def.name.clone(), def.span, self.t.tcx.bound_name(b).to_string());
+            let (param, param_span, bound) = (
+                def.name.clone(),
+                def.span,
+                self.t.tcx.bound_name(b).to_string(),
+            );
             let name = self.ty_name(ty);
             let d = Diagnostic::error("E0241", format!("`{name}` doesn't implement `{bound}`"))
                 .primary(span, format!("`{param}` is `{name}` here"))
@@ -286,46 +324,46 @@ impl Checker<'_> {
                     "required by the bound `{param}: {bound}` of {}",
                     needed_by(i)
                 ));
+            let d = self.missing_note(d, ty, missing);
             let d = self.with_bound_hint(d, ty, b);
             self.err(d);
         }
         ok
     }
 
-    /// `d` with the hint to add the bound `b` to a type parameter, if that
-    /// makes `ty` satisfy it.
+    /// `d` with the hint to add a bound to a type parameter, if that makes
+    /// `ty` satisfy the bound `b`.
     pub(crate) fn with_bound_hint(&self, d: Diagnostic, ty: Ty, b: Bound) -> Diagnostic {
         match self.param_without(ty, b) {
-            Some(p) => {
+            // A trait can't ask for other traits yet.
+            Some((p, _)) if self.t.tcx.is_self_param(p) => d,
+            Some((p, b)) => {
                 let name = &self.t.tcx.param(p).name;
-                d.hint(format!("add a bound: `{name}: {}`", self.t.tcx.bound_name(b)))
+                d.hint(format!(
+                    "add a bound: `{name}: {}`",
+                    self.t.tcx.bound_name(b)
+                ))
             }
             None => d,
         }
     }
 
-    /// The first type parameter in `ty` that needs the bound `b` for `ty`
-    /// to satisfy it. Only for hints: `None` if a bound wouldn't help.
-    fn param_without(&self, ty: Ty, b: Bound) -> Option<ParamId> {
+    /// The first type parameter in `ty` that needs a bound for `ty` to
+    /// satisfy `b`, and that bound. Only for hints: `None` if a bound
+    /// wouldn't help.
+    fn param_without(&self, ty: Ty, b: Bound) -> Option<(ParamId, Bound)> {
         let tcx = &self.t.tcx;
-        if tcx.satisfies(ty, b) {
-            return None;
+        let missing = tcx.find_impl(b, ty).err()?;
+        if missing.ty != ty {
+            return self.param_without(missing.ty, missing.bound);
         }
         match (tcx.kind(ty), b) {
-            (TyKind::Param(p), _) => Some(*p),
+            (TyKind::Param(p), _) => Some((*p, b)),
             (TyKind::Tuple(elems), Bound::Copy) => {
                 let bad = elems.iter().filter(|t| !tcx.satisfies(**t, b));
-                let found: Option<Vec<ParamId>> = bad.map(|t| self.param_without(*t, b)).collect();
+                let found: Option<Vec<_>> = bad.map(|t| self.param_without(*t, b)).collect();
                 found?.first().copied()
             }
-            (_, Bound::Clone) => tcx
-                .parts_with_params(ty)
-                .into_iter()
-                .filter(|t| *t != ty)
-                .find_map(|t| match tcx.kind(t) {
-                    TyKind::Param(p) if !tcx.satisfies(t, b) => Some(*p),
-                    _ => None,
-                }),
             _ => None,
         }
     }

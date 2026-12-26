@@ -528,7 +528,7 @@ impl TyCtx {
     /// The types that a type of structure `kind` is written with: `A` and
     /// `B` for `(A, B)`, `T` for `Vec[T]`, the type arguments of an
     /// instance.
-    pub(crate) fn parts<'a>(&'a self, kind: &'a TyKind) -> &'a [Ty] {
+    pub fn parts<'a>(&'a self, kind: &'a TyKind) -> &'a [Ty] {
         match kind {
             TyKind::Tuple(elems) => elems,
             TyKind::Ref(_, inner) | TyKind::Box(inner) | TyKind::Vec(inner) => {
