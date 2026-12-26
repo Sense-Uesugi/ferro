@@ -141,6 +141,19 @@ impl Dumper<'_> {
                 let args: Vec<String> = args.iter().map(|t| self.ty(t)).collect();
                 format!("{}[{}]", self.name(name.sym), args.join(", "))
             }
+            TypeExprKind::Fn {
+                mutable,
+                params,
+                ret,
+            } => {
+                let kw = if *mutable { "mut fn" } else { "fn" };
+                let params: Vec<String> = params.iter().map(|t| self.ty(t)).collect();
+                let ret = ret
+                    .as_ref()
+                    .map(|t| format!(" -> {}", self.ty(t)))
+                    .unwrap_or_default();
+                format!("{kw}({}){ret}", params.join(", "))
+            }
         }
     }
 
@@ -288,6 +301,29 @@ impl Dumper<'_> {
                 format!("({})", parts.join(" "))
             }
             ExprKind::Type(t) => format!("(type {})", self.ty(t)),
+            ExprKind::Closure(c) => {
+                let params: Vec<String> = c
+                    .params
+                    .iter()
+                    .map(|p| {
+                        let name = p.name.map_or("_", |n| self.name(n.sym));
+                        match &p.ty {
+                            Some(t) => format!("{name}: {}", self.ty(t)),
+                            None => name.to_string(),
+                        }
+                    })
+                    .collect();
+                let ret = c
+                    .ret
+                    .as_ref()
+                    .map(|t| format!(" -> {}", self.ty(t)))
+                    .unwrap_or_default();
+                format!(
+                    "(closure ({}){ret} {})",
+                    params.join(" "),
+                    self.expr(c.body)
+                )
+            }
             ExprKind::VecLit(elems) => {
                 let mut parts = vec!["vec".to_string()];
                 parts.extend(elems.iter().map(|e| self.expr(*e)));

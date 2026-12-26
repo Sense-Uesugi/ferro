@@ -67,7 +67,8 @@
         { "name": "keyword.control.ferro", "match": "\\b(?:match|if|else|for|in|while|loop|break|continue|return)\\b" },
         { "name": "keyword.declaration.ferro", "match": "\\b(?:fn|let|var|type|struct|enum|impl)\\b" },
         { "name": "variable.language.self.ferro", "match": "\\bself\\b" },
-        { "match": "(&)(mut)\\b", "captures": { "1": { "name": "keyword.operator.borrow.ferro" }, "2": { "name": "keyword.modifier.mut.ferro" } } }
+        { "match": "(&)(mut)\\b", "captures": { "1": { "name": "keyword.operator.borrow.ferro" }, "2": { "name": "keyword.modifier.mut.ferro" } } },
+        { "name": "keyword.modifier.mut.ferro", "match": "\\bmut\\b(?=\\s+fn\\b)" }
       ]
     },
     "numbers": {
