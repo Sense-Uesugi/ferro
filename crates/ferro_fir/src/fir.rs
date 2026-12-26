@@ -120,6 +120,17 @@ pub enum Rvalue {
     Variant(Ty, u32, Vec<Operand>),
     /// `&place` (`false`) or `&mut place` (`true`).
     Ref(bool, Place),
+    /// The function at the place, a `fn(..)` or `mut fn(..)`, borrowed as
+    /// a `&fn(..)` (`false`) or `&mut fn(..)` (`true`). A `mut fn` is only
+    /// ever borrowed as a `&mut fn`.
+    FnRef(bool, Place),
+    /// A function of the program as a value of type `ty`, an owned or a
+    /// borrowed function: `func` and `args` are as in `Callee::Fn`.
+    FnValue {
+        func: usize,
+        args: Vec<Ty>,
+        ty: Ty,
+    },
     /// The index of the variant an enum place holds, as a `u32`.
     Discriminant(Place),
     /// A copy of the value at the place, made by `.clone()`. The place is
@@ -136,6 +147,30 @@ pub enum Rvalue {
     /// A new vector of type `ty` (a `Vec[T]`) holding the operands, in
     /// order: a `vec[...]` literal, or `Vec.new()` with none.
     Vec(Ty, Vec<Operand>),
+}
+
+impl Rvalue {
+    /// The function of the program that becomes a value, and its type
+    /// arguments. It is asked for like one that is called.
+    pub fn function(&self) -> Option<(usize, &[Ty])> {
+        match self {
+            Rvalue::FnValue { func, args, .. } => Some((*func, args)),
+            Rvalue::Use(_)
+            | Rvalue::Binary(..)
+            | Rvalue::Unary(..)
+            | Rvalue::Cast(..)
+            | Rvalue::Aggregate(..)
+            | Rvalue::Variant(..)
+            | Rvalue::Ref(..)
+            | Rvalue::FnRef(..)
+            | Rvalue::Discriminant(_)
+            | Rvalue::Clone(_)
+            | Rvalue::BoxNew(_)
+            | Rvalue::BoxInner(_)
+            | Rvalue::Str(_)
+            | Rvalue::Vec(..) => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -169,6 +204,10 @@ pub enum Callee {
     /// Index into `FirModule::fns`, and the type arguments, in the order
     /// of `FirFn::generics`.
     Fn(usize, Vec<Ty>),
+    /// The function value at the place, owned or borrowed. The place is
+    /// read after the arguments, and only read: calling a function doesn't
+    /// use it up.
+    Value(Place),
     Print {
         pieces: Vec<FmtPiece>,
         newline: bool,
@@ -207,11 +246,12 @@ pub enum Callee {
 
 impl Callee {
     /// The function of the program that is called and its type arguments,
-    /// or `None` for a built-in one.
+    /// or `None` for a built-in one and for a function value.
     pub fn function(&self) -> Option<(usize, &[Ty])> {
         match self {
             Callee::Fn(i, type_args) => Some((*i, type_args)),
-            Callee::Print { .. }
+            Callee::Value(_)
+            | Callee::Print { .. }
             | Callee::Panic { .. }
             | Callee::MemSwap
             | Callee::MemReplace
@@ -227,7 +267,8 @@ impl Callee {
     pub fn function_mut(&mut self) -> Option<(&mut usize, &mut Vec<Ty>)> {
         match self {
             Callee::Fn(i, type_args) => Some((i, type_args)),
-            Callee::Print { .. }
+            Callee::Value(_)
+            | Callee::Print { .. }
             | Callee::Panic { .. }
             | Callee::MemSwap
             | Callee::MemReplace

@@ -24,17 +24,29 @@ pub fn check(m: &FirModule, diags: &mut Diagnostics) {
         return;
     }
     let mut edges = vec![];
-    // For each edge, the call it comes from: its span, the function it
-    // calls and the type arguments.
-    let mut calls: Vec<(Span, &FirFn, &[Ty])> = vec![];
+    // For each edge, the call or other use it comes from: its span, the
+    // function it calls or uses and the type arguments, and which it is.
+    let mut calls: Vec<(Span, &FirFn, &[Ty], &str)> = vec![];
     for f in m.fns.iter().filter(|f| !f.generics.is_empty()) {
+        let mut add = |(i, args): (usize, _), span, what| {
+            let callee = &m.fns[i];
+            m.tcx.add_param_edges(&callee.generics, args, &mut edges);
+            calls.resize(edges.len(), (span, callee, args, what));
+        };
         for bb in &f.blocks {
+            // A function used as a value needs a copy like one that is
+            // called.
+            for s in &bb.stmts {
+                if let StatementKind::Assign(_, rv) = &s.kind
+                    && let Some(function) = rv.function()
+                {
+                    add(function, s.span, "use");
+                }
+            }
             if let Terminator::Call { callee, span, .. } = &bb.term
-                && let Some((i, args)) = callee.function()
+                && let Some(function) = callee.function()
             {
-                let callee = &m.fns[i];
-                m.tcx.add_param_edges(&callee.generics, args, &mut edges);
-                calls.resize(edges.len(), (*span, callee, args));
+                add(function, *span, "call");
             }
         }
     }
@@ -42,7 +54,7 @@ pub fn check(m: &FirModule, diags: &mut Diagnostics) {
     // each alternative of its pattern.
     let mut reported = HashSet::new();
     for i in endless_edges(&edges) {
-        let (span, callee, args) = calls[i];
+        let (span, callee, args, what) = calls[i];
         if !reported.insert(span) {
             continue;
         }
@@ -53,7 +65,7 @@ pub fn check(m: &FirModule, diags: &mut Diagnostics) {
         diags.push(
             Diagnostic::error(
                 "E0242",
-                format!("this call of `{name}` needs endlessly many copies of it"),
+                format!("this {what} of `{name}` needs endlessly many copies of it"),
             )
             .primary(
                 span,

@@ -52,8 +52,12 @@ pub fn terminator_effects(t: &Terminator) -> Vec<Effect> {
         Terminator::Call {
             callee, args, dest, ..
         } => {
+            for a in args {
+                operand_effect(a, &mut out);
+            }
             // A callee that reads a place must say so here.
             match callee {
+                Callee::Value(p) => use_effects(p, &mut out),
                 Callee::Fn(..)
                 | Callee::Print { .. }
                 | Callee::Panic { .. }
@@ -64,9 +68,6 @@ pub fn terminator_effects(t: &Terminator) -> Vec<Effect> {
                 | Callee::Vec(_)
                 | Callee::ReadLine
                 | Callee::ReadFile => {}
-            }
-            for a in args {
-                operand_effect(a, &mut out);
             }
             write_effects(dest, &mut out);
         }
@@ -116,8 +117,10 @@ fn rvalue_effects(rv: &Rvalue, out: &mut Vec<Effect>) {
                 operand_effect(op, out);
             }
         }
-        Rvalue::Ref(_, p) | Rvalue::Discriminant(p) | Rvalue::Clone(p) => use_effects(p, out),
-        Rvalue::Str(_) => {}
+        Rvalue::Ref(_, p) | Rvalue::FnRef(_, p) | Rvalue::Discriminant(p) | Rvalue::Clone(p) => {
+            use_effects(p, out)
+        }
+        Rvalue::Str(_) | Rvalue::FnValue { .. } => {}
     }
 }
 

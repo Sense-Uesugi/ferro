@@ -11,7 +11,7 @@ mod types;
 use ferro_sema::BuiltinEnum;
 use types::{
     GenTypes, box_inner_fn, box_new_fn, c_type, clone_value, drop_fn, empty_value, empty_vec,
-    field_name, int_c_type, variant_field_name, vec_fn, write_value,
+    field_name, fn_value, int_c_type, variant_field_name, vec_fn, write_value,
 };
 
 pub struct CodegenOptions {
@@ -37,6 +37,7 @@ pub fn generate(m: &FirModule, file: &SourceFile, opts: &CodegenOptions) -> Stri
     types::emit_helper_prototypes(m, &types, &mut out);
     out.push('\n');
     types::emit_helpers(m, &types, &mut out);
+    types::emit_value_fns(m, &mut out);
     for f in &m.fns {
         FnGen {
             m,
@@ -319,11 +320,19 @@ impl FnGen<'_> {
         }
     }
 
-    fn rvalue(&self, rv: &Rvalue, span: Span) -> String {
+    /// The C expression for `rv`, which is assigned to `dest`.
+    fn rvalue(&self, rv: &Rvalue, dest: &Place, span: Span) -> String {
         match rv {
             Rvalue::Use(op) => self.operand(op),
             Rvalue::Cast(op, ty) => self.cast(op, *ty),
             Rvalue::Ref(_, place) => format!("(&{})", self.place(place)),
+            // Both are the C function and the environment.
+            Rvalue::FnRef(_, place) => {
+                let ty = self.f.place_ty(&self.m.tcx, dest);
+                let f = self.place(place);
+                format!("(({}){{ {f}.call, {f}.env }})", c_type(self.m, ty))
+            }
+            Rvalue::FnValue { func, ty, .. } => fn_value(self.m, &self.m.fns[*func], *ty),
             Rvalue::Aggregate(ty, ops) => {
                 // A compound literal evaluates every operand before the
                 // assignment, so `t = (t.1, t.0)` works.
@@ -446,7 +455,7 @@ impl FnGen<'_> {
         self.mark_line(s.span);
         match &s.kind {
             StatementKind::Assign(place, rv) => {
-                let rhs = self.rvalue(rv, s.span);
+                let rhs = self.rvalue(rv, place, s.span);
                 let _ = writeln!(self.out, "    {} = {rhs};", self.place(place));
             }
             // Only the borrow checker cares about consumed values.
@@ -625,6 +634,17 @@ impl FnGen<'_> {
                             self.place(dest),
                             self.m.fns[*i].symbol,
                             args.join(", ")
+                        );
+                    }
+                    Callee::Value(f) => {
+                        let f = self.place(f);
+                        let mut c_args = vec![format!("{f}.env")];
+                        c_args.extend(args.iter().map(|a| self.operand(a)));
+                        let _ = writeln!(
+                            self.out,
+                            "    {} = {f}.call({});",
+                            self.place(dest),
+                            c_args.join(", ")
                         );
                     }
                     Callee::Print {

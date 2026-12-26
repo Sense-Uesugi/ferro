@@ -43,6 +43,11 @@ fn rvalue(m: &FirModule, rv: &Rvalue) -> String {
         Rvalue::Cast(op, ty) => format!("{} as {}", operand(op), m.tcx.display(*ty)),
         Rvalue::Ref(false, p) => format!("&{}", place(p)),
         Rvalue::Ref(true, p) => format!("&mut {}", place(p)),
+        Rvalue::FnRef(false, p) => format!("&fn {}", place(p)),
+        Rvalue::FnRef(true, p) => format!("&mut fn {}", place(p)),
+        Rvalue::FnValue { func, ty, .. } => {
+            format!("{} as {}", m.fns[*func].name, m.tcx.display(*ty))
+        }
         Rvalue::Aggregate(ty, ops) => {
             let ops: Vec<String> = ops.iter().map(operand).collect();
             format!("{} {{ {} }}", m.tcx.display(*ty), ops.join(", "))
@@ -136,6 +141,7 @@ pub fn pretty_fn(m: &FirModule, f: &FirFn) -> String {
                 let args: Vec<String> = args.iter().map(operand).collect();
                 let name = match callee {
                     Callee::Fn(i, _) => m.fns[*i].name.clone(),
+                    Callee::Value(p) => format!("({})", place(p)),
                     Callee::Print {
                         pieces,
                         newline,
@@ -214,6 +220,45 @@ fn add(_1: i64, _2: i64) -> i64 {
 }
 ";
         assert_eq!(got, expected);
+    }
+
+    #[test]
+    fn function_values() {
+        let got = pretty(
+            "type H struct { cb: fn(int) -> int }\nfn f(h: &H, g: &fn(int) -> int, x: int) -> int { h.cb(g(x)) + ap(&h.cb) }\nfn ap(f: &mut fn(int) -> int) -> int { f(1) }\nfn d(x: int) -> int { x }\nfn main() { ap(d); let k = d }",
+            0,
+        );
+        // Each function is read after the arguments of its call, and an
+        // owned one is borrowed.
+        let expected = "\
+fn f(_1: &H, _2: &fn(i64) -> i64, _3: i64) -> i64 {
+    let _4: i64
+    let _5: i64
+    let _6: i64
+    let _7: &fn(i64) -> i64
+    let _8: i64
+    let _9: &mut fn(i64) -> i64
+  bb0:
+    _6 = _3
+    _5 = (_2)(_6) -> bb1
+  bb1:
+    _7 = &fn (*_1).0
+    _4 = (_7)(_5) -> bb2
+  bb2:
+    _9 = &mut fn (*_1).0
+    _8 = ap(_9) -> bb3
+  bb3:
+    _0 = _4 + _8
+    return
+}
+";
+        assert_eq!(got, expected);
+        let main = pretty(
+            "fn ap(f: &mut fn(int) -> int) -> int { f(1) }\nfn d(x: int) -> int { x }\nfn main() { ap(d); let k = d }",
+            2,
+        );
+        assert!(main.contains("= d as &mut fn(i64) -> i64\n"), "{main}");
+        assert!(main.contains("_3 = d as fn(i64) -> i64\n"), "{main}");
     }
 
     #[test]

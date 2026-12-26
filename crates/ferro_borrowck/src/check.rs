@@ -49,10 +49,13 @@ fn moved_error(m: &FirModule, f: &FirFn, l: Local, used: Span, moved: Span) -> D
     let ty = m.tcx.display(decl.ty);
     let copy = format!("move a copy: `{name}.clone()`");
     let copy = if m.tcx.satisfies(decl.ty, Bound::Clone) {
-        copy
+        format!(", or {copy}")
+    } else if m.tcx.holds_fn(decl.ty) {
+        // Functions can't be cloned.
+        String::new()
     } else {
         // A type parameter, or a type with one inside.
-        format!("add the bound `Clone` to its type parameter and {copy}")
+        format!(", or add the bound `Clone` to its type parameter and {copy}")
     };
     // A move by the use itself, or after it in the source, reached it
     // around a loop. (A move inside the use, as in `(p, p)`, didn't.)
@@ -68,7 +71,7 @@ fn moved_error(m: &FirModule, f: &FirFn, l: Local, used: Span, moved: Span) -> D
             "`{name}` has type `{ty}`, which is moved, not copied"
         ))
         .hint(format!(
-            "borrow it with `&{name}` instead of moving it, or {copy}"
+            "borrow it with `&{name}` instead of moving it{copy}"
         ))
 }
 

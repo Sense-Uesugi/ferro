@@ -342,7 +342,7 @@ impl<'a> FnLowerer<'a> {
     /// True for expressions that name a memory location: `x`, `x.0`,
     /// `v[i]`.
     fn is_place_expr(&self, e: ExprId) -> bool {
-        if self.t.variant.contains_key(&e) {
+        if self.t.variant.contains_key(&e) || self.t.fn_values.contains_key(&e) {
             return false;
         }
         match &self.m.expr(e).kind {
@@ -360,7 +360,7 @@ impl<'a> FnLowerer<'a> {
     /// The place `e` denotes. Expressions that aren't places (`f().0`) are
     /// first evaluated into a temporary.
     fn place_of(&mut self, e: ExprId) -> Place {
-        if self.t.variant.contains_key(&e) {
+        if self.t.variant.contains_key(&e) || self.t.fn_values.contains_key(&e) {
             return self.temp_of(e);
         }
         match &self.m.expr(e).kind {
@@ -539,7 +539,8 @@ impl<'a> FnLowerer<'a> {
     /// The reference argument `e` converted to the parameter type
     /// `c.to`: a new borrow of the place `e` points to, looking through
     /// `c.boxes` boxes. `r` becomes `&*r` (or `&mut *r`), `l: &Box[T]`
-    /// becomes `&**l`, and `&b` with `b: Box[T]` becomes `&*b`.
+    /// becomes `&**l`, and `&b` with `b: Box[T]` becomes `&*b`. A
+    /// reference to a function becomes the function, borrowed.
     fn reborrow(&mut self, e: ExprId, c: Coercion) -> Operand {
         let span = self.m.expr(e).span;
         let place = match self.m.expr(e).kind {
@@ -551,9 +552,14 @@ impl<'a> FnLowerer<'a> {
             _ => span,
         };
         let place = (0..c.boxes).fold(place, |p, _| p.project(Proj::Deref));
-        let (_, mutable) = self.tcx.pointee(c.to).expect("coerced to a reference");
         let tmp = self.temp(c.to);
-        self.assign(&tmp, Rvalue::Ref(mutable, place), span);
+        let borrow = if let Some(f) = self.tcx.fn_ty(c.to) {
+            Rvalue::FnRef(f.mutable, place)
+        } else {
+            let (_, mutable) = self.tcx.pointee(c.to).expect("coerced to a reference");
+            Rvalue::Ref(mutable, place)
+        };
+        self.assign(&tmp, borrow, span);
         Operand::Copy(tmp)
     }
 
@@ -601,6 +607,15 @@ impl<'a> FnLowerer<'a> {
                 _ => vec![],
             };
             self.assign(dest, Rvalue::Variant(ty, variant, ops), span);
+            return;
+        }
+        if let Some(&id) = self.t.fn_values.get(&e) {
+            let value = Rvalue::FnValue {
+                func: id.0 as usize,
+                args: self.type_args(e),
+                ty: self.t.ty(e),
+            };
+            self.assign(dest, value, span);
             return;
         }
         match &self.m.expr(e).kind {
@@ -665,7 +680,7 @@ impl<'a> FnLowerer<'a> {
                 let ops = ordered.into_iter().map(|(_, op)| op).collect();
                 self.assign(dest, Rvalue::Aggregate(ty, ops), span);
             }
-            ExprKind::MethodCall(recv, _, args) => match self.t.method[&e] {
+            ExprKind::MethodCall(recv, name, args) => match self.t.method[&e] {
                 MethodRes::Cast(ty) => {
                     let op = self.operand(*recv);
                     self.assign(dest, Rvalue::Cast(op, ty), span);
@@ -689,7 +704,15 @@ impl<'a> FnLowerer<'a> {
                         self.temp_of(args[0]);
                         return;
                     }
-                    let op = self.operand(args[0]);
+                    let mut op = self.operand(args[0]);
+                    // A `fn` in a `Box[mut fn(..)]` is one before it is
+                    // boxed: the box has the type of its contents.
+                    let inner = self.tcx.box_inner(self.t.ty(e)).expect("a box");
+                    if self.t.ty(args[0]) != inner {
+                        let tmp = self.temp(inner);
+                        self.assign(&tmp, Rvalue::Use(op), span);
+                        op = self.read(tmp, inner);
+                    }
                     self.assign(dest, Rvalue::BoxNew(op), span);
                 }
                 MethodRes::MemSwap => self.call_mem(dest, Callee::MemSwap, args, span),
@@ -712,6 +735,12 @@ impl<'a> FnLowerer<'a> {
                 MethodRes::Unwrap => self.lower_unwrap(dest, e, *recv),
                 MethodRes::UnwrapOr => self.lower_unwrap_or(dest, *recv, args[0], span),
                 MethodRes::VariantToOption(vi) => self.lower_variant_to_option(dest, e, *recv, vi),
+                MethodRes::Field { index, .. } => {
+                    let args = self.stable_operands(args);
+                    let function = self.deref_place_of(*recv).project(Proj::Field(index));
+                    let at = self.m.expr(*recv).span.to(name.span);
+                    self.call_value(dest, function, at, args, span);
+                }
             },
             ExprKind::Binary(ast::BinOp::And, a, b) => self.short_circuit(dest, *a, *b, true),
             ExprKind::Binary(ast::BinOp::Or, a, b) => self.short_circuit(dest, *a, *b, false),
@@ -867,7 +896,10 @@ impl<'a> FnLowerer<'a> {
                 self.diverge(Terminator::Return);
             }
             ExprKind::Str(text) => self.assign(dest, Rvalue::Str(text.clone()), span),
-            ExprKind::TypeArgs(..) | ExprKind::Type(_) | ExprKind::Error => {
+            ExprKind::TypeArgs(..)
+            | ExprKind::Type(_)
+            | ExprKind::Closure { .. }
+            | ExprKind::Error => {
                 panic!(
                     "unexpected expression in lowering at {span:?}; type checking should have rejected it"
                 )
@@ -968,9 +1000,59 @@ impl<'a> FnLowerer<'a> {
         self.switch_to(next);
     }
 
+    /// Like `operands`, but all are stable: for arguments with something
+    /// left to evaluate after them.
+    fn stable_operands(&mut self, es: &[ExprId]) -> Vec<Operand> {
+        es.iter()
+            .map(|&e| match self.t.coercions.get(&e) {
+                Some(&c) => self.reborrow(e, c),
+                None => self.stable_operand(e),
+            })
+            .collect()
+    }
+
+    /// Calls the function value at `function`, which the source names at
+    /// `at`, looking through references and boxes. It is borrowed for the
+    /// call, after the arguments are evaluated, by a statement of its own:
+    /// so a moved function and a bad index are reported at `at`, not at
+    /// the whole call.
+    fn call_value(
+        &mut self,
+        dest: &Place,
+        function: Place,
+        at: Span,
+        args: Vec<Operand>,
+        span: Span,
+    ) {
+        let (mut place, mut ty) = (function.clone(), self.place_ty(&function));
+        while let Some(inner) = self.tcx.deref_target(ty) {
+            place = place.project(Proj::Deref);
+            ty = inner;
+        }
+        let mut f = self.tcx.fn_ty(ty).expect("a function");
+        let callee = if f.borrowed {
+            place
+        } else {
+            let mutable = f.mutable;
+            f.borrowed = true;
+            let borrowed = self.tcx.intern_fn(f);
+            let tmp = self.temp(borrowed);
+            self.assign(&tmp, Rvalue::FnRef(mutable, place), at);
+            tmp
+        };
+        self.emit_call(dest, Callee::Value(callee), args, span);
+    }
+
     fn call(&mut self, dest: &Place, call: ExprId, callee: ExprId, args: &[ExprId]) {
         let span = self.m.expr(call).span;
         let (callee, args) = match self.t.call_res(self.m, call, callee) {
+            CallRes::Expr(f) => {
+                let args = self.stable_operands(args);
+                let function = self.place_of(f);
+                let at = self.m.expr(f).span;
+                self.call_value(dest, function, at, args, span);
+                return;
+            }
             CallRes::Fn(id) => {
                 let callee = Callee::Fn(id.0 as usize, self.type_args(call));
                 (callee, self.operands(args))
@@ -1003,7 +1085,7 @@ impl<'a> FnLowerer<'a> {
                 (callee, self.borrowed_operands(&args[1..]))
             }
             CallRes::Variant(..) => unreachable!("`lower_into` builds variants"),
-            CallRes::Unresolved | CallRes::Expr(_) => {
+            CallRes::Unresolved => {
                 unreachable!("only functions can be called after type checking")
             }
         };

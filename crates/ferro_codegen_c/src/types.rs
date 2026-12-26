@@ -9,11 +9,11 @@
 //! itself. A `String` is the runtime's `ferro_string`, and the runtime
 //! clones, drops and prints it.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fmt::Write;
 
 use ferro_fir::*;
-use ferro_sema::BuiltinEnum;
+use ferro_sema::{BuiltinEnum, FnTy};
 
 /// The C type that represents `ty`.
 pub(crate) fn c_type(m: &FirModule, ty: Ty) -> String {
@@ -33,7 +33,27 @@ pub(crate) fn c_type(m: &FirModule, ty: Ty) -> String {
         TyKind::Ref(_, inner) | TyKind::Box(inner) => format!("{} *", c_type(m, *inner)),
         TyKind::String => "ferro_string".to_string(),
         TyKind::Vec(_) => format!("ferro_vec{}", type_num(ty)),
+        TyKind::Fn { .. } => format!("ferro_fn{}", type_num(one_fn_ty(m, ty))),
+        TyKind::FnRef { .. } => format!("ferro_fnref{}", type_num(one_fn_ty(m, ty))),
     }
+}
+
+/// `fn(A) -> B` and `mut fn(A) -> B` are one type in C, so that the first
+/// can be used as the second as it is, and so are the borrowed ones. This
+/// is the one of the two that names it; any other type is itself.
+fn one_fn_ty(m: &FirModule, ty: Ty) -> Ty {
+    let other = match m.tcx.kind(ty) {
+        TyKind::Fn { mutable, sig } => TyKind::Fn {
+            mutable: !mutable,
+            sig: sig.clone(),
+        },
+        TyKind::FnRef { mutable, sig } => TyKind::FnRef {
+            mutable: !mutable,
+            sig: sig.clone(),
+        },
+        _ => return ty,
+    };
+    m.tcx.lookup(&other).map_or(ty, |other| other.min(ty))
 }
 
 /// The number of the type `ty` in C names. The parameters of `Option` and
@@ -106,26 +126,34 @@ fn components(m: &FirModule, ty: Ty) -> Vec<Ty> {
     }
 }
 
-/// Types that are C structs made for the program: tuples, structs, enums
-/// and vectors. A vector holds only a pointer to its elements, so it has
-/// no components that must be defined first.
+/// Types that are C structs made for the program: tuples, structs, enums,
+/// vectors and functions. A vector holds only a pointer to its elements,
+/// and a function a pointer to C code that has its parameters, so they
+/// have no components that must be defined first.
 fn is_compound(m: &FirModule, ty: Ty) -> bool {
-    matches!(
-        m.tcx.kind(ty),
-        TyKind::Tuple(_) | TyKind::Adt(_) | TyKind::Vec(_)
-    )
+    is_fn(m, ty)
+        || matches!(
+            m.tcx.kind(ty),
+            TyKind::Tuple(_) | TyKind::Adt(_) | TyKind::Vec(_)
+        )
+}
+
+/// The types of function values, owned or borrowed.
+fn is_fn(m: &FirModule, ty: Ty) -> bool {
+    matches!(m.tcx.kind(ty), TyKind::Fn { .. } | TyKind::FnRef { .. })
 }
 
 /// Types whose clones are made by a generated function: compound types
-/// and boxes.
+/// and boxes, unless they hold a function, which can't be cloned.
 fn has_clone_fn(m: &FirModule, ty: Ty) -> bool {
-    is_compound(m, ty) || matches!(m.tcx.kind(ty), TyKind::Box(_))
+    (is_compound(m, ty) || matches!(m.tcx.kind(ty), TyKind::Box(_))) && !m.tcx.holds_fn(ty)
 }
 
 /// Every compound type in the program, each after the types it contains
 /// (a box only points to its contents, so they can come later).
 fn compound_types_in_order(m: &FirModule) -> Vec<Ty> {
     fn visit(m: &FirModule, ty: Ty, seen: &mut HashSet<Ty>, order: &mut Vec<Ty>) {
+        let ty = one_fn_ty(m, ty);
         if !is_compound(m, ty) || !seen.insert(ty) {
             return;
         }
@@ -240,12 +268,15 @@ fn const_ptr_param(m: &FirModule, ty: Ty) -> String {
 /// The types of a program that need something generated for them.
 pub(crate) struct GenTypes {
     /// Every compound type, each after the types it contains. They have
-    /// a C definition and a `{:?}` printer.
+    /// a C definition.
     compound: Vec<Ty>,
+    /// The types of `compound` with a `{:?}` printer: all but functions,
+    /// which all print as `<fn>`.
+    printed: Vec<Ty>,
     boxes: Vec<Ty>,
-    /// Types with a clone function: `compound`, then `boxes`.
+    /// The types of `compound`, then `boxes`, with a clone function.
     cloned: Vec<Ty>,
-    /// The types of `cloned` with a drop function.
+    /// The types of `compound`, then `boxes`, with a drop function.
     dropped: Vec<Ty>,
 }
 
@@ -255,14 +286,14 @@ impl GenTypes {
         let boxes: Vec<Ty> = c_types(m)
             .filter(|&ty| matches!(m.tcx.kind(ty), TyKind::Box(_)))
             .collect();
-        let cloned: Vec<Ty> = compound.iter().chain(&boxes).copied().collect();
-        let dropped = cloned
-            .iter()
-            .copied()
-            .filter(|&ty| m.tcx.needs_drop(ty))
-            .collect();
+        let printed = compound.iter().copied().filter(|&ty| !is_fn(m, ty));
+        let printed = printed.collect();
+        let all = || compound.iter().chain(&boxes).copied();
+        let cloned = all().filter(|&ty| has_clone_fn(m, ty)).collect();
+        let dropped = all().filter(|&ty| m.tcx.needs_drop(ty)).collect();
         GenTypes {
             compound,
+            printed,
             boxes,
             cloned,
             dropped,
@@ -291,6 +322,11 @@ pub(crate) fn emit_types(m: &FirModule, types: &GenTypes, out: &mut String) {
             let _ = writeln!(out, "}};");
             continue;
         }
+        if let Some(f) = m.tcx.fn_ty(ty) {
+            emit_fn_body(m, &f, out);
+            let _ = writeln!(out, "}};");
+            continue;
+        }
         let fields = components(m, ty);
         if fields.is_empty() {
             // C doesn't allow empty structs.
@@ -306,11 +342,74 @@ pub(crate) fn emit_types(m: &FirModule, types: &GenTypes, out: &mut String) {
     }
 }
 
+/// The members of the C struct for a function value: the C function that
+/// runs it, what it owns or borrows (its environment), and for an owned
+/// function the C function that drops the environment. A function of the
+/// program has no environment: `env` and `drop` are null.
+fn emit_fn_body(m: &FirModule, f: &FnTy, out: &mut String) {
+    let params: String = f
+        .params
+        .iter()
+        .map(|&p| format!(", {}", c_type(m, p)))
+        .collect();
+    let _ = writeln!(out, "    {} (*call)(void *env{params});", c_type(m, f.ret));
+    let _ = writeln!(out, "    void *env;");
+    if !f.borrowed {
+        let _ = writeln!(out, "    void (*drop)(void *env);");
+    }
+}
+
+/// The name of the C function that runs function `f` of the program as a
+/// function value. No function of the program has a name like it.
+fn value_fn(f: &FirFn) -> String {
+    format!("v_{}", f.symbol)
+}
+
+/// A C expression for function `f` of the program as a value of type `ty`.
+pub(crate) fn fn_value(m: &FirModule, f: &FirFn, ty: Ty) -> String {
+    let borrowed = m.tcx.fn_ty(ty).expect("checked by validate").borrowed;
+    let drop = if borrowed { "" } else { ", NULL" };
+    format!("(({}){{ {}, NULL{drop} }})", c_type(m, ty), value_fn(f))
+}
+
+/// Emits a C function for each function of the program that is used as a
+/// value. It takes the environment, which there is none of, so that every
+/// function value can be called in the same way.
+pub(crate) fn emit_value_fns(m: &FirModule, out: &mut String) {
+    let mut used = BTreeSet::new();
+    for bb in m.fns.iter().flat_map(|f| &f.blocks) {
+        for s in &bb.stmts {
+            if let StatementKind::Assign(_, rv) = &s.kind
+                && let Some((i, _)) = rv.function()
+            {
+                used.insert(i);
+            }
+        }
+    }
+    for i in used {
+        let f = &m.fns[i];
+        let numbers = 1..=f.param_count;
+        let params: String = numbers
+            .clone()
+            .map(|i| format!(", {} _{i}", c_type(m, f.locals[i].ty)))
+            .collect();
+        let args: Vec<String> = numbers.map(|i| format!("_{i}")).collect();
+        let _ = writeln!(
+            out,
+            "static {} {}(void *env{params}) {{\n    (void)env;\n    return {}({});\n}}",
+            c_type(m, f.ret_ty),
+            value_fn(f),
+            f.symbol,
+            args.join(", ")
+        );
+    }
+}
+
 /// Emits prototypes of the printers, clone functions and drop functions,
 /// which call each other for recursive types. The functions of boxes and
 /// vectors need none: nothing before their definitions calls them.
 pub(crate) fn emit_helper_prototypes(m: &FirModule, types: &GenTypes, out: &mut String) {
-    for &ty in &types.compound {
+    for &ty in &types.printed {
         let _ = writeln!(
             out,
             "static void {}(FILE *f, {} v);",
@@ -342,7 +441,7 @@ pub(crate) fn emit_helpers(m: &FirModule, types: &GenTypes, out: &mut String) {
             emit_vec_fns(m, ty, out);
         }
     }
-    for &ty in &types.compound {
+    for &ty in &types.printed {
         emit_debug_fn(m, ty, out);
     }
     for &ty in &types.cloned {
@@ -582,7 +681,7 @@ fn emit_clone_fn(m: &FirModule, ty: Ty, out: &mut String) {
 /// `ferro_drop_<ty>`: frees every box in the value at `p`. The fields of
 /// a struct or tuple are dropped in declaration order; a box drops its
 /// contents, then frees its memory; a vector drops its elements in order,
-/// then frees its buffer.
+/// then frees its buffer; a function drops its environment, if it has one.
 fn emit_drop_fn(m: &FirModule, ty: Ty, out: &mut String) {
     let _ = writeln!(
         out,
@@ -604,6 +703,8 @@ fn emit_drop_fn(m: &FirModule, ty: Ty, out: &mut String) {
             ));
         }
         body.push("ferro_free(p->ptr);".to_string());
+    } else if is_fn(m, ty) {
+        body.push("if (p->drop) p->drop(p->env);".to_string());
     } else {
         per_part(m, ty, &mut body, |lvalue, t| {
             format!("{}(&{lvalue});", drop_fn(m, t))
@@ -740,6 +841,7 @@ pub(crate) fn write_value(m: &FirModule, stream: &str, v: &str, ty: Ty, debug: b
         TyKind::Ref(_, inner) | TyKind::Box(inner) => {
             write_value(m, stream, &format!("(*{v})"), *inner, debug)
         }
+        TyKind::Fn { .. } | TyKind::FnRef { .. } => write_lit(stream, "<fn>"),
         TyKind::Param(_) => unreachable!("a type parameter in C"),
     }
 }
