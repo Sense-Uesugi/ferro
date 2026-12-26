@@ -170,13 +170,13 @@ fn f45(id: Vec[int]) { id[0](1) } // error: E0214 @ 168
 // The same with an index called `T`.
 fn f46(id: Vec[int], T: int) { id[T](1) } // error: E0214 @ 171
 
-// A function is no value.
-fn f47() { let x = id[int] } // error: E0207 @ 174
+// A function with type arguments is a value, but not any value.
+fn f47() { let x: fn(bool) -> bool = id[int] } // error: E0202 @ 174
 
-// Nor is one with two arguments.
-fn f48() { let x = two[int, int] } // error: E0207 @ 177
+// Too few.
+fn f48() { let x = two[int] } // error: E0236 @ 177
 
-// Nor is a type.
+// A type is no value.
 fn f49() { let x = Cell[int] } // error: E0201 @ 180
 
 // A type has no fields.
@@ -189,7 +189,7 @@ fn f51() { Cel[int].new(1); } // error: E0201 @ 186
 fn f52() { idd[int](1); } // error: E0201 @ 189
 
 // A type isn't a function.
-fn f53() { Cell[int](1); } // error: E0214 @ 192
+fn f53() { Cell[int](1); } // error: E0201 @ 192
 
 // Two parameters.
 fn f54[A: Eq, B: Eq](a: A, b: B) { a == b; } // error: E0202 @ 195

@@ -1,0 +1,242 @@
+// Functions, methods and associated functions as values: bound, stored in
+// every kind of type, returned, replaced and printed.
+type Shape struct { w: int, h: int }
+
+impl Shape {
+    fn new(w: int, h: int) -> Self {
+        Self { w: w, h: h }
+    }
+
+    fn area(&self) -> int {
+        self.w * self.h
+    }
+
+    fn grow(&mut self, by: int) {
+        self.w += by
+    }
+
+    fn into_width(self) -> int {
+        self.w
+    }
+}
+
+type Button struct { label: String, on_click: fn(&String) -> int }
+
+impl Button {
+    fn click(&self) -> int {
+        self.on_click(&self.label)
+    }
+}
+
+type Op enum {
+    Named(name: String, f: fn(int) -> int),
+    Both(f: fn(int) -> int, g: fn(int) -> int),
+    Nothing,
+}
+
+type Counter struct { step: mut fn(int) -> int, n: int }
+
+impl Counter {
+    fn tick(&mut self) {
+        self.n = self.step(self.n)
+    }
+}
+
+// A function that takes the type it is stored in.
+type Node struct { name: String, visit: fn(&Node, int) -> int, next: Option[Box[Node]] }
+
+fn double(x: int) -> int { x * 2 }
+fn inc(x: int) -> int { x + 1 }
+fn neg(x: int) -> int { -x }
+
+fn show(s: &String) -> int {
+    println("click {}", s)
+    s.len()
+}
+
+fn pick(up: bool) -> fn(int) -> int {
+    if up { inc } else { double }
+}
+
+fn pick_early(n: int) -> fn(int) -> int {
+    if n == 0 { return neg }
+    match n {
+        1 => inc,
+        _ => double,
+    }
+}
+
+fn apply(f: &fn(int) -> int, x: int) -> int {
+    f(f(x))
+}
+
+fn apply_mut(f: &mut fn(int) -> int, x: int) -> int {
+    f(f(x))
+}
+
+fn pass_on(f: &fn(int) -> int, x: int) -> int {
+    apply(f, x) + apply_mut(f, x)
+}
+
+fn own(f: fn(int) -> int, x: int) -> int {
+    f(x)
+}
+
+fn visit(n: &Node, depth: int) -> int {
+    println("{} {}", depth, n.name)
+    match &n.next {
+        Some(next) => next.visit(next, depth + 1),
+        None => depth,
+    }
+}
+
+fn twice(f: fn(fn(int) -> int) -> int, g: fn(int) -> int) -> int {
+    f(g)
+}
+
+fn call_with_3(f: fn(int) -> int) -> int {
+    f(3)
+}
+
+fn nothing() {}
+
+fn main() {
+    let f = double
+    println("{}", f(4))
+    println("{:?}", f)
+    println("{}", own(f, 5))
+
+    // Owned functions, borrowed for a call.
+    let g = inc
+    println("{} {}", apply(&g, 1), apply_mut(&g, 1))
+    println("{} {}", apply(neg, 3), apply_mut(double, 3))
+    println("{}", pass_on(&g, 0))
+
+    // Results of calls and other expressions.
+    println("{} {}", pick(true)(10), pick(false)(10))
+    println("{} {} {}", pick_early(0)(5), pick_early(1)(5), pick_early(2)(5))
+    println("{}", { double }(6))
+    println("{}", twice(call_with_3, neg))
+
+    // Methods.
+    let make = Shape.new
+    let area = Shape.area
+    let grow = Shape.grow
+    var s = make(2, 3)
+    grow(&mut s, 2)
+    println("{}", area(&s))
+    let width = Shape.into_width
+    println("{}", width(s))
+
+    // In a struct, called as `b.on_click(..)`.
+    let b = Button { label: "ok", on_click: show }
+    println("{}", b.click())
+    println("{:?}", b)
+
+    // A `mut fn` field, which a `fn` can be stored in.
+    var c = Counter { step: inc, n: 0 }
+    c.tick()
+    c.tick()
+    c.step = double
+    c.tick()
+    println("{}", c.n)
+    println("{}", c.step(c.step(c.n)))
+
+    // In an enum.
+    let ops = vec[
+        Op.Named("d", double),
+        Op.Nothing,
+        Op.Both(inc, pick(false)),
+    ]
+    for op in &ops {
+        match op {
+            Named(name, f) => println("{} {}", name, f(10)),
+            Both(f, g) => println("{}", g(f(10))),
+            Nothing => println("nothing"),
+        }
+    }
+    println("{:?}", ops)
+
+    // In a vector.
+    var fs = vec[double, inc]
+    fs.push(neg)
+    fs.insert(0, inc)
+    fs.swap(0, 1)
+    var x = 1
+    for f in &fs { x = f(x) }
+    println("{} {}", x, fs[3](7))
+    fs[0] = neg
+    println("{}", fs.remove(0)(9))
+    println("{}", fs.len())
+
+    // In a box, an option and a tuple.
+    let bx = Box.new(double)
+    println("{} {:?}", bx(4), bx)
+    let inner = Box.into_inner(bx)
+    println("{}", inner(5))
+    let bm: Box[mut fn(int) -> int] = Box.new(inc)
+    var bm = bm
+    println("{}", bm(1))
+    let o: Option[fn(int) -> int] = Some(inc)
+    if let Some(f) = &o { println("{}", f(7)) }
+    println("{}", o.unwrap()(8))
+    let t = (double, 3, "x")
+    println("{} {:?}", (t.0)(t.1), t)
+
+    // Replaced and exchanged.
+    var a: mut fn(int) -> int = double
+    var d: mut fn(int) -> int = neg
+    std.mem.swap(&mut a, &mut d)
+    println("{} {}", a(1), d(1))
+    let old = std.mem.replace(&mut a, inc)
+    var old = old
+    println("{} {}", old(1), a(1))
+
+    let list = Node {
+        name: "a",
+        visit: visit,
+        next: Some(Box.new(Node { name: "b", visit: visit, next: None })),
+    }
+    println("{}", list.visit(&list, 0))
+
+    let unit = nothing
+    println("{:?}", unit())
+}
+
+// expect:
+// 8
+// <fn>
+// 10
+// 3 3
+// 3 12
+// 4
+// 11 20
+// -5 6 10
+// 12
+// -3
+// 12
+// 4
+// click ok
+// 2
+// Button { label: "ok", on_click: <fn> }
+// 4
+// 16
+// d 20
+// nothing
+// 22
+// [Named("d", <fn>), Nothing, Both(<fn>, <fn>)]
+// -4 -7
+// -9
+// 3
+// 8 <fn>
+// 10
+// 2
+// 8
+// 9
+// 6 (<fn>, 3, "x")
+// -1 2
+// -1 2
+// 0 a
+// 1 b
+// 1
+// ()

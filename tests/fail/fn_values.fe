@@ -1,0 +1,95 @@
+// Functions as values: what can't be one, and calls that don't fit.
+type Counter struct { n: int, step: fn(int) -> int, cb: mut fn() }
+impl Counter {
+    fn inc(&mut self) { self.n += 1 }
+    fn get(&self) -> int { self.n }
+    fn into(self) -> int { self.n }
+    fn step(self) -> int { 1 } // error: E0212 @ 7
+    fn run(&self) { self.cb() } // error: E0302 @ 8
+    fn run2(&mut self) { self.cb() }
+}
+type Gen[T] struct { v: T }
+impl[T] Gen[T] { fn get(&self) -> int { 1 }  fn new(v: T) -> Self { Gen { v: v } } }
+type E enum { V(x: int) }
+fn unit() {}
+fn dbl(x: int) -> int { x * 2 }
+fn id[T](x: T) -> T { x }
+fn cmp[T: Ord](a: T, b: T) -> bool { a < b }
+fn call(f: &fn(int) -> int) -> int { f(1) }
+fn call_mut(f: &mut fn(int) -> int) -> int { f(1) }
+fn own(f: fn(int) -> int) -> int { f(1) }
+fn own_mut(f: mut fn(int) -> int) -> int { var f = f
+ f(1) }
+fn main() {}
+
+fn a1() { let f = dbl
+  f(); } // error: E0203 @ 26
+fn a2() { let f = dbl
+  f(1, 2); } // error: E0203 @ 28
+fn a3() { let f = dbl
+  f(true); } // error: E0202 @ 30
+fn a4() { let f = dbl
+  let s: String = f(1); } // error: E0202 @ 32
+fn a5() { let f: fn(bool) -> int = dbl } // error: E0202 @ 33
+fn a6() { let f: fn(int) = dbl } // error: E0202 @ 34
+fn a7() { let f: fn(int, int) -> int = dbl } // error: E0202 @ 35
+fn a8() { let f = id } // error: E0237 @ 36
+fn a9() { let f: fn(int) -> int = id
+  f(true); } // error: E0202 @ 38
+fn b1() { let f: fn(String) -> int = id } // error: E0202 @ 39
+fn b2() { let f = println } // error: E0207 @ 40
+fn b3() { let f = Vec.push } // error: E0207 @ 41
+fn b4() { let f = String.len } // error: E0207 @ 42
+fn b5(c: Counter) { let f = c.get } // error: E0224 @ 43
+fn b6() { let f = Counter.nope } // error: E0201 @ 44
+fn b7(c: Counter) { let f = Counter.get
+  f(c); } // error: E0202 @ 46
+fn b8() { let f = dbl
+  println("{}", f); } // error: E0218 @ 48
+fn b9() { dbl == dbl; } // error: E0219 @ 49
+fn c1() { let f = dbl
+  f < f; } // error: E0219 @ 51
+fn c2() { let x = 1
+  x(2); } // error: E0214 @ 53
+fn c3() { let m: mut fn(int) -> int = dbl
+  m(1); } // error: E0302 @ 55
+fn c4(m: mut fn(int) -> int) { m(1); } // error: E0302 @ 56
+fn c5(c: &Counter) { c.cb(); } // error: E0302 @ 57
+fn c6() { var m: mut fn(int) -> int = dbl
+  call(&m); } // error: E0202 @ 59
+fn c7() { var m: mut fn(int) -> int = dbl
+  call(&mut m); } // error: E0202 @ 61
+fn c8() { var m: mut fn(int) -> int = dbl
+  own(m); } // error: E0202 @ 63
+fn c9() { let m: mut fn(int) -> int = dbl
+  call_mut(&mut m); } // error: E0302 @ 65
+fn d1() { let f = dbl
+  call(f); } // error: E0202 @ 67
+fn d2() { let f = dbl
+  own(&f); } // error: E0202 @ 69
+fn d3() { let f: fn(int) -> bool = cmp } // error: E0237 @ 70
+fn d4() { let f: fn(Vec[int], Vec[int]) -> bool = cmp } // error: E0241 @ 71
+fn d5() { let f = id[int, int] } // error: E0236 @ 72
+fn d6() { let f = dbl[int] } // error: E0236 @ 73
+fn d7() { let f = Gen.get } // error: E0237 @ 74
+fn d8() { let f = Gen[int].get
+  f(&Gen { v: true }); } // error: E0202 @ 76
+fn d9(c: Counter) { c.step(1, 2) // error: E0203 @ 77
+  c.cb(3); } // error: E0203 @ 78:3
+// error: E0302 @ 78:3
+fn e3(fs: Vec[fn(int) -> int]) { let f = fs[0] } // error: E0306 @ 80
+fn e4(c: Counter) { let f = c.step } // error: E0306 @ 81
+fn e5(c: &Counter) { own(c.step); } // error: E0305 @ 82
+fn e6(fs: Vec[fn(int) -> int]) { fs.contains(&fs[0]); } // error: E0219 @ 83
+fn e7() { let o: Option[fn(int)] = Some(dbl); } // error: E0202 @ 84
+fn e8() { vec[dbl, unit]; } // error: E0202 @ 85
+fn e9(b: bool) { let f = if b { dbl } else { unit } } // error: E0202 @ 86
+fn g1(f: fn(E) -> int) { f(V(1))
+  f(1); } // error: E0202 @ 88
+fn g2() { let f = E.V } // error: E0235 @ 89
+fn g3(c: Counter) { let d = c.clone(); } // error: E0241 @ 90
+fn g4(f: fn(&mut int), n: int) { f(&mut n); } // error: E0302 @ 91
+fn g5(f: fn(&int), n: int) { f(n); } // error: E0202 @ 92
+fn g6() { let f = nope } // error: E0201 @ 93
+fn g7(f: fn(int)) { f = unit } // error: E0208 @ 94:21
+// error: E0202 @ 94:25

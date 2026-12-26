@@ -1,0 +1,58 @@
+// A borrowed function must not outlive the call it is passed to.
+type Holder struct { f: fn() }
+type Slot struct { f: &fn() } // error: E0310 @ 3
+type Pick enum { One(f: &mut fn()), Two } // error: E0310 @ 4
+type Gen[T] struct { v: T }
+fn run(f: &fn()) { f() }
+fn hello() {}
+fn keep[T](x: T) {}
+fn see[T](x: &T) {}
+fn main() {}
+
+fn bound(f: &fn()) { let g = f } // error: E0310 @ 12
+fn bound2(f: &mut fn()) { var g = f } // error: E0310 @ 13
+fn stored(f: &fn()) { let h = Holder { f: f } } // error: E0202 @ 14
+fn assigned(f: &fn(), h: &mut Holder) { h.f = f } // error: E0202 @ 15
+fn cloned(f: &fn()) { let g = f.clone() } // error: E0241 @ 16
+fn cloned2(f: &fn()) { run(f.clone()) } // error: E0241 @ 17
+fn in_tuple(f: &fn()) { let t = (f, 1) } // error: E0310 @ 18
+fn in_vec(f: &fn()) { let v = vec[f] } // error: E0310 @ 19
+fn in_option(f: &fn()) { let o = Some(f) } // error: E0310 @ 20
+fn in_box(f: &fn()) { let b = Box.new(f) } // error: E0310 @ 21
+fn pushed(f: &fn(), v: &mut Vec[fn()]) { v.push(f) } // error: E0202 @ 22
+fn returned(f: &fn()) -> fn() { f } // error: E0202 @ 23
+fn returned2(f: &fn()) -> &fn() { f } // error: E0310 @ 24
+fn arg(f: &fn()) { keep(f) } // error: E0310 @ 25
+fn arg2(f: &fn()) { keep[&fn()](f) } // error: E0310 @ 26
+fn arg3(f: &fn()) { see(&f) } // error: E0310 @ 27
+fn declared() { let v: Vec[&fn()] = Vec.new() } // error: E0310 @ 28
+fn declared2(g: Gen[&mut fn()]) {} // error: E0310 @ 29
+fn declared3(g: &&fn()) {} // error: E0310 @ 30
+fn declared4() { let g: &fn() = &hello } // error: E0310 @ 31:25
+// error: E0310 @ 31:33
+fn from_if(f: &fn(), c: bool) { let g = if c { f } else { f } } // error: E0310 @ 33
+fn from_match(f: &fn(), c: bool) { let g = match c { true => f, false => f } } // error: E0310 @ 34
+fn from_loop(f: &fn()) { let g = loop { break f } } // error: E0310 @ 35
+fn from_block(f: &fn()) { run({ let x = 1
+  f }) }
+fn swapped(a: &mut fn(), b: &mut fn()) { std.mem.swap(a, b) } // error: E0202 @ 38
+fn exchange[T](a: &mut T, b: &mut T) { std.mem.swap(a, b) }
+fn swapped2(a: &mut fn(), b: &mut fn()) { exchange(a, b) } // error: E0202 @ 40:52
+// error: E0202 @ 40:55
+fn replaced(a: &mut fn()) { a = hello } // error: E0208 @ 42
+fn replaced2(a: &mut fn()) { *a = hello } // error: E0219 @ 43
+fn deref(a: &fn()) { let b = *a } // error: E0219 @ 44
+fn result(f: fn() -> &fn()) {} // error: E0310 @ 45
+fn compare(a: &fn(), b: &fn()) -> bool { a == b } // error: E0219 @ 46
+fn shared(f: &fn()) { runs(f) }
+fn runs(f: &mut fn()) { shared(f) } // error: E0202 @ 48
+fn two(a: &mut fn(), b: &mut fn()) {}
+fn named_twice(f: &mut fn()) { match &mut {f} { p => two(*p, f) } } // error: E0310 @ 50
+fn behind(a: &mut fn(), b: &mut fn()) { match &mut {a} { p => match &mut {b} { q => std.mem.swap(p, q) } } } // error: E0310 @ 51:52
+// error: E0310 @ 51:74
+fn borrowed_again(f: &fn()) { run(&f) } // error: E0310 @ 53
+fn bound3(f: &fn()) { match f { p => { let g = p } } } // error: E0310 @ 54
+fn bound4(f: &mut fn()) { match f { p => two(p, f) } } // error: E0304 @ 55
+fn matched(f: &fn()) -> fn() { match f { p => p } } // error: E0202 @ 56
+fn moved(f: fn()) { match &f { p => { let g = *p } } } // error: E0305 @ 57
+fn moved2(v: &Vec[fn()]) { for f in v { let g = *f } } // error: E0305 @ 58

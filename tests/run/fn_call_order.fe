@@ -1,0 +1,67 @@
+// The arguments of a call of a function value are evaluated first, from
+// left to right. What the function is comes last.
+type Hooks struct { on: Vec[fn(int, int) -> int], n: int }
+
+fn say(name: String, n: int) -> int {
+    print("{}.", name)
+    n
+}
+
+fn add(a: int, b: int) -> int { a + b }
+fn sub(a: int, b: int) -> int { a - b }
+
+fn make(name: String) -> fn(int, int) -> int {
+    print("{}.", name)
+    sub
+}
+
+fn hooks() -> Hooks {
+    print("hooks.")
+    Hooks { on: vec[add, sub], n: 1 }
+}
+
+fn set(f: &mut fn(int, int) -> int, n: int) -> int { f(n, n) }
+
+fn take(f: fn(int, int) -> int) -> int { f(9, 2) }
+
+fn last() -> int {
+    println("last")
+    2
+}
+
+fn main() {
+    println("{}", make("make")(say("a", 5), say("b", 3)))
+    println("{}", hooks().on[say("i", 1)](say("a", 5), say("b", 3)))
+
+    // An argument is read before the callee can change it.
+    var x = 1
+    println("{}", { x = 10
+        add }(x, x))
+    // The function can be changed by an argument.
+    var f = add
+    println("{}", f(7, { f = sub
+        2 }))
+    println("{}", f({ take(std.mem.replace(&mut f, add)) }, 1))
+
+    // A function that is running can be called again.
+    var g: mut fn(int, int) -> int = add
+    println("{}", g(g(1, 2), g(3, 4)))
+    let y = set(&mut g, 2)
+    println("{}", set(&mut g, y))
+
+    // The index of the function is checked after the arguments.
+    let h = hooks()
+    println("{}", h.on[2](1, last()))
+}
+
+// expect:
+// a.b.make.2
+// a.b.hooks.i.2
+// 2
+// 5
+// 8
+// 10
+// 8
+// hooks.last
+// expect-exit: 101
+// expect-stderr: panic at fn_call_order.fe:54:19: index out of bounds: the len is 2 but the index is 2

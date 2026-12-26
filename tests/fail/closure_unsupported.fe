@@ -1,0 +1,12 @@
+// Closures are checked, but not compiled yet.
+fn apply(f: &fn(int) -> int) -> int { f(1) }
+fn keep[T](x: T) -> T { x }
+fn main() {
+    let k = 2
+    apply(fn(x) => x + k) // error: E0207 @ 6
+    let f = fn(x: int) { let g = fn() => x // error: E0207 @ 7
+        g() }
+    keep(fn() => k)() // error: E0207 @ 9
+    var fs = vec[fn(x: int) => x] // error: E0207 @ 10
+    fs.push(fn(x) => x + k) // error: E0207 @ 11
+}

@@ -1,0 +1,173 @@
+// Functions and generic code: generic functions as values, functions as
+// type arguments, and functions that take and return type parameters.
+type Pair[A, B] struct { a: A, b: B }
+type Cell[T] struct { value: T, show: fn(&T) -> String }
+
+impl[T] Cell[T] {
+    fn new(value: T, show: fn(&T) -> String) -> Self {
+        Self { value: value, show: show }
+    }
+
+    fn text(&self) -> String {
+        self.show(&self.value)
+    }
+
+    fn change(&mut self, f: &fn(&mut T)) {
+        f(&mut self.value)
+    }
+}
+
+type Stack[T] struct { items: Vec[T] }
+
+impl[T] Stack[T] {
+    fn new() -> Self {
+        Self { items: vec[] }
+    }
+
+    fn push(&mut self, x: T) {
+        self.items.push(x)
+    }
+
+    fn pop(&mut self) -> Option[T] {
+        self.items.pop()
+    }
+}
+
+fn id[T](x: T) -> T { x }
+fn pair[A, B](a: A, b: B) -> Pair[A, B] { Pair { a: a, b: b } }
+fn less[T: Ord](a: T, b: T) -> bool { a < b }
+fn dup[T: Clone](x: &T) -> T { x.clone() }
+
+fn map[T, U](items: Vec[T], f: &fn(T) -> U) -> Vec[U] {
+    var items = items
+    var out: Vec[U] = Vec.new()
+    while !items.is_empty() {
+        out.push(f(items.remove(0)))
+    }
+    out
+}
+
+fn each[T](items: &Vec[T], f: &fn(&T)) {
+    for x in items { f(x) }
+}
+
+fn fold[T, A](items: &Vec[T], start: A, f: fn(A, &T) -> A) -> A {
+    var a = start
+    for x in items { a = f(a, x) }
+    a
+}
+
+fn compose[A, B, C](f: &fn(A) -> B, g: &fn(B) -> C, x: A) -> C {
+    g(f(x))
+}
+
+fn best[T](items: &Vec[T], better: &fn(&T, &T) -> bool) -> int {
+    var at = 0
+    for i in 1..items.len() {
+        if better(&items[i], &items[at]) { at = i }
+    }
+    at
+}
+
+fn choose[T](first: bool, a: fn(T) -> T, b: fn(T) -> T) -> fn(T) -> T {
+    if first { a } else { b }
+}
+
+fn exchange[T](a: &mut T, b: &mut T) {
+    std.mem.swap(a, b)
+}
+
+// A generic function as a value inside of another one.
+fn both[T: Clone](x: T) -> (T, T) {
+    let copy = dup[T]
+    let same: fn(T) -> T = id
+    (copy(&x), same(x))
+}
+
+fn int_text(n: &int) -> String { if *n > 2 { "many" } else { "few" } }
+fn string_text(s: &String) -> String { s.to_upper() }
+fn show(n: &int) { print("{}.", n) }
+fn add(a: int, x: &int) -> int { a + *x }
+fn join(a: String, x: &int) -> String { a + int_text(x) }
+fn triple(x: int) -> int { x * 3 }
+fn inc(x: &mut int) { *x += 1 }
+fn longer(a: &String, b: &String) -> bool { a.len() > b.len() }
+fn size(s: String) -> int { s.len() }
+
+fn main() {
+    let f = id[int]
+    let g: fn(String) -> String = id
+    println("{} {}", f(3), g("s"))
+    let p: fn(int, String) -> Pair[int, String] = pair
+    println("{:?}", p(1, "x"))
+    let l = less[int]
+    println("{} {}", l(1, 2), l(2, 1))
+    println("{:?}", both("t"))
+
+    println("{:?}", map(vec[1, 2, 3], triple))
+    println("{:?}", map(vec["a", "bcd"], size))
+    println("{:?}", map(vec["a", "b"], id))
+    each(&vec[1, 2, 3], show)
+    println("")
+    println("{}", fold(&vec[1, 2, 3], 0, add))
+    println("{}", fold(&vec[1, 2, 3], "", join))
+    println("{}", compose(size, triple, "four"))
+    println("{}", best(&vec["a", "ccc", "bb"], longer))
+    println("{} {}", choose(true, triple, id)(2), choose(false, triple, id)(2))
+
+    var c = Cell.new(2, int_text)
+    println("{}", c.text())
+    c.change(inc)
+    println("{} {}", c.text(), c.show(&0))
+    let s = Cell[String].new("up", string_text)
+    println("{}", s.text())
+
+    // Methods of generic types.
+    let new = Stack[int].new
+    let push = Stack[int].push
+    let pop: fn(&mut Stack[int]) -> Option[int] = Stack.pop
+    var stack = new()
+    push(&mut stack, 4)
+    push(&mut stack, 5)
+    println("{:?} {:?}", pop(&mut stack), stack)
+
+    // Functions as type arguments.
+    var fs: Stack[fn(int) -> int] = Stack.new()
+    fs.push(triple)
+    fs.push(id)
+    println("{}", fs.pop().unwrap()(7))
+    println("{}", fs.pop().unwrap()(7))
+    println("{}", id(triple)(3))
+    var a = triple
+    var b = id[int]
+    exchange(&mut a, &mut b)
+    println("{} {}", a(5), b(5))
+    let q = pair(triple, "text")
+    println("{} {:?}", (q.a)(2), q)
+    println("{}", q.a(3))
+}
+
+// expect:
+// 3 s
+// Pair { a: 1, b: "x" }
+// true false
+// ("t", "t")
+// [3, 6, 9]
+// [1, 3]
+// ["a", "b"]
+// 1.2.3.
+// 6
+// fewfewmany
+// 12
+// 1
+// 6 2
+// few
+// many few
+// UP
+// Some(5) Stack { items: [4] }
+// 7
+// 21
+// 9
+// 5 15
+// 6 Pair { a: <fn>, b: "text" }
+// 9

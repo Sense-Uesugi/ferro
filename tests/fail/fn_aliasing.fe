@@ -1,0 +1,108 @@
+// Calls of function values borrow the function while they run.
+type R struct { n: int, f: fn(&mut R), go: mut fn(&R) }
+type Bus struct { hs: Vec[fn(&mut Bus)], n: int }
+type Cb struct { cb: mut fn(int) -> int, k: int }
+fn nop(r: &mut R) {}
+fn both(a: &mut fn(), b: &mut fn()) {}
+fn pair(a: &fn(), b: &fn()) {}
+fn mixed(a: &fn(), b: &mut fn()) {}
+fn take(f: fn(int) -> int) -> int { 1 }
+fn give(f: &mut fn(int) -> int) -> int { 1 }
+fn bump(x: &mut int) -> int { *x += 1
+  *x }
+fn main() {}
+
+fn a13(x: R) { var r = x
+  r.f(&mut r); } // error: E0303 @ 16
+fn a14(b: Bus) { var bus = b
+  for h in &bus.hs { h(&mut bus); } } // error: E0304 @ 18
+fn a14b(b: Bus) { var bus = b
+  bus.hs[0](&mut bus); } // error: E0303 @ 20
+fn a15(r: &R) { r.go(r); } // error: E0302 @ 21:17
+// error: E0303 @ 21:17
+fn a15b(x: R) { var r = x
+  r.go(&r); } // error: E0303 @ 24
+fn a15c(r: &mut R) { r.go(r); } // error: E0303 @ 25
+fn a19() { var c: mut fn() = a19b
+  both(&mut c, &mut c); } // error: E0303 @ 27
+fn a19b() { }
+fn a19c(f: &mut fn()) { both(f, f); } // error: E0303 @ 29
+fn a19d(f: &mut fn()) { mixed(f, f); } // error: E0202 @ 30:31
+// error: E0303 @ 30:34
+fn a19e(f: &fn()) { mixed(f, f); pair(f, f); both(f, f); }
+fn a19f() { let c = a19b
+  pair(&c, &c); both(&mut c, &c); } // error: E0302 @ 34:27
+// error: E0303 @ 34:30
+fn b1(f: fn(fn(int) -> int) -> int, g: fn(int) -> int) { f(g); g(1); }
+fn b2(m: mut fn(int) -> int) { var f = m
+  f(give(&mut f)); }
+fn b3(f: &mut fn(int) -> int) { f(give(f)); }
+fn b4(m: mut fn(int) -> int) { var f = m
+  f(f(1)); }
+fn b5(c: Cb) { var c = c
+  c.cb(c.k); c.cb(c.cb(c.k)); }
+fn b6(f: fn(&mut int, int) -> int) { var x = 1
+  f(&mut x, x); f(&mut x, 2); f(&mut x, bump(&mut x)); } // error: E0303 @ 45:13
+// error: E0303 @ 45:46
+fn b7(f: fn(&mut int, &int)) { var x = 1
+  f(&mut x, &x); } // error: E0303 @ 48
+fn b8(v: Vec[fn(&mut Vec[int])], w: Vec[int]) { var w = w
+  v[w[0]](&mut w); } // error: E0303 @ 50
+fn b9(v: Vec[mut fn(&mut int)]) { var v = v
+ var i = 0
+  v[i](&mut i); } // error: E0303 @ 53
+fn c1(g: fn(int) -> int) { var f = g
+  f({ f = b10; 1 }); }
+fn b10(x: int) -> int { x }
+fn c2(x: Option[fn(&mut Option[int]) -> int], y: Option[int]) { var y = y
+  match &x { Some(f) => { f(&mut y); }
+ None => {} } }
+type N struct { o: Option[fn(&mut N)] }
+fn c3(x: N) { var n = x
+  match &n.o { Some(f) => { f(&mut n); } // error: E0304 @ 62
+ None => {} } }
+fn c4(x: N) { var n = x
+  if let Some(f) = &n.o { n.o = None // error: E0304 @ 65
+    f(&mut N { o: None }); } }
+
+// What the callee is made of is evaluated after the arguments, while
+// they are borrowed.
+type H struct { f: fn(&Vec[int]) -> int }
+fn first(v: &Vec[int]) -> int { v[0] }
+fn on(x: &int) -> int { *x }
+fn make(v: &mut Vec[int]) -> fn(&Vec[int]) -> int { v.clear()
+  first }
+fn make_h(v: &mut Vec[int]) -> H { v.clear()
+  H { f: first } }
+fn show(s: &String) {}
+fn eat(s: String) -> fn(&String) { show }
+fn eat_h(s: String) -> fn(String) { drop_it }
+fn drop_it(s: String) {}
+fn d1(x: Vec[int]) { var v = x
+  make(&mut v)(&v); } // error: E0303 @ 82
+fn d2(x: Vec[int]) { var v = x
+  make_h(&mut v).f(&v); } // error: E0303 @ 84
+fn d3(x: Vec[int], fs: Vec[fn(&int) -> int]) { var v = x
+  fs[{ v.clear() // error: E0303 @ 86
+    0 }](&v[0]); }
+fn d4(x: Vec[int]) { var v = x
+  { v.clear() // error: E0303 @ 89
+    first }(&v); }
+fn d5(x: Vec[int], c: bool) { var v = x
+  (if c { v = vec[1] // error: E0303 @ 92
+    first } else { first })(&v); }
+fn d6(s: String) { eat(s)(&s); } // error: E0303 @ 94
+fn d8(f: fn(&fn(int) -> int)) { let g = f2
+  f(&g); }
+fn f2(x: int) -> int { x }
+fn d9(o: Option[fn(&mut Option[int])]) { }
+fn e1(f: &fn(&mut int), x: &mut int) { f(x); f(x); }
+fn e2(f: &mut fn(&int), x: &mut int) { f(x); }
+fn e3(fs: &mut Vec[mut fn()]) { for f in fs { f() } }
+fn e4(fs: &Vec[mut fn()]) { for f in fs { f() } } // error: E0302 @ 102
+fn e5(fs: &mut Vec[fn(&Vec[int])], v: &Vec[int]) { for f in fs { f(v) } }
+fn e6(o: &Option[mut fn()]) { match o { Some(f) => f(), None => {} } } // error: E0302 @ 104
+fn e7(o: &mut Option[mut fn()]) { match o { Some(f) => f(), None => {} } }
+fn e8(o: Option[mut fn()]) { match o { Some(f) => { var g = f
+ g() }
+ None => {} } }

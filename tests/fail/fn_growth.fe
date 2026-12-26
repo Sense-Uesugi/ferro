@@ -1,0 +1,11 @@
+// A function used as a value is compiled like one that is called.
+fn f[T](x: T) -> int {
+    let g: fn(Vec[T]) -> int = f // error: E0242 @ 3
+    g(vec[x])
+}
+fn wrap[T](f: fn(T) -> T) -> fn(T) -> T { f }
+fn ok[T](x: T, n: int) { let g = ok[T]
+  if n > 0 { g(x, n - 1) } }
+fn deep[T](x: Option[fn(T) -> T]) { let g = deep[fn(T) -> T] // error: E0242 @ 9
+  g(None) }
+fn main() {}
