@@ -9,7 +9,7 @@
 - Programs without function values give the same diagnostics, exit status and generated C as before. Exceptions: E0207 for a named function and E0214 for calling an expression, which are no longer errors in general, and new hints under E0102.
 - **A borrowed function never escapes its call.** It can't be stored, returned, cloned, swapped or become a type argument. `&fn(..)` is its own kind of type, `FnRef`, never `Ref(_, Fn)`.
 - **`&mut fn` never becomes `&fn`,** and a `mut fn` is never called through `&`. Otherwise a closure could run while it is running.
-- Until tasks 5 and 6 are both in, a program with a closure literal is rejected after type checking. Neither task may remove that error alone.
+- Until tasks 5 and 6 are both in, a program with a closure literal is rejected after type checking (E0207, if it has no other error). Neither task may remove that error alone.
 - No third-party crates and no unsafe. Clippy and fmt clean at every commit. ISO C11 output, clean under ASan and UBSan with gcc and clang. Clang also checks the type of every call through a pointer. Builds with Rust 1.88 (no `if let` match guards).
 - Matches on `TyKind`, `MethodRes`, `CallRes`, `Callee`, `Rvalue` and similar enums that decide whether something is safe are exhaustive.
 - New codes: E0311 (task 5). E0241 widens to `.clone()` on a type that holds a function.
@@ -37,7 +37,9 @@ pub struct Tables { ..
                                                 // its type arguments are in `type_args` under the same expression
     pub closures: HashMap<ExprId, ClosureInfo>, // by the literal
 }
-MethodRes::Field(u32)       // `h.cb(x)`: calls the function in field `cb` of `h`, looking through references and boxes
+MethodRes::Field { index: u32, mutable: bool }
+                            // `h.cb(x)`: calls the function in field `cb` of `h`, looking through references and boxes;
+                            // `mutable` for a `mut fn`, so that the aliasing rules see it without the types
 LocalInfo.depth: u32        // the number of closures around the declaration
 Coercion.to                 // may be a `FnRef`: `&f`, or a reference to a function, passed as a borrowed function
 
@@ -52,7 +54,7 @@ pub struct ClosureInfo {
 pub enum ClosureMode {
     Borrow,                         // directly an argument for `&fn` or `&mut fn`
     Own,                            // anywhere else
-    Once,                           // directly an argument of a method that calls it at most once (task 7)
+    // Task 7 adds `Once`: directly an argument of a method that calls it at most once.
 }
 pub struct Capture {
     pub local: LocalId,             // the variable outside
@@ -70,17 +72,22 @@ pub enum CaptureBy {
 // ferro_fir
 Rvalue::FnValue { func: usize, args: Vec<Ty>, ty: Ty }   // a named function as a value of type `ty`, a `Fn` or `FnRef`
 Rvalue::FnRef(bool, Place)                               // the owned function at the place, borrowed (`&f`, `&mut f`)
-Callee::Value(Place)                                     // a `Fn` or `FnRef`, read after the arguments
+Callee::Value(Place)                                     // a `Fn` or `FnRef`, read after the arguments. Lowering borrows an
+                                                         // owned function with `FnRef` first, so that E0301 and a bad index
+                                                         // point at the function and not at the whole call
 
 // C
-struct ferro_t<N> { R (*call)(void *, A..); void *env; void (*drop)(void *); }   // Fn
-struct ferro_t<N> { R (*call)(void *, A..); void *env; }                         // FnRef
-static R <symbol>_v(void *env, A..)      // calls the named function; made only for functions used as values
+struct ferro_fn<N> { R (*call)(void *, A..); void *env; void (*drop)(void *); }  // Fn
+struct ferro_fnref<N> { R (*call)(void *, A..); void *env; }                     // FnRef
+static R v_<symbol>(void *env, A..)      // calls the named function; made only for functions used as values.
+                                         // A prefix: `f_a_v` would also be the function `a_v`
 ```
 
 - **`fn` and `mut fn` of one signature share one C struct**, as do `&fn` and `&mut fn`. So using a `fn` as a `mut fn` needs no conversion in FIR; the validator accepts it by `TyCtx::same_fn`.
 - **A closure body names the variables outside by their own `LocalId`s**, so `res`, `place_mutability` and the messages work as in any block. Whether a name is a capture follows from `LocalInfo.depth < ClosureInfo.depth`.
 - **Captures of an inner closure from outside the outer one are captures of the outer one too.**
+- **There is no reference to a borrowed function:** `&f` with `f: &fn()` is E0310. Through one, `*p = g` or `std.mem.swap(p, q)` could replace a borrowed function, and `match &mut {f}` would give a `&mut fn` a second name.
+- **`TyCtx::borrow_mutability`** says whether a type is a reference or a borrowed function, and which kind. The ownership checks use it instead of `pointee`.
 
 For tasks 5 and 6, and free to change as long as both agree:
 
@@ -108,11 +115,11 @@ A borrowing closure's captures live in the caller's frame, so they need a local 
 
 Tasks 1 to 4 are one person's work, in order. Then 5 and 6 run in parallel, and are merged together; the person who merges removes `Checker::reject_closures`, which reports the "not supported yet" error. Then 7a and 7b run in parallel. They meet only in the `MethodRes` list.
 
-**What task 5 finds.** `own.rs` and `own/alias.rs` have an arm for `ExprKind::Closure` that doesn't look into the body. The type checker has already reported an owning closure that captures a reference and a closure whose result is one (both E0310), and a body that changes something where `fn` or `&fn` is wanted (E0302).
+**What task 5 finds.** `escapes` in `own.rs` looks into the body of a closure, and reports a borrowing closure that isn't directly an argument (E0310); `MoveCheck` doesn't look into it. `Uses::captures` in `own/alias.rs` turns the `ClosureInfo` of a literal into accesses of the call it is passed to, so attacks 1 to 4, 16 and 17 are E0303 and E0304 already. It counts a capture as the whole variable: rule C1 compares the exact paths, so `map(&self.items, fn(x) { self.total += x })` is refused until then. The calls inside a body are checked like any others. The type checker has already reported an owning closure that captures a reference and a closure whose result is one (both E0310), and a body that changes something where `fn` or `&fn` is wanted (E0302).
 
 **What task 6 finds.** Lowering owns a `TyCtx` it can add types to. `FnLowerer::local_map` maps a `LocalId` to a `Local`; a capture needs a `Place`.
 
-**What tasks 7a and 7b find.** `Checker::closure_arg` checks a literal against known parameter types and returns its result type, which may be left open.
+**What tasks 7a and 7b find.** `Checker::closure` takes a function type as a hint whose unknown parts are `Ty::ERROR`, and says itself what it still needs (E0237). So a method can ask for `fn(T) -> <unknown>` and read the result from the type of the literal. `infer.rs` does this for generic functions (`partial_fn`).
 
 ## Guide chapters to change
 
