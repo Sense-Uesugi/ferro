@@ -29,7 +29,7 @@ sidebar:
 
 Using an operator on a type it doesn't support, such as `true + true`, `-x` with `x: u8`, or `*x` with `x: int`, is error E0219. Operators don't look through references: compare `*a == *b`, not `a == b`. Both sides of a binary operator must have the same type, except for the shift amount.
 
-`==` and `!=` compare numbers, `bool`, `char`, `()`, `String`, and tuples, `Option`s, `Result`s, vectors, boxes and `Rc`s whose parts can be compared. `<`, `<=`, `>` and `>=` do the same, except for `()`. A struct or enum can be compared once its type implements the trait `Eq` or `Ord`, for which `impl Eq for Point {}` is enough. [chapter 20](20-traits.md#comparing-and-hashing) says how values with parts are compared.
+`==` and `!=` compare numbers, `bool`, `char`, `()`, `String`, and tuples, `Option`s, `Result`s, vectors, boxes and `Rc`s whose parts can be compared. `<`, `<=`, `>` and `>=` do the same, except for `()`. A struct or enum can be compared once its type implements the trait `Eq` or `Ord`, for which `impl Eq for Point {}` is enough. [Chapter 20](20-traits.md#comparing-and-hashing) says how values with parts are compared.
 
 Binary operators group left to right: `10 - 4 - 3` is `(10 - 4) - 3`. Use parentheses to override precedence. Prefix operators bind tighter than binary ones and looser than calls, field access, indexing and `?`: `*p.x` is `*(p.x)`, `&v[0]` is `&(v[0])`, `-x?` is `-(x?)`, and `-*r * 2` is `(-(*r)) * 2`. `&&x` is `&(&x)`.
 
