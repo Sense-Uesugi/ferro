@@ -52,7 +52,7 @@ For longer programs, see the [examples](../../../../../examples/README.md): Fizz
 16. [The `ferro` tool](16-the-ferro-tool.md): `run`, `build`, `check`, and their flags
 17. [Error reference](17-errors.md): every compiler error code and what it means
 18. [Sharing with Rc](18-rc.md): `Rc[T]`, handles and `.clone()`, `Rc.count`, `Rc.ptr_eq`, `Rc.try_unwrap`, why shared values are read-only, shared lists. Read it after [Boxes](11-boxes.md)
-19. [Generics](19-generics.md): type parameters on functions, structs, enums and `impl` blocks, type arguments, the bounds `Copy`, `Clone`, `Eq` and `Ord`
+19. [Generics](19-generics.md): type parameters on functions, structs, enums and `impl` blocks, type arguments, the bounds `Copy`, `Clone`, `Eq`, `Ord` and `Hash`
 
 ## Status
 
@@ -82,6 +82,7 @@ For longer programs, see the [examples](../../../../../examples/README.md): Fizz
 | `for` loops over integer ranges, `&v` and `&mut v`; loop-variable borrows | Implemented |
 | `read_line`, `read_file` | Implemented |
 | Generic functions, types and `impl` blocks; the bounds `Copy`, `Clone`, `Eq` and `Ord` | Implemented |
+| Comparing and hashing tuples, structs, enums, vectors and other values with parts: `Eq`, `Ord`, `Hash` | Implemented |
 | Debug builds that `gdb` and sanitizers map back to `.fe` lines (`#line`) | Implemented |
 | The `ferro` tool: `run`, `build`, `check`, `--release`, `--emit=c`, `--timings`, `--cc`, `--color` | Implemented |
 | Coloured diagnostics | Implemented |

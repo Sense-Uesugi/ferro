@@ -47,7 +47,7 @@ if p.x == origin.x { ... }              // no literal: works as written
 while (Point { x: 0, y: 0 }).x < n { }  // parentheses allow the literal
 ```
 
-Without the parentheses, `while Point { x: 0, y: 0 }.x < n { }` would read `{ x: 0, y: 0 }` as the loop body. (Structs can't be compared with `==` yet, E0219, so compare their fields.)
+Without the parentheses, `while Point { x: 0, y: 0 }.x < n { }` would read `{ x: 0, y: 0 }` as the loop body. The same goes for `if p == Point { x: 0, y: 0 } { }`: write `if p == (Point { x: 0, y: 0 }) { }`.
 
 ## Fields
 
@@ -86,7 +86,24 @@ println("{:?}", Point { x: 3, y: 4 })   // Point { x: 3, y: 4 }
 println("{:?}", Empty {})               // Empty
 ```
 
-`{}` doesn't work on structs (E0218), and neither do `==` and `<` (E0219). Compare the fields instead.
+`{}` doesn't work on structs (E0218).
+
+## Comparing
+
+`==` and `<` work on a struct once its type implements `Eq` and `Ord` (E0219 before that). An empty `impl` compares field by field, in the order of the declaration:
+
+```ferro
+type Version struct { major: int, minor: int }
+impl Eq for Version {}
+impl Ord for Version {}
+
+fn main() {
+    let (a, b) = (Version { major: 1, minor: 9 }, Version { major: 2, minor: 0 })
+    println("{} {}", a == b, a < b)    // false true
+}
+```
+
+The [traits chapter](20-traits.md#comparing-and-hashing) shows how to compare in another way.
 
 ## Methods
 

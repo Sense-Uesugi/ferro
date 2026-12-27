@@ -90,7 +90,7 @@ Exhaustiveness checking covers them like any enum. A `match` without a `None` ar
 
 `{:?}` prints the value the way it was built: `Some(1)`, `None`, `Ok(2)`, `Err(TooBig(200))`, `Some(Some(5))`. A box inside prints its contents, so `Some(Box.new(5))` prints `Some(5)`. There is no `{}` form (E0218).
 
-`==` doesn't work on `Option` and `Result` (E0219). Match on the value, or use `is_some()` and the other methods below.
+`==` and `<` compare two `Option`s or `Result`s if what they hold can be compared: `o == Some(3)`, `o == None`. `None` is less than every `Some`, and an `Ok` less than every `Err`; see [chapter 20](20-traits.md#comparing-and-hashing).
 
 ## Methods
 
@@ -164,4 +164,3 @@ The rules, all E0238 when broken:
 ## Planned
 
 - `map`, `and_then`, `expect` and the other combinators.
-- `==` on `Option` and `Result`.

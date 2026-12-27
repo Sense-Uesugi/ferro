@@ -179,16 +179,17 @@ fn main() {
 }
 ```
 
-There are four bounds:
+These are the bounds for copying and comparing:
 
 | Bound | What it lets the body do | Types that have it |
 |---|---|---|
 | `Copy` | use a value again after moving it, read it out of a reference or a vector; also `.clone()` | numbers, `bool`, `char`, `()`, and tuples of these |
 | `Clone` | `.clone()` | every type |
-| `Eq` | `==`, `!=`, and `contains` on a vector | numbers, `bool`, `char`, `()`, `String` |
-| `Ord` | `<`, `<=`, `>`, `>=` | numbers, `bool`, `char` |
+| `Eq` | `==`, `!=`, `.eq()`, and `contains` on a vector | numbers, `bool`, `char`, `()`, `String`, types with an `impl`, and built-in types made of these |
+| `Ord` | `<`, `<=`, `>`, `>=`, `.cmp()` | as `Eq`, without `()` |
+| `Hash` | `.hash()` | as `Eq`, without floats |
 
-A bound gives only what its row says. `T: Ord` doesn't allow `==`; write `T: Ord + Eq` for both.
+The last three are explained in [chapter 20](20-traits.md#comparing-and-hashing). A bound gives only what its row says. `T: Ord` doesn't allow `==`; write `T: Ord + Eq` for both.
 
 Without any bound, the body can still:
 
@@ -308,4 +309,4 @@ The compiler makes a separate copy of a generic function for each combination of
 
 ## Planned
 
-- Traits (v0.2): bounds of your own, and `==`, `<` and `{}` for your own types.
+- Traits (v0.2): bounds of your own, and `{}` for your own types.
