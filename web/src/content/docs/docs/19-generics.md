@@ -184,7 +184,7 @@ There are four bounds:
 | Bound | What it lets the body do | Types that have it |
 |---|---|---|
 | `Copy` | use a value again after moving it, read it out of a reference or a vector; also `.clone()` | numbers, `bool`, `char`, `()`, and tuples of these |
-| `Clone` | `.clone()` | every type |
+| `Clone` | `.clone()` | every type, except those with a [`Drop`](20-traits.md#your-own-drop) and no `Clone` of their own |
 | `Eq` | `==`, `!=`, and `contains` on a vector | numbers, `bool`, `char`, `()`, `String` |
 | `Ord` | `<`, `<=`, `>`, `>=` | numbers, `bool`, `char` |
 
@@ -221,7 +221,7 @@ fn main() {
 }
 ```
 
-If a type defines its own [`clone` method](10-ownership.md#clone), generic code doesn't call it: `.clone()` on a `T` is always the built-in copy.
+`.clone()` on a `T` uses the type's impl of [`Clone`](20-traits.md#your-own-clone) if it has one. A method called `clone` that isn't in such an impl is never called by generic code.
 
 ### Bounds on `impl` blocks and types
 
