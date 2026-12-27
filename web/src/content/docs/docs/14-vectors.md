@@ -61,6 +61,7 @@ let c = vec[]                  // error[E0237]: type annotations needed
 | `swap(i: int, j: int)` | `&mut self` | `()`: exchanges two elements |
 | `clear()` | `&mut self` | `()`: drops every element, leaving the vector empty |
 | `contains(x: &T)` | `&self` | `bool`: whether an element is `==` to `*x` |
+| `map(f)`, `filter(f)`, `retain(f)`, `sort_by(f)` | | see [below](#methods-that-take-a-function) |
 
 ```ferro
 var stack: Vec[String] = Vec.new()
@@ -77,6 +78,44 @@ while let Some(top) = stack.pop() {
 - **`contains`** needs an element type that has `==` (E0219 otherwise). For a struct or enum that takes an `impl` of `Eq`. To look for something else, such as one field, compare in a loop.
 - **Bad indices panic.** `insert` with an index above `len()`, and `remove` or `swap` with one at or past `len()` or below 0, panic with Rust's messages: `insertion index (is 5) should be <= len (is 2)`, `removal index (is 2) should be < len (is 2)`, and, for `swap`, the [indexing message](#bounds-checks).
 - **Other methods** are E0225. `Vec` has no `{}`, so `println("{}", v)` is E0218: print it with `{:?}`.
+
+## Methods that take a function
+
+| Method | Receiver | `f` | What it does |
+|---|---|---|---|
+| `map(f)` | `&self` | `fn(x) -> U` | returns a `Vec[U]` with `f(x)` for each element `x` |
+| `filter(f)` | `self` | `fn(x) -> bool` | takes the vector, and returns it with only the elements for which `f` is true |
+| `retain(f)` | `&mut self` | `fn(x) -> bool` | the same in place: drops the elements for which `f` is false |
+| `sort_by(f)` | `&mut self` | `fn(x, x) -> bool` | sorts the elements; `f(a, b)` says whether `a` belongs before `b` |
+
+`f` is a [function or a closure](21-closures.md). It gets each element as a `&T`, or as a `T` if the elements are Copy, such as numbers:
+
+```ferro
+type City struct { name: String, people: int }
+
+fn main() {
+    let nums = vec[5, 2, 8]
+    println("{:?}", nums.map(fn(n) => n * n))              // [25, 4, 64]
+    println("{:?}", nums.clone().filter(fn(n) => n > 4))   // [5, 8]
+
+    var cities = vec[
+        City { name: "Accra", people: 2 },
+        City { name: "Lagos", people: 15 },
+        City { name: "Lome", people: 2 },
+    ]
+    cities.sort_by(fn(a, b) => a.people > b.people)
+    println("{:?}", cities.map(fn(c) => c.name.clone()))   // ["Lagos", "Accra", "Lome"]
+    cities.retain(fn(c) => c.people > 2)
+    println("{}", cities.len())                            // 1
+}
+```
+
+- **`sort_by` is stable:** elements that `f` puts neither before the other, such as Accra and Lome, stay in order. So to sort by name within a size, sort by name first and by size after that. Use `<` or `>`, not `<=`: `f(a, a)` should be false.
+- **`f` can compare anything.** `v.sort_by(fn(a, b) => *a < *b)` sorts strings, and any other elements with [`Ord`](20-traits.md#comparing-and-hashing). Its cost grows like that of a merge sort, `n log n`, with one buffer of the size of the vector. If `f` contradicts itself, the order is unspecified, but every element is still there, exactly once.
+- **The vector is borrowed meanwhile.** A closure passed to `map` can't change the vector, and one passed to `retain` or `sort_by` can't look at it (E0303): `v.retain(fn(x) => x < v.len())` needs `let n = v.len()` before it.
+- **`map` returns new values, not references.** `names.map(fn(n) => n)` is E0310 when the elements are strings: write `n.clone()`.
+- **`filter` takes the vector.** Call it on `v.clone()` to keep the original, or use `retain`. Through a reference it is E0305.
+- **In [generic code](19-generics.md)**, the elements are passed as `&T`, unless `T` has the bound `Copy`.
 
 ## Comparing
 
@@ -248,4 +287,4 @@ println("{:?}", " a  b\tc ".split_whitespace())    // ["a", "b", "c"]
 ## Planned
 
 - Iterators, and `for` loops that take a vector by value.
-- Slices, sorting, and the other methods of Rust's `Vec`.
+- Slices, and the other methods of Rust's `Vec`.

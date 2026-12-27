@@ -1,0 +1,142 @@
+// A shop that tells others what happens in it. Shows functions as values:
+// handlers that are stored and that own what they captured, one that counts,
+// rules that are named functions or closures made by a function, and the
+// methods `map`, `filter`, `sort_by` and `unwrap_or_else`.
+
+type Sale struct {
+    item: String
+    price: int
+    count: int
+}
+
+impl Sale {
+    fn total(&self) -> int {
+        self.price * self.count
+    }
+}
+
+// What the shop does with a sale before anyone hears of it.
+type Rule struct {
+    name: String
+    price: fn(&Sale) -> int
+}
+
+type Shop struct {
+    rules: Vec[Rule]
+    // Each one is called for every sale. A `mut fn` may keep track of
+    // something.
+    handlers: Vec[mut fn(&Sale)]
+    sales: Vec[Sale]
+}
+
+impl Shop {
+    fn new() -> Self {
+        Self { rules: vec[], handlers: vec[], sales: vec[] }
+    }
+
+    fn on_sale(&mut self, handler: mut fn(&Sale)) {
+        self.handlers.push(handler)
+    }
+
+    fn sell(&mut self, item: String, price: int, count: int) {
+        var sale = Sale { item, price, count }
+        for rule in &self.rules {
+            let price = rule.price(&sale)
+            if price != sale.price {
+                println("  ({}: {} instead of {})", rule.name, price, sale.price)
+                sale.price = price
+            }
+        }
+        for handler in &mut self.handlers {
+            handler(&sale)
+        }
+        self.sales.push(sale)
+    }
+
+    // What `pick` gives for each sale that `wanted` is true for.
+    fn report[T](&self, wanted: &fn(&Sale) -> bool, pick: &mut fn(&Sale) -> T) -> Vec[T] {
+        var out: Vec[T] = vec[]
+        for sale in &self.sales {
+            if wanted(sale) {
+                out.push(pick(sale))
+            }
+        }
+        out
+    }
+
+    fn cheapest(&self) -> Option[String] {
+        var sales = self.sales.clone()
+        sales.sort_by(fn(a, b) => a.price > b.price)
+        sales.pop().map(fn(sale) => sale.item.clone())
+    }
+}
+
+// A rule that is a function like any other.
+fn no_pennies(sale: &Sale) -> int {
+    sale.price / 10 * 10
+}
+
+// A function that makes one. The closure owns `least` and `percent`.
+fn discount(least: int, percent: int) -> fn(&Sale) -> int {
+    fn(sale) => if sale.count >= least {
+        sale.price * (100 - percent) / 100
+    } else {
+        sale.price
+    }
+}
+
+fn is_large(sale: &Sale) -> bool {
+    sale.total() >= 1000
+}
+
+fn main() {
+    var shop = Shop.new()
+    println("The cheapest: {}", shop.cheapest().unwrap_or_else(fn() => "nothing sold"))
+
+    shop.rules.push(Rule { name: "5 or more", price: discount(5, 20) })
+    shop.rules.push(Rule { name: "no pennies", price: no_pennies })
+
+    let currency = "ct"
+    shop.on_sale(fn(sale) => println("{} x {}: {} {}", sale.count, sale.item, sale.total(), currency))
+    var number = 0
+    shop.on_sale(fn(sale) {
+        number += 1
+        if number % 3 == 0 {
+            println("  sale number {}, a free balloon!", number)
+        }
+    })
+
+    shop.sell("apple", 50, 3)
+    shop.sell("chair", 4999, 1)
+    shop.sell("pencil", 25, 10)
+    shop.sell("lamp", 1500, 2)
+
+    // This closure is only borrowed, so it adds to the variable out here.
+    var sum = 0
+    let names = shop.report(is_large, fn(sale) {
+        sum += sale.total()
+        sale.item.to_upper()
+    })
+    println("Large sales: {:?}, {} in all", names, sum)
+    println("The cheapest: {}", shop.cheapest().unwrap_or("nothing"))
+
+    var items = shop.sales.map(fn(sale) => (sale.item.clone(), sale.count))
+    items.sort_by(fn(a, b) => a.1 > b.1)
+    println("By count: {:?}", items)
+    let several = items.filter(fn(it) => it.1 > 1)
+    println("More than one: {:?}", several.map(fn(it) => it.0.clone()))
+}
+
+// expect:
+// The cheapest: nothing sold
+// 3 x apple: 150 ct
+//   (no pennies: 4990 instead of 4999)
+// 1 x chair: 4990 ct
+//   (5 or more: 20 instead of 25)
+// 10 x pencil: 200 ct
+//   sale number 3, a free balloon!
+// 2 x lamp: 3000 ct
+// Large sales: ["CHAIR", "LAMP"], 7990 in all
+// The cheapest: pencil
+// By count: [("pencil", 10), ("apple", 3), ("lamp", 2), ("chair", 1)]
+// More than one: ["pencil", "apple", "lamp"]

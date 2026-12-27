@@ -54,7 +54,7 @@ pub enum ClosureMode {
     Borrow,                         // directly an argument for `&fn` or `&mut fn`
     Own,                            // anywhere else
     Once,                           // directly an argument of a method that calls it at most once: borrows, but
-                                    // its body may move captures out. Nothing sets it until task 7
+                                    // its body may move captures out. Set for the argument of an `Option` or `Result` method
 }
 pub struct Capture {
     pub local: LocalId,             // the variable outside
@@ -120,16 +120,15 @@ Tasks 1 to 4 are one person's work, in order. Tasks 5 and 6 were built together 
 
 **What tasks 5 and 6 did.** `Uses::closure` in `own/alias.rs` counts what the body of a borrowing closure does, place by place, for the call that the closure is passed to; so `map(&self.items, fn(x) { self.total += *x })` is fine. An owning closure reads or moves its captures when it is made. `MoveCheck` in `own.rs` reports a move out of a closure that can run again (E0311). The borrow checker sees captures as ordinary reads, borrows and moves, so E0301 after a closure took something needs only its own notes.
 
-**What tasks 7a and 7b find.** `Checker::closure` takes a function type as a hint whose unknown parts are `Ty::ERROR`, and says itself what it still needs (E0237). So a method can ask for `fn(T) -> <unknown>` and read the result from the type of the literal. `infer.rs` does this for generic functions (`partial_fn`). For the methods that call their closure at most once:
+**What tasks 7a and 7b did.** `Checker::callback` in `closure.rs` checks the function that a method gets: the method gives the parameter types it knows, and reads the result from the type of the literal. Two new entries in `MethodRes`, `EnumFn` and `VecFn`, name the method.
 
-- `check_body` in `closure.rs` chooses the mode; it must choose `Once` for them. The ownership rules and `Capture::by` handle `Once` already.
-- Lowering calls `closure_env` instead of lowering the argument, and then the body as `Callee::Fn(func, args)` with `Operand::Move(env)` as its first argument, if there is an environment. On the paths without the call the environment is dropped like any temporary. The test `called_once` in `lower/closure.rs` does this.
-- Other methods, like `sort_by`, take an ordinary `&fn` or `&mut fn`, and call it with `Callee::Value`.
-- Attacks 21, 23 and 24 of the notes, and 1 and 2 with the methods of `Vec`, become tests then. The others are in `tests/fail/closure_*.fe` and `tests/run/closure_*.fe`.
+- **`Option` and `Result`** call their function at most once. A literal as the argument gets the mode `Once`, so it may move out what it captured. Lowering turns the method into a `match`, calls the body directly, and drops the captures on the paths without the call. Any other function is called through its value.
+- **`Vec`** has one `Callee::VecFn`, which takes the vector and a `&mut fn`. `ferro_codegen_c/src/vec_fns.rs` writes the C: `sort_by` is a merge sort with one buffer, on runs that an insertion sort made. Elements are only ever moved between the vector and the buffer, so a function that contradicts itself changes the order and nothing else.
+- **`filter` and `retain`** drop elements, so the growth check and the list of operations count a drop of the element type.
 
 ## Guide chapters to change
 
-Written in task 8, when closures run:
+Written in task 8:
 
 - New chapter on functions as values and closures: the four types, captures, what `mut` means, E0310 and E0311.
 - 01 lexical structure: `=>` in literals. 04 functions: a function is a value; calls through a value. 05 printing: `{:?}` prints `<fn>`.
@@ -140,8 +139,8 @@ Written in task 8, when closures run:
 
 ## Done when
 
-- [ ] All attack programs of the notes are tests with the verdicts given there.
-- [ ] Function values in structs, enums, vectors, boxes and generic types run clean under the sanitizers with gcc and clang.
-- [ ] A comparison with the previous branch shows no change for programs without function values.
-- [ ] Sorting with `sort_by` is measured against Go and Rust.
-- [ ] The guide has a chapter on closures.
+- [x] All attack programs of the notes are tests with the verdicts given there.
+- [x] Function values in structs, enums, vectors, boxes and generic types run clean under the sanitizers with gcc and clang.
+- [x] A comparison with the previous branch shows no change for programs without function values.
+- [x] Sorting with `sort_by` is measured against Go and Rust.
+- [x] The guide has a chapter on closures.

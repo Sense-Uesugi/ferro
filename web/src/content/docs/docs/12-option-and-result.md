@@ -102,6 +102,7 @@ Exhaustiveness checking covers them like any enum. A `match` without a `None` ar
 | `unwrap_or(default)` | both | moved | the `T`, or `default` |
 | `ok()` | `Result[T, E]` | moved | `Option[T]`: `Some` of the `Ok` value, or `None` |
 | `err()` | `Result[T, E]` | moved | `Option[E]`: `Some` of the `Err` value, or `None` |
+| `map(f)`, `map_err(f)`, `and_then(f)`, `unwrap_or_else(f)` | | moved | see [below](#methods-that-take-a-function) |
 
 ```ferro
 let r: Result[int, ParseError] = check(500)
@@ -112,9 +113,50 @@ println("{:?}", check(500).err())  // Some(TooBig(500))
 ```
 
 - **Borrowing methods.** `is_some`, `is_none`, `is_ok` and `is_err` only look at the value, so they work through references and boxes and leave the value usable.
-- **Moving methods.** `unwrap`, `unwrap_or`, `ok` and `err` take the value apart, so they move it. Using it afterwards is E0301. Calling them through a reference is E0305, and on a field or a box it is E0306, as for any method that takes `self` by value. Call `.clone()` first if you need to keep the original.
+- **Moving methods.** All the others take the value apart, so they move it. Using it afterwards is E0301. Calling them through a reference is E0305, and on a field or a box it is E0306, as for any method that takes `self` by value. Call `.clone()` first if you need to keep the original.
 - **`unwrap_or` always evaluates its argument eagerly.** The receiver is read before the argument, then the default is computed, even when it isn't needed, so `o.unwrap_or({ o = Some(z); d })` returns the old value of `o`. Then whichever value isn't returned is dropped: the default when the value is `Some` or `Ok`, the `Err` value otherwise.
-- **Other methods.** Any other method name is E0225. `map`, `and_then` and the others need closures, and are *planned*, as is `expect`.
+- **Other methods.** Any other method name is E0225. `expect` is *planned*.
+
+### Methods that take a function
+
+These call a [function](21-closures.md) with the value inside, if there is one:
+
+| Method | On | `f` | Result |
+|---|---|---|---|
+| `map(f)` | `Option[T]` | `fn(T) -> U` | `Option[U]`: `Some(f(x))` for `Some(x)`, or `None` |
+| `map(f)` | `Result[T, E]` | `fn(T) -> U` | `Result[U, E]`: `Ok(f(x))` for `Ok(x)`, or the same `Err` |
+| `map_err(f)` | `Result[T, E]` | `fn(E) -> F` | `Result[T, F]`: `Err(f(e))` for `Err(e)`, or the same `Ok` |
+| `and_then(f)` | `Option[T]` | `fn(T) -> Option[U]` | `Option[U]`: `f(x)` for `Some(x)`, or `None` |
+| `and_then(f)` | `Result[T, E]` | `fn(T) -> Result[U, E]` | `Result[U, E]`: `f(x)` for `Ok(x)`, or the same `Err` |
+| `unwrap_or_else(f)` | `Option[T]` | `fn() -> T` | the `T`, or `f()` for `None` |
+| `unwrap_or_else(f)` | `Result[T, E]` | `fn(E) -> T` | the `T`, or `f(e)` for `Err(e)` |
+
+```ferro
+fn half(n: int) -> Option[int] {
+    if n % 2 == 0 { Some(n / 2) } else { None }
+}
+
+fn port(text: &String) -> Result[int, String] {
+    text.parse_int()
+        .map_err(fn(e) => format("bad port '{}': {}", text, e))
+        .and_then(fn(n) => if n > 65535 { Err("too large") } else { Ok(n) })
+}
+
+fn main() {
+    println("{:?} {:?}", Some(4).map(fn(n) => n + 1), Some(3).and_then(half))    // Some(5) None
+    println("{:?}", port(&"80"))                   // Ok(80)
+    println("{:?}", port(&"http"))                 // Err("bad port 'http': invalid digit found in string")
+    let fallback = "nobody"
+    let name: Option[String] = None
+    println("{}", name.unwrap_or_else(fn() => fallback))    // nobody
+}
+```
+
+- **The function runs at most once.** So a closure written as the argument may move out what it captured, as `fn() => fallback` does. Such a value is taken whether or not the closure runs, and using it afterwards is E0301. What the closure only looks at is just borrowed.
+- **The function gets the value itself**, not a reference to it, since these methods take the `Option` or `Result` apart.
+- **`unwrap_or_else` computes the default only if it is needed**, unlike `unwrap_or`.
+- **`None`, `Ok(..)` and `Err(..)` in a closure** need to know their type, as everywhere. The end of `port` says it: the function returns a `Result[int, String]`, so that is what `and_then` gives. In the middle of a chain, write the closure's result type: `.and_then(fn(n) -> Result[int, String] { ... })`.
+- **The other type stays the same.** `and_then` on a `Result` needs a function with the same error type (E0202); change the error with `map_err` first.
 
 ### `unwrap` panics
 
@@ -159,8 +201,10 @@ The rules, all E0238 when broken:
 - **On a `Result[T, E]`**, the function must return a `Result[U, E]`, with **exactly** the same error type `E`. On `Err(e)`, it returns `Err(e)`. Ferro never converts error types; to return a different error, `match` and build it yourself.
 - **On anything else**, it's an error, including a reference or a box to an `Option` or `Result`. A `Result` can't be used with `?` in a function that returns an `Option`, or the other way round. Convert with `.ok()` first.
 
+In a [closure](21-closures.md#closures), `?` returns from the closure, and it is the closure's result type that counts. Write that type: `fn(s: &String) -> Option[int] { ... }`.
+
 `?` moves its operand, like a by-value method. The early return is a real `return`: every variable that is still alive is dropped, in the usual order (see [Drops](10-ownership.md#drops)), so boxes held by the function are freed whichever way it exits. `?` works anywhere an expression does, including loops, `match` arms and guards.
 
 ## Planned
 
-- `map`, `and_then`, `expect` and the other combinators.
+- `expect` and more methods.

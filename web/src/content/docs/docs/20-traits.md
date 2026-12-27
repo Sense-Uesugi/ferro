@@ -158,6 +158,8 @@ fn main() {
 
 `T.unit()` and `int.unit()` say which type is meant. `Unit.unit()` leaves that to the expected type, and is E0237 if there is none.
 
+A function of a trait is also a [value](21-closures.md#function-types). `Circle.area` and `T.area` are functions for one type, and `Shape.area` is one where the expected type says which: `shapes.map(Shape.area)` works on a `Vec[Circle]`. The methods of the built-in traits can't be used this way (E0207).
+
 ## Generic impls
 
 An impl can cover every instance of a generic type. Bounds on its parameters say for which arguments it holds:
@@ -253,6 +255,7 @@ A type implements a trait at most once (E0265), so there is never a choice betwe
 | `impl[T: Other] Show for T` | Not allowed: every type at once |
 | `impl Show for &int` | Not allowed. Implement it for `int`; calls look through references |
 | `impl Display for int`, `impl[T] Display for Vec[T]` | Not allowed: a built-in trait for a built-in type. Wrap the type in a struct |
+| `impl Show for fn(int)` | Not allowed: [functions](21-closures.md) have no traits. Wrap the function in a struct |
 | `impl Copy for Point` | Not allowed: only [scalars and tuples of them](10-ownership.md#moves) are copied |
 
 A type argument can't be a reference, and neither can `Self`: with `n: &int`, `n.show()` uses the impl for `int`.
@@ -297,7 +300,7 @@ fn main() {
 - **`{}` calls `to_string`** in `print`, `println`, `eprintln` and `format`, and drops the string once it is printed. It looks through references, boxes and `Rc`s, so a `Box[Point]` prints like the `Point` in it.
 - **`x.to_string()` works on every type with `Display`**, so `42.to_string()` is `"42"`.
 - **`{:?}` needs no trait** and never calls `to_string`. It always shows what a value is made of.
-- **Tuples, vectors, `Option`, `Result` and `()` have no `Display`.** There is no one obvious way to print them for people, so choose one: wrap the value in a struct, or build the text where you print it.
+- **Tuples, vectors, functions, `Option`, `Result` and `()` have no `Display`.** There is no one obvious way to print them for people, so choose one: wrap the value in a struct, or build the text where you print it.
 
 `Display` is also a bound. A generic type has it if its impl says so:
 
@@ -366,6 +369,7 @@ These built-in types have the traits already:
 | `f32`, `f64` | yes | yes | no |
 | `()` | yes | no | yes |
 | tuples, `Option`, `Result`, `Vec`, `Box`, `Rc` | if their parts do | if their parts do | if their parts do |
+| functions | no | no | no |
 
 A comparison on any other type is E0219. The message names the part that is missing the trait:
 
@@ -484,7 +488,7 @@ Comparing or hashing a chain of many thousand boxes can run out of stack, as [dr
 
 ### Your own `clone`
 
-Every type has a [`.clone()`](10-ownership.md#clone) that copies it field by field, without an impl. Write one if a copy should be something else:
+Every type but [functions](21-closures.md) has a [`.clone()`](10-ownership.md#clone) that copies it field by field, without an impl. Write one if a copy should be something else:
 
 ```ferro
 type Ticket struct { seat: int, copies: int }

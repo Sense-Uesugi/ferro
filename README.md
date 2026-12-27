@@ -13,6 +13,7 @@ Ferro is a compiled programming language for people who like Go's simple syntax 
 - Provides `Box[T]`, `Rc[T]`, `String`, `Vec[T]`, `Option[T]` and `Result[T, E]` with the `?` operator.
 - Has generic functions, types and methods, with bounds such as `Copy`, `Clone`, `Eq` and `Ord`, compiled to one copy for each type.
 - Has traits with default methods and associated functions, for your own types and the built-in ones, and as bounds in generic code.
+- Has functions as values and closures, which own what they capture or borrow it for a call, and methods such as `map`, `filter` and `sort_by` that take them.
 - Prints your own types with `{}` once they implement `Display`, and builds strings with `format`.
 - Reads standard input with `read_line` and files with `read_file`.
 - Panics with a source location on overflow, division by zero, out-of-bounds indexing, and `unwrap` of `None`/`Err`.
