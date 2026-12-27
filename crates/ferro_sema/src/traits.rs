@@ -461,7 +461,8 @@ impl TyCtx {
         params.find(|t| !self.declares(*t, Bound::Clone))
     }
 
-    /// The types that `==` compares.
+    /// The types that `==` compares. (Here and below, an error type is
+    /// reported already.)
     fn has_eq(&self, ty: Ty) -> Has {
         match self.kind(ty) {
             TyKind::Int(_)
@@ -469,10 +470,11 @@ impl TyCtx {
             | TyKind::Char
             | TyKind::Bool
             | TyKind::Unit
-            | TyKind::String => Has::Yes,
+            | TyKind::String
+            | TyKind::Error => Has::Yes,
             TyKind::Tuple(_) | TyKind::Box(_) | TyKind::Rc(_) | TyKind::Vec(_) => Has::IfParts,
             TyKind::Adt(id) => self.adt_has_ops(self.adt(*id)),
-            TyKind::Param(_) | TyKind::Ref(..) | TyKind::Never | TyKind::Error => Has::No,
+            TyKind::Param(_) | TyKind::Ref(..) | TyKind::Never => Has::No,
         }
     }
 
@@ -484,14 +486,11 @@ impl TyCtx {
             | TyKind::Float(_)
             | TyKind::Char
             | TyKind::Bool
-            | TyKind::String => Has::Yes,
+            | TyKind::String
+            | TyKind::Error => Has::Yes,
             TyKind::Tuple(_) | TyKind::Box(_) | TyKind::Rc(_) | TyKind::Vec(_) => Has::IfParts,
             TyKind::Adt(id) => self.adt_has_ops(self.adt(*id)),
-            TyKind::Unit
-            | TyKind::Param(_)
-            | TyKind::Ref(..)
-            | TyKind::Never
-            | TyKind::Error => Has::No,
+            TyKind::Unit | TyKind::Param(_) | TyKind::Ref(..) | TyKind::Never => Has::No,
         }
     }
 
@@ -499,16 +498,15 @@ impl TyCtx {
     /// can't be lost in a map.
     fn has_hash(&self, ty: Ty) -> Has {
         match self.kind(ty) {
-            TyKind::Int(_) | TyKind::Char | TyKind::Bool | TyKind::Unit | TyKind::String => {
-                Has::Yes
-            }
+            TyKind::Int(_)
+            | TyKind::Char
+            | TyKind::Bool
+            | TyKind::Unit
+            | TyKind::String
+            | TyKind::Error => Has::Yes,
             TyKind::Tuple(_) | TyKind::Box(_) | TyKind::Rc(_) | TyKind::Vec(_) => Has::IfParts,
             TyKind::Adt(id) => self.adt_has_ops(self.adt(*id)),
-            TyKind::Float(_)
-            | TyKind::Param(_)
-            | TyKind::Ref(..)
-            | TyKind::Never
-            | TyKind::Error => Has::No,
+            TyKind::Float(_) | TyKind::Param(_) | TyKind::Ref(..) | TyKind::Never => Has::No,
         }
     }
 

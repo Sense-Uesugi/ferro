@@ -1724,7 +1724,10 @@ mod tests {
         let nested = tcx.intern(TyKind::Vec(nested));
         assert_eq!(holds(&tcx, nested), [Clone]);
         for (bound, ty) in [(Eq, lone), (Ord, lone), (Hash, Ty::F64)] {
-            assert_eq!(tcx.find_impl(bound, nested), Err(crate::Missing { bound, ty }));
+            assert_eq!(
+                tcx.find_impl(bound, nested),
+                Err(crate::Missing { bound, ty })
+            );
         }
         let ordering = tcx.ordering();
         assert_eq!(holds(&tcx, ordering), [Clone, Eq, Ord, Hash]);
