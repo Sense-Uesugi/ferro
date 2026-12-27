@@ -79,7 +79,7 @@ fn rvalue_op(tcx: &TyCtx, f: &FirFn, rv: &Rvalue) -> Option<(Op, Ty)> {
 fn callee_ops(tcx: &TyCtx, f: &FirFn, callee: &Callee, args: &[Operand]) -> Vec<(Op, Ty)> {
     match callee {
         Callee::Op(op, ty) => vec![(*op, *ty)],
-        Callee::Print { pieces, .. } => {
+        Callee::Print { pieces, .. } | Callee::Format { pieces } => {
             let placeholders = pieces.iter().filter_map(|p| match p {
                 FmtPiece::Lit(_) => None,
                 FmtPiece::Arg { debug } => Some(*debug),

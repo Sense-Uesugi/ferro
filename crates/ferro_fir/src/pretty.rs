@@ -149,6 +149,7 @@ pub fn pretty_fn(m: &FirModule, f: &FirFn) -> String {
                         };
                         format!("{kind}[{} pieces]", pieces.len())
                     }
+                    Callee::Format { pieces } => format!("format[{} pieces]", pieces.len()),
                     Callee::Panic { message } => format!("panic[{message:?}]"),
                     Callee::MemSwap => "std.mem.swap".to_string(),
                     Callee::MemReplace => "std.mem.replace".to_string(),

@@ -134,7 +134,7 @@ impl Op {
             Op::Eq => true,
             Op::Ord => true,
             Op::Hash => true,
-            Op::Display => true,
+            Op::Display => false,
             Op::Drop => true,
         }
     }
@@ -396,6 +396,13 @@ impl TyCtx {
             }
             return Ok(ImplSource::Written(id, args));
         }
+        // `{}` looks through references, boxes and `Rc`s.
+        if b == Bound::Display
+            && let Some(inner) = self.deref_target(ty)
+        {
+            self.find_impl_in(b, inner, seen)?;
+            return Ok(ImplSource::Builtin);
+        }
         let missing = match b {
             Bound::Copy => (!self.is_copy(ty)).then_some(ty),
             Bound::Clone => self.not_clone(ty),
@@ -489,7 +496,8 @@ impl TyCtx {
         }
     }
 
-    /// The types that `{}` prints without an impl.
+    /// The types that `{}` prints without an impl, and without looking at
+    /// what they point to.
     fn has_display(&self, ty: Ty) -> bool {
         match self.kind(ty) {
             TyKind::Int(_) | TyKind::Float(_) | TyKind::Char | TyKind::Bool | TyKind::String => {
@@ -538,17 +546,17 @@ impl TyCtx {
     /// `op` in turn. The program's own `drop` is followed by the
     /// compiler's, so this counts for it too.
     pub fn op_parts(&self, op: Op, ty: Ty) -> Vec<Ty> {
+        if op == Op::Display {
+            // `{}` never looks at the fields or elements of a value.
+            return self.deref_target(ty).into_iter().collect();
+        }
         match self.kind(ty) {
             TyKind::Tuple(elems) => elems.clone(),
             TyKind::Box(inner) | TyKind::Vec(inner) => vec![*inner],
             TyKind::Adt(id) => self.adt(*id).all_field_tys(),
-            TyKind::Ref(_, inner) => match op {
-                // `{}` looks through references.
-                Op::Display => vec![*inner],
-                // The others work on the reference, and leave what it
-                // points to alone.
-                Op::Clone | Op::Eq | Op::Ord | Op::Hash | Op::Drop => vec![],
-            },
+            // The other operations work on the reference, and leave what
+            // it points to alone.
+            TyKind::Ref(..) => vec![],
             // A clone is another handle to the same value.
             TyKind::Rc(inner) => match op {
                 Op::Clone => vec![],

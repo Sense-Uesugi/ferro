@@ -61,6 +61,8 @@ pub enum Builtin {
     Print,
     Println,
     Eprintln,
+    /// `format("..", args) -> String`: what `print` would print.
+    Format,
     Panic,
     /// `read_line() -> Option[String]`: the next line of standard input,
     /// without its line ending, or `None` at the end of the input.
@@ -73,7 +75,9 @@ pub enum Builtin {
 impl Builtin {
     pub fn args(self) -> ArgUse {
         match self {
-            Builtin::Print | Builtin::Println | Builtin::Eprintln => ArgUse::Borrowed,
+            Builtin::Print | Builtin::Println | Builtin::Eprintln | Builtin::Format => {
+                ArgUse::Borrowed
+            }
             Builtin::Panic => ArgUse::Literal,
             Builtin::ReadLine => ArgUse::None,
             Builtin::ReadFile => ArgUse::Params,

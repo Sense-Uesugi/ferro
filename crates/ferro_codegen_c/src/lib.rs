@@ -11,7 +11,7 @@ mod types;
 use ferro_sema::BuiltinEnum;
 use types::{
     GenTypes, box_inner_fn, box_new_fn, c_type, clone_value, drop_fn, empty_value, empty_vec,
-    field_name, int_c_type, op_value, variant_field_name, vec_fn, write_value,
+    field_name, int_c_type, op_value, user_string, variant_field_name, vec_fn, write_value,
 };
 
 pub struct CodegenOptions {
@@ -604,6 +604,110 @@ impl FnGen<'_> {
         let _ = writeln!(self.out, "    {line}");
     }
 
+    /// The arguments of `print` or `format`: a C expression and the type.
+    fn values(&self, args: &[Operand]) -> Vec<(String, Ty)> {
+        args.iter().map(|a| (self.operand(a), self.ty(a))).collect()
+    }
+
+    /// Runs the program's `to_string` for the placeholders that need it,
+    /// from left to right and before anything is written. So what a
+    /// `to_string` prints itself can't end up in the middle of the line.
+    /// Gives, for each argument, the C variable with its string, if it has
+    /// one. If there are any, that opens a C block, which `drop_strings`
+    /// closes.
+    fn user_strings(
+        &mut self,
+        pieces: &[FmtPiece],
+        values: &[(String, Ty)],
+    ) -> Vec<Option<String>> {
+        let placeholders = pieces.iter().filter_map(|p| match p {
+            FmtPiece::Lit(_) => None,
+            FmtPiece::Arg { debug } => Some(*debug),
+        });
+        let strings: Vec<Option<String>> = placeholders
+            .zip(values)
+            .map(|(debug, (v, ty))| match debug {
+                true => None,
+                false => user_string(self.m, v, *ty),
+            })
+            .collect();
+        if strings.iter().any(Option::is_some) {
+            let _ = writeln!(self.out, "    {{");
+        }
+        let mut names = vec![];
+        for (i, call) in strings.into_iter().enumerate() {
+            names.push(call.map(|call| {
+                let _ = writeln!(self.out, "    ferro_string ferro_s{i} = {call};");
+                format!("ferro_s{i}")
+            }));
+        }
+        names
+    }
+
+    /// Drops what `user_strings` made.
+    fn drop_strings(&mut self, strings: &[Option<String>]) {
+        for s in strings.iter().flatten() {
+            let _ = writeln!(self.out, "    ferro_string_drop(&{s});");
+        }
+        if strings.iter().any(Option::is_some) {
+            let _ = writeln!(self.out, "    }}");
+        }
+    }
+
+    /// Writes `pieces` to `stream`, with `values` in the placeholders, or
+    /// the strings made for them.
+    fn write_pieces(
+        &mut self,
+        stream: &str,
+        pieces: &[FmtPiece],
+        values: &[(String, Ty)],
+        strings: &[Option<String>],
+    ) {
+        let mut args = values.iter().zip(strings);
+        for piece in pieces {
+            let line = match piece {
+                FmtPiece::Lit(s) => {
+                    let text = c_string(s);
+                    format!("ferro_write_str({stream}, {text}, {});", s.len())
+                }
+                FmtPiece::Arg { debug } => {
+                    match args.next().expect("placeholder count checked by sema") {
+                        (_, Some(s)) => write_value(self.m, stream, s, Ty::STRING, false),
+                        ((v, ty), None) => write_value(self.m, stream, v, *ty, *debug),
+                    }
+                }
+            };
+            let _ = writeln!(self.out, "    {line}");
+        }
+    }
+
+    /// Stores the `String` that `pieces` give with `values` in `dest`.
+    fn format(&mut self, pieces: &[FmtPiece], values: &[(String, Ty)], dest: &Place) {
+        let dest = self.place(dest);
+        // Text that is there already needs no stream.
+        let whole = match (pieces, values) {
+            ([], _) => Some("ferro_string_new()".to_string()),
+            ([FmtPiece::Lit(s)], _) => {
+                Some(format!("ferro_string_from({}, {})", c_string(s), s.len()))
+            }
+            ([FmtPiece::Arg { debug: false }], [(v, ty)]) => match *ty {
+                Ty::STRING => Some(clone_value(self.m, v, *ty)),
+                _ => user_string(self.m, v, *ty),
+            },
+            _ => None,
+        };
+        if let Some(whole) = whole {
+            let _ = writeln!(self.out, "    {dest} = {whole};");
+            return;
+        }
+        let strings = self.user_strings(pieces, values);
+        let _ = writeln!(self.out, "    {{ ferro_text ferro_t;");
+        let _ = writeln!(self.out, "    FILE *ferro_f = ferro_text_open(&ferro_t);");
+        self.write_pieces("ferro_f", pieces, values, &strings);
+        let _ = writeln!(self.out, "    {dest} = ferro_text_close(&ferro_t); }}");
+        self.drop_strings(&strings);
+    }
+
     fn terminator(&mut self, t: &Terminator) {
         match t {
             Terminator::Goto(bb) => {
@@ -652,6 +756,10 @@ impl FnGen<'_> {
                             args.join(", ")
                         );
                     }
+                    Callee::Op(Op::Display, ty) => {
+                        let value = (format!("(*{})", self.operand(&args[0])), *ty);
+                        self.format(&[FmtPiece::Arg { debug: false }], &[value], dest);
+                    }
                     Callee::Op(op, ty) => {
                         let args: Vec<String> = args.iter().map(|a| self.operand(a)).collect();
                         let value = op_value(self.m, *op, *ty, &args);
@@ -663,34 +771,16 @@ impl FnGen<'_> {
                         stderr,
                     } => {
                         let stream = if *stderr { "stderr" } else { "stdout" };
-                        let mut args = args.iter();
-                        for piece in pieces {
-                            let line = match piece {
-                                FmtPiece::Lit(s) => {
-                                    format!(
-                                        "ferro_write_str({stream}, {}, {});",
-                                        c_string(s),
-                                        s.len()
-                                    )
-                                }
-                                FmtPiece::Arg { debug } => {
-                                    let a = args.next().expect("placeholder count checked by sema");
-                                    write_value(
-                                        self.m,
-                                        stream,
-                                        &self.operand(a),
-                                        self.ty(a),
-                                        *debug,
-                                    )
-                                }
-                            };
-                            let _ = writeln!(self.out, "    {line}");
-                        }
+                        let values = self.values(args);
+                        let strings = self.user_strings(pieces, &values);
+                        self.write_pieces(stream, pieces, &values, &strings);
                         if *newline {
                             let _ = writeln!(self.out, "    ferro_write_newline({stream});");
                         }
+                        self.drop_strings(&strings);
                         let _ = writeln!(self.out, "    {} = 0;", self.place(dest));
                     }
+                    Callee::Format { pieces } => self.format(pieces, &self.values(args), dest),
                     Callee::Panic { message } => {
                         let _ = writeln!(
                             self.out,

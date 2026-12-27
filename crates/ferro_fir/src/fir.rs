@@ -187,6 +187,11 @@ pub enum Callee {
         newline: bool,
         stderr: bool,
     },
+    /// `format("..", args)`: the `String` that `Print` with these pieces
+    /// would print.
+    Format {
+        pieces: Vec<FmtPiece>,
+    },
     Panic {
         message: String,
     },
@@ -229,6 +234,7 @@ impl Callee {
             Callee::Fn(i, type_args) => Some((*i, type_args)),
             Callee::Op(..)
             | Callee::Print { .. }
+            | Callee::Format { .. }
             | Callee::Panic { .. }
             | Callee::MemSwap
             | Callee::MemReplace
@@ -247,6 +253,7 @@ impl Callee {
             Callee::Fn(_, type_args) => type_args,
             Callee::Op(_, ty) => std::slice::from_mut(ty),
             Callee::Print { .. }
+            | Callee::Format { .. }
             | Callee::Panic { .. }
             | Callee::MemSwap
             | Callee::MemReplace

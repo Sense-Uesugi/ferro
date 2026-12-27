@@ -486,7 +486,7 @@ impl Checker<'_> {
     }
 
     /// `d`, about a function `sym` that `ty` doesn't have, with a hint if a
-    /// trait of the program has one. `None` if there is none.
+    /// trait has one. `Err` if there is none.
     pub(crate) fn trait_hint(
         &self,
         d: Diagnostic,
@@ -497,10 +497,20 @@ impl Checker<'_> {
             return Err(d);
         }
         let mut traits = self.t.tcx.traits();
-        let Some((_, def)) = traits.find(|(t, _)| self.trait_fn_named(*t, sym).is_some()) else {
-            return Err(d);
+        let user = traits.find(|(t, _)| self.trait_fn_named(*t, sym).is_some());
+        let bound = match user {
+            Some((t, _)) => Bound::User(t),
+            None if self.name(sym) == Op::Display.method() => Bound::Display,
+            None => return Err(d),
         };
-        let (name, bound) = (self.ty_name(ty), &def.name);
+        if bound == Bound::Display {
+            let d = match self.t.tcx.find_impl(bound, ty) {
+                Err(missing) => self.missing_note(d, ty, missing),
+                Ok(_) => d,
+            };
+            return Ok(self.with_bound_hint(d, ty, bound));
+        }
+        let (name, bound) = (self.ty_name(ty), self.t.tcx.bound_name(bound));
         let d = match self.t.tcx.kind(ty) {
             TyKind::Param(p) if self.t.tcx.is_self_param(*p) => d,
             TyKind::Param(_) => d.hint(format!("add a bound: `{name}: {bound}`")),

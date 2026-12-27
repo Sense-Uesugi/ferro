@@ -365,8 +365,36 @@ impl Checker<'_> {
                     self.t.tcx.bound_name(b)
                 ))
             }
-            None => d,
+            None => self.with_impl_hint(d, ty, b),
         }
+    }
+
+    /// `d` with the hint to write an impl of `Display`, if a type of the
+    /// program is why `ty` doesn't satisfy the bound `b`.
+    fn with_impl_hint(&self, d: Diagnostic, ty: Ty, b: Bound) -> Diagnostic {
+        let missing = self.t.tcx.find_impl(b, ty).err();
+        let Some(ty) = missing.filter(|m| m.bound == Bound::Display).map(|m| m.ty) else {
+            return d;
+        };
+        let builtin = self.t.tcx.builtin_enum_of(ty).is_some() || self.t.tcx.is_ordering(ty);
+        let (params, name) = match self.decl_of(ty) {
+            Some(decl) if !builtin => match decl {
+                TypeRef::Ty(_) => (String::new(), self.decl_name(decl)),
+                TypeRef::Template(t) => {
+                    let params = self.t.tcx.template(t).params.iter();
+                    let names = params.map(|&p| self.t.tcx.param(p).name.as_str());
+                    let list = names.collect::<Vec<_>>().join(", ");
+                    (
+                        format!("[{list}]"),
+                        format!("{}[{list}]", self.decl_name(decl)),
+                    )
+                }
+            },
+            _ => return d,
+        };
+        d.hint(format!(
+            "say how it prints: `impl{params} Display for {name} {{ fn to_string(&self) -> String {{ .. }} }}`"
+        ))
     }
 
     /// The first type parameter in `ty` that needs a bound for `ty` to

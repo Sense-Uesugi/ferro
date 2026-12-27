@@ -208,7 +208,7 @@ pub(crate) fn op_value(m: &FirModule, op: Op, ty: Ty, args: &[String]) -> String
         Op::Eq => unreachable!("`Eq.eq` can't be called yet"),
         Op::Ord => unreachable!("`Ord.cmp` can't be called yet"),
         Op::Hash => unreachable!("`Hash.hash` can't be called yet"),
-        Op::Display => unreachable!("`Display.to_string` can't be called yet"),
+        Op::Display => unreachable!("`Display.to_string` is written like `format`"),
         Op::Drop => unreachable!("a program can't call `drop`"),
     }
 }
@@ -759,6 +759,20 @@ fn emit_debug_fn(m: &FirModule, ty: Ty, out: &mut String) {
         let _ = writeln!(out, "    {line}");
     }
     out.push_str("}\n");
+}
+
+/// A C expression for the `String` that the program's `to_string` makes of
+/// the lvalue `v` of type `ty`, for `{}`. `None` if the program doesn't say
+/// how to print it: `write_value` does.
+pub(crate) fn user_string(m: &FirModule, v: &str, ty: Ty) -> Option<String> {
+    let (mut v, mut ty) = (v.to_string(), ty);
+    loop {
+        if let Some(f) = m.user_op(Op::Display, ty) {
+            return Some(format!("{}(&{v})", f.symbol));
+        }
+        ty = m.tcx.deref_target(ty)?;
+        v = format!("(*{v})");
+    }
 }
 
 /// A C statement that prints the C expression `v` of type `ty` to
