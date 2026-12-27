@@ -14,7 +14,6 @@ use ferro_syntax::Symbol;
 use ferro_syntax::ast::*;
 
 use crate::check::{Checker, is_builtin_type_name};
-use crate::generics::ArgFault;
 use crate::{
     Bound, FnId, FnSig, FnSource, ImplDef, ImplId, Missing, Op, ParamDef, ParamId, TraitDef,
     TraitId, TraitItem, TraitMethod, Ty, TyKind,
@@ -242,7 +241,7 @@ impl Checker<'_> {
         }
         let ty = self.resolve_type(&imp.ty);
         let bad_params = params.iter().any(|p| self.bad_params.contains(p));
-        if bad_params || self.arg_fault(ty) == Some(ArgFault::Error) {
+        if bad_params || self.has_error(ty) {
             return Ty::ERROR;
         }
         if let TyKind::Param(_) = self.t.tcx.kind(ty) {
@@ -557,8 +556,7 @@ impl Checker<'_> {
         };
         let (a, b) = (types(&found), types(wanted));
         // Reported where the type is written.
-        let faulty = |ty: &Ty| self.arg_fault(*ty) == Some(ArgFault::Error);
-        if wanted.generic || a.iter().chain(&b).any(faulty) {
+        if wanted.generic || a.iter().chain(&b).any(|ty| self.has_error(*ty)) {
             return false;
         }
         if !generic && found.receiver == wanted.receiver && a == b {

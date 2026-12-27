@@ -121,7 +121,7 @@ impl Checker<'_> {
                 let ty = self.expr_with(e, broken.then_some(Ty::ERROR));
                 if ty == Ty::NEVER {
                     never = true;
-                } else if self.arg_fault(ty) == Some(ArgFault::Error) {
+                } else if self.has_error(ty) {
                     broken = true;
                 } else if self.match_operand(generics, declared, ty, &mut map) {
                     for p in params {

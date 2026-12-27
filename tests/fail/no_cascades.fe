@@ -12,3 +12,14 @@ fn main() {
     let P { x: a, x: b, y } = p // error: E0223 @ 12
     println("{} {} {}", a, b, y)
 }
+
+trait Named { fn name(&self) -> String }
+
+fn in_parts() {
+    let x = (nope, 1) // error: E0201 @ 19
+    println("{}", x.name())
+    println("{}", x)
+    let _s: String = x
+    for _ in x {}
+    x.missing()
+}
