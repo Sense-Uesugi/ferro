@@ -9,7 +9,7 @@ use ferro_syntax::ast::*;
 
 use crate::check::Checker;
 use crate::expr::PlaceMut;
-use crate::{BuiltinEnum, StringMethod, Ty, TyKind, VecMethod};
+use crate::{BuiltinEnum, EnumFn, StringMethod, Ty, TyKind, VecFn, VecMethod};
 
 /// The built-in types, by name, as candidates for a misspelt type. `Rc`
 /// is so short that it would be suggested for too many names.
@@ -150,6 +150,9 @@ impl Checker<'_> {
             return Some(self.string_sig(m).0.len());
         }
         if self.t.tcx.vec_elem(ty).is_some() {
+            if VecFn::named(name).is_some() {
+                return Some(1);
+            }
             let m = VecMethod::named(name)?;
             return Some(self.vec_sig(m, ty).0.len());
         }
@@ -161,6 +164,7 @@ impl Checker<'_> {
             return match name {
                 "unwrap_or" => Some(1),
                 _ if methods.contains(&name) => Some(0),
+                _ if EnumFn::named(which, name).is_some() => Some(1),
                 _ => None,
             };
         }

@@ -177,6 +177,7 @@ impl Specializer {
                 | Callee::MemTake
                 | Callee::String(_)
                 | Callee::Vec(_)
+                | Callee::VecFn(_)
                 | Callee::Rc(_)
                 | Callee::ReadLine
                 | Callee::ReadFile => {}

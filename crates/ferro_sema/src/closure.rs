@@ -19,6 +19,7 @@ use ferro_diag::{Diagnostic, Span};
 use ferro_syntax::ast::*;
 
 use crate::check::Checker;
+use crate::generics::ArgFault;
 use crate::own::TypePos;
 use crate::own::alias::{Access, Uses};
 use crate::{BuiltinEnum, Capture, CaptureBy, ClosureInfo, ClosureMode, FnTy, Ty};
@@ -37,7 +38,7 @@ pub(crate) struct ClosureCx {
 struct Wanted {
     /// The parameter types; `Ty::ERROR` for one that isn't known.
     params: Vec<Ty>,
-    /// The result type, if it is known.
+    /// The result type, if all of it is known.
     ret: Option<Ty>,
     /// The type of function, for messages, and what it says.
     ty: Ty,
@@ -55,7 +56,7 @@ impl Checker<'_> {
             let f = self.t.tcx.fn_ty(ty)?;
             Some(Wanted {
                 params: f.params.clone(),
-                ret: (f.ret != Ty::ERROR).then_some(f.ret),
+                ret: Some(f.ret).filter(|&ty| self.is_known(ty)),
                 ty,
                 f,
             })
@@ -110,6 +111,51 @@ impl Checker<'_> {
         })
     }
 
+    /// Checks the argument `a` of a method of a built-in type: the function
+    /// that it calls with `params`, at most `once` or any number of times.
+    /// `ret` is what the function returns, with `Ty::ERROR` for what the
+    /// method doesn't say. Gives the type of the function, `None` if there is
+    /// none, which is reported.
+    pub(crate) fn callback(
+        &mut self,
+        a: ExprId,
+        params: Vec<Ty>,
+        ret: Ty,
+        once: bool,
+    ) -> Option<FnTy> {
+        // A function that changes something is as good as any other.
+        let mut f = FnTy {
+            mutable: true,
+            borrowed: true,
+            params,
+            ret,
+        };
+        let hint = self.t.tcx.intern_fn(f.clone());
+        self.called_once = once.then_some(a);
+        let ty = self.expr_with(a, Some(hint));
+        self.called_once = None;
+        if ty == Ty::ERROR {
+            return None;
+        }
+        if ty != Ty::NEVER && !self.is_known(ret) {
+            let found = self.t.tcx.fn_ty(self.t.tcx.auto_deref(ty));
+            match found.filter(|found| found.params == f.params) {
+                Some(found) => f.ret = found.ret,
+                None => {
+                    self.mismatch(ty, hint, self.span(a), None);
+                    return None;
+                }
+            }
+        }
+        let wanted = self.t.tcx.intern_fn(f.clone());
+        self.coerce_arg(a, ty, wanted).then_some(f)
+    }
+
+    /// Whether `ty` has no part that is `Ty::ERROR`.
+    fn is_known(&self, ty: Ty) -> bool {
+        self.arg_fault(ty) != Some(ArgFault::Error)
+    }
+
     /// Checks the parameters and the body of `c` and records its
     /// `ClosureInfo`. Returns the types of its parameters, its result type,
     /// and the first change of an outer variable, with its text.
@@ -120,9 +166,11 @@ impl Checker<'_> {
         wanted: Option<&Wanted>,
         silent: bool,
     ) -> (Vec<Ty>, Ty, Option<(Span, String)>) {
+        let once = self.called_once.take() == Some(e);
         let mut params = vec![];
         for (i, p) in c.params.iter().enumerate() {
-            let known = wanted.map(|w| w.params[i]).filter(|t| *t != Ty::ERROR);
+            let known = wanted.map(|w| w.params[i]);
+            let known = known.filter(|&ty| self.is_known(ty));
             params.push(self.closure_param(p, known, silent));
         }
         let written = c
@@ -186,6 +234,7 @@ impl Checker<'_> {
         (self.ret_ty, self.ret_span) = outer_ret;
 
         let mode = match wanted {
+            Some(w) if w.f.borrowed && once => ClosureMode::Once,
             Some(w) if w.f.borrowed => ClosureMode::Borrow,
             Some(_) | None => ClosureMode::Own,
         };

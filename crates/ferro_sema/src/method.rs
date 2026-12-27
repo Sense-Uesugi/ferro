@@ -162,13 +162,13 @@ impl Checker<'_> {
             }
         }
         if let Some(which) = self.t.tcx.builtin_enum_of(self_ty) {
-            return self.builtin_enum_method(e, self_ty, which, name, args);
+            return self.builtin_enum_method(e, self_ty, which, name, args, expected);
         }
         if self_ty == Ty::STRING {
             return self.string_method(e, recv, name, args);
         }
         if self.t.tcx.vec_elem(self_ty).is_some() {
-            return self.vec_method(e, recv, self_ty, name, args);
+            return self.vec_method(e, recv, self_ty, name, args, expected);
         }
         self.check_args_only(args);
         let msg = format!(

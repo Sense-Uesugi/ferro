@@ -1,0 +1,51 @@
+// What a closure may do that is passed to a method.
+type G struct { s: String }
+impl Drop for G { fn drop(&mut self) {} }
+type H struct { items: Vec[int], total: int }
+impl H {
+    fn next(&mut self, x: int) -> int { self.total += x; self.total }
+    // Other fields than the one that is borrowed.
+    fn sum(&mut self) { self.items.map(fn(x) { self.total += x }); }
+    fn all(&mut self) { self.items.map(fn(x) => self.next(x)); } // error: E0303 @ 9
+}
+
+// The vector is in use until the method returns.
+fn pushes(v: Vec[int]) { var v = v
+    v.map(fn(x) { v.push(x); x }); } // error: E0303 @ 14
+fn looks(v: Vec[int]) { var v = v
+    v.retain(fn(x) => v.len() > x); } // error: E0303 @ 16
+fn sorts(v: Vec[int]) { var v = v
+    v.sort_by(fn(a, b) => v[a] < v[b]); } // error: E0303 @ 18
+fn nested(a: Vec[int], b: Vec[int]) { var a = a
+    a.map(fn(x) => b.map(fn(y) { a.push(y); y })); } // error: E0303 @ 20
+fn moved(v: Vec[int]) { v.filter(fn(x) => x > v.len()); } // error: E0303 @ 21
+fn moved_option(o: Option[int]) { o.map(fn(x) => o.is_some()); } // error: E0303 @ 22
+
+// A closure that may run again keeps what it has.
+fn again(v: Vec[int], s: String) { v.map(fn(_) => s); } // error: E0311 @ 25
+fn again_inside(v: Vec[int], s: String) { v.map(fn(_) => Some(1).map(fn(_) => s)); } // error: E0311 @ 26
+fn once(s: String) { Some(1).map(fn(_) => Some(2).map(fn(_) => s)); }
+fn stored_inside(s: String) { Some(1).map(fn(_) { let f = fn() => s }); } // error: E0311 @ 28
+fn twice(s: String, f: fn(String)) { Some(1).map(fn(_) { f(s) }); }
+// Also one that runs once moves only whole values.
+fn part(g: G) { Some(1).map(fn(_) { let G { s } = g; s }); } // error: E0312 @ 31
+fn field(h: H) { Some(1).map(fn(_) => h.items); } // error: E0306 @ 32
+fn behind(s: &String) { Some(1).map(fn(_) => *s); } // error: E0305 @ 33
+
+// References.
+fn returned(v: Vec[String]) { v.map(fn(s) => s); } // error: E0310 @ 36
+fn returned_option(s: &String) { Some(1).map(fn(_) => s); } // error: E0310 @ 37
+fn element(v: Vec[String]) { v.map(fn(s) => *s); } // error: E0305 @ 38
+
+// The receiver.
+fn receivers(o: &Option[String], b: Box[Option[int]], v: &Vec[int]) {
+    o.map(fn(s) => s) // error: E0305 @ 42
+    b.map(fn(n) => n) // error: E0306 @ 43
+    v.filter(fn(_) => true) // error: E0305 @ 44
+    v.retain(fn(_) => true) // error: E0302 @ 45
+    v.map(fn(n) => v.len() + n); }
+fn not_var(v: Vec[int]) { v.sort_by(fn(a, b) => a < b); } // error: E0302 @ 47
+fn in_guard(b: Box[int], c: Option[int]) { var b = b
+    match b { x if c.clone().map(fn(n) { b = Box.new(n); n }).is_some() => {}, _ => {} } } // error: E0308 @ 49
+
+fn main() {}

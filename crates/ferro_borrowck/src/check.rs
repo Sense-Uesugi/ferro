@@ -56,7 +56,8 @@ fn moved_error(m: &FirModule, f: &FirFn, l: Local, used: Span, moved: Span) -> D
         Err(_) => format!(", or add the bound `Clone` to its type parameter and {copy}"),
     };
     // Nothing else moves a value that is Copy.
-    let closure = m.tcx.is_copy(decl.ty) || moved_by_closure(m, f, l, moved);
+    let env = taken_into(m, f, l, moved);
+    let closure = m.tcx.is_copy(decl.ty) || env.is_some();
     // A move by the use itself, or after it in the source, reached it
     // around a loop. (A move inside the use, as in `(p, p)`, didn't.)
     let into = if closure { " into the closure" } else { "" };
@@ -81,7 +82,12 @@ fn moved_error(m: &FirModule, f: &FirFn, l: Local, used: Span, moved: Span) -> D
         "`{name}` has type `{ty}`, which is moved, not copied"
     ));
     if closure {
-        let d = d.note("a closure takes what it uses, unless it is passed straight to a function that takes a `&fn(..)` or `&mut fn(..)`");
+        let d = match env.is_none_or(|env| is_stored(f, env)) {
+            true => d.note("a closure takes what it uses, unless it is passed straight to a function that takes a `&fn(..)` or `&mut fn(..)`"),
+            false => d.note(format!(
+                "the closure gives `{name}` away, so it takes it, whether or not it is called"
+            )),
+        };
         if !m.tcx.satisfies(decl.ty, Bound::Clone) {
             return d;
         }
@@ -94,25 +100,39 @@ fn moved_error(m: &FirModule, f: &FirFn, l: Local, used: Span, moved: Span) -> D
     ))
 }
 
-/// Whether the move of `l` at `moved` is into a new closure: a temporary
-/// takes it there, which is then a part of an environment.
-fn moved_by_closure(m: &FirModule, f: &FirFn, l: Local, moved: Span) -> bool {
-    f.blocks.iter().any(|bb| {
+/// The environment that the move of `l` at `moved` is for, if it is into a
+/// new closure: a temporary takes it there, which is then a part of the
+/// environment.
+fn taken_into(m: &FirModule, f: &FirFn, l: Local, moved: Span) -> Option<Local> {
+    f.blocks.iter().find_map(|bb| {
         let mut taken = bb.stmts.iter().filter_map(|s| match &s.kind {
             StatementKind::Assign(to, Rvalue::Use(Operand::Move(from))) => {
                 (from.local == l && s.span == moved).then_some(to.local)
             }
             _ => None,
         });
-        taken.any(|tmp| {
-            bb.stmts.iter().any(|s| match &s.kind {
-                StatementKind::Assign(_, Rvalue::Aggregate(ty, ops)) => {
-                    matches!(m.tcx.kind(*ty), TyKind::Env(_))
-                        && ops.contains(&Operand::Move(Place::local(tmp)))
+        taken.find_map(|tmp| {
+            bb.stmts.iter().find_map(|s| match &s.kind {
+                StatementKind::Assign(env, Rvalue::Aggregate(ty, ops)) => {
+                    let into = matches!(m.tcx.kind(*ty), TyKind::Env(_))
+                        && ops.contains(&Operand::Move(Place::local(tmp)));
+                    into.then_some(env.local)
                 }
-                _ => false,
+                _ => None,
             })
         })
+    })
+}
+
+/// Whether the closure with the environment `env` is a value. Otherwise it
+/// is one that is called at most once.
+fn is_stored(f: &FirFn, env: Local) -> bool {
+    let stmts = f.blocks.iter().flat_map(|bb| &bb.stmts);
+    stmts.into_iter().any(|s| match &s.kind {
+        StatementKind::Assign(_, Rvalue::Closure { env: e, .. }) => {
+            *e == Operand::Move(Place::local(env))
+        }
+        _ => false,
     })
 }
 

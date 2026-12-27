@@ -47,4 +47,18 @@ fn again(s: String) { var s = s
     s = "new"
     println("{}", s) }
 
+// A closure that is called at most once takes what it gives away, whether
+// or not it is called. What it only uses it borrows.
+fn given_away(o: Option[String]) { let name = "x"
+    let t = o.unwrap_or_else(fn() => name)
+    println("{} {}", t, name) } // error: E0301 @ 54
+fn passed_on(o: Option[int], v: Vec[int]) { o.map(fn(x) { let w = v; x })
+    v.len(); } // error: E0301 @ 56
+fn twice_inside(o: Option[int], s: String) {
+    o.map(fn(_) { let t = s; let u = s }); } // error: E0301 @ 58
+fn used_only(o: Option[int], s: String) { o.map(fn(x) => s.len() + x)
+    println("{}", s) }
+fn receiver_moved(o: Option[int]) { o.map(fn(x) => x)
+    o.is_some(); } // error: E0301 @ 62
+
 fn main() {}

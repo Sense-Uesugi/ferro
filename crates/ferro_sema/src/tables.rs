@@ -4,7 +4,7 @@ use ferro_diag::Span;
 use ferro_syntax::Symbol;
 use ferro_syntax::ast::{ExprId, ExprKind, FnDecl, Item, Module, PatId, PatKind, ReceiverKind};
 
-use crate::{FmtPiece, ImplId, Op, ParamId, TraitId, Ty, TyCtx};
+use crate::{BuiltinEnum, FmtPiece, ImplId, Op, ParamId, TraitId, Ty, TyCtx};
 
 /// Index into `Tables::locals`. Unique across the whole module.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -220,6 +220,11 @@ pub enum MethodRes {
     /// receiver (which is moved) holds, or else `None`, dropping what the
     /// other variant holds.
     VariantToOption(u32),
+    /// `o.map(f)` and the other methods of `Option` and `Result` that call
+    /// a function at most once. The receiver is moved.
+    EnumFn(EnumFn),
+    /// `v.map(f)` and the other methods of `Vec` that call a function.
+    VecFn(VecFn),
     /// `h.cb(args)`: calls the function in the field with this index of the
     /// struct `h`, found through any references and boxes. `h` isn't an
     /// argument: the function is read, where it is, after the arguments.
@@ -246,7 +251,9 @@ impl MethodRes {
             MethodRes::Cast(_)
             | MethodRes::Unwrap
             | MethodRes::UnwrapOr
-            | MethodRes::VariantToOption(_) => Some(ReceiverKind::Value),
+            | MethodRes::VariantToOption(_)
+            | MethodRes::EnumFn(_) => Some(ReceiverKind::Value),
+            MethodRes::VecFn(m) => Some(m.receiver()),
             MethodRes::Assoc(_)
             | MethodRes::OpFn(..)
             | MethodRes::BoxNew
@@ -271,6 +278,8 @@ impl MethodRes {
             | MethodRes::MemTake
             | MethodRes::String(_)
             | MethodRes::Vec(_)
+            | MethodRes::EnumFn(_)
+            | MethodRes::VecFn(_)
             | MethodRes::Field { .. } => ArgUse::Params,
             MethodRes::BoxNew | MethodRes::BoxInner | MethodRes::UnwrapOr => ArgUse::Owned,
             MethodRes::Rc(f) => f.args(),
@@ -281,6 +290,110 @@ impl MethodRes {
             | MethodRes::IsVariant(_)
             | MethodRes::Unwrap
             | MethodRes::VariantToOption(_) => ArgUse::None,
+        }
+    }
+}
+
+/// The methods of `Option` and `Result` that take a function, which they
+/// call at most once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EnumFn {
+    /// `map(f: fn(T) -> U)`: the same with what `f` makes of the value in a
+    /// `Some` or `Ok`.
+    Map,
+    /// `map_err(f: fn(E) -> F)`: the same with what `f` makes of the error.
+    MapErr,
+    /// `and_then(f: fn(T) -> Option[U])`, or `fn(T) -> Result[U, E]`: what
+    /// `f` returns for the value in a `Some` or `Ok`.
+    AndThen,
+    /// `unwrap_or_else(f: fn() -> T)`, or `fn(E) -> T` for a `Result`: the
+    /// value, or else what `f` returns.
+    UnwrapOrElse,
+}
+
+impl EnumFn {
+    pub fn of(which: BuiltinEnum) -> &'static [EnumFn] {
+        match which {
+            BuiltinEnum::Option => &[EnumFn::Map, EnumFn::AndThen, EnumFn::UnwrapOrElse],
+            BuiltinEnum::Result => &[
+                EnumFn::Map,
+                EnumFn::MapErr,
+                EnumFn::AndThen,
+                EnumFn::UnwrapOrElse,
+            ],
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            EnumFn::Map => "map",
+            EnumFn::MapErr => "map_err",
+            EnumFn::AndThen => "and_then",
+            EnumFn::UnwrapOrElse => "unwrap_or_else",
+        }
+    }
+
+    /// The method `name` of the enum `which`.
+    pub fn named(which: BuiltinEnum, name: &str) -> Option<EnumFn> {
+        let mut all = EnumFn::of(which).iter().copied();
+        all.find(|m| m.name() == name)
+    }
+
+    /// The variant of `which` for which the function is called.
+    pub fn called_on(self, which: BuiltinEnum) -> u32 {
+        match self {
+            EnumFn::Map | EnumFn::AndThen => which.success(),
+            EnumFn::MapErr | EnumFn::UnwrapOrElse => which.failure(),
+        }
+    }
+}
+
+/// The methods of `Vec[T]` that take a function. It gets an element `x`: as
+/// a `T` if that is Copy, and as a `&T` otherwise.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum VecFn {
+    /// `map(f: fn(x) -> U) -> Vec[U]`: what `f` makes of each element.
+    Map,
+    /// `filter(f: fn(x) -> bool) -> Vec[T]`: takes the vector, and returns
+    /// it with the elements for which `f` is true.
+    Filter,
+    /// `retain(f: fn(x) -> bool)`: drops the elements for which `f` isn't
+    /// true.
+    Retain,
+    /// `sort_by(before: fn(x, x) -> bool)`: sorts the elements. Those for
+    /// which `before` is false both ways stay in order.
+    SortBy,
+}
+
+impl VecFn {
+    pub const ALL: [VecFn; 4] = [VecFn::Map, VecFn::Filter, VecFn::Retain, VecFn::SortBy];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            VecFn::Map => "map",
+            VecFn::Filter => "filter",
+            VecFn::Retain => "retain",
+            VecFn::SortBy => "sort_by",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<VecFn> {
+        VecFn::ALL.into_iter().find(|m| m.name() == name)
+    }
+
+    pub fn receiver(self) -> ReceiverKind {
+        match self {
+            VecFn::Map => ReceiverKind::Ref,
+            VecFn::Filter => ReceiverKind::Value,
+            VecFn::Retain | VecFn::SortBy => ReceiverKind::RefMut,
+        }
+    }
+
+    /// The number of elements that the function takes.
+    pub fn arity(self) -> usize {
+        match self {
+            VecFn::Map | VecFn::Filter | VecFn::Retain => 1,
+            VecFn::SortBy => 2,
         }
     }
 }

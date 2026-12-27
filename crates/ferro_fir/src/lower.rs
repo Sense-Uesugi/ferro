@@ -819,6 +819,8 @@ impl<'a> FnLowerer<'a> {
                 MethodRes::Unwrap => self.lower_unwrap(dest, e, *recv),
                 MethodRes::UnwrapOr => self.lower_unwrap_or(dest, *recv, args[0], span),
                 MethodRes::VariantToOption(vi) => self.lower_variant_to_option(dest, e, *recv, vi),
+                MethodRes::EnumFn(m) => self.lower_enum_fn(dest, m, e, *recv, args[0]),
+                MethodRes::VecFn(m) => self.lower_vec_fn(dest, m, *recv, args, span),
                 MethodRes::Field { index, .. } => {
                     let args = self.stable_operands(args);
                     let function = self.deref_place_of(*recv).project(Proj::Field(index));

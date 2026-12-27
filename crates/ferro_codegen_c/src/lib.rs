@@ -8,6 +8,7 @@ use ferro_fir::*;
 
 mod ops;
 mod types;
+mod vec_fns;
 
 use ferro_sema::BuiltinEnum;
 use types::{
@@ -41,6 +42,7 @@ pub fn generate(m: &FirModule, file: &SourceFile, opts: &CodegenOptions) -> Stri
     types::emit_helpers(m, &types, &mut out);
     types::emit_env_fns(m, &mut out);
     types::emit_value_fns(m, &mut out);
+    vec_fns::emit(m, &mut out);
     for f in &m.fns {
         FnGen {
             m,
@@ -873,6 +875,19 @@ impl FnGen<'_> {
                     }
                     Callee::String(sm) => self.string_call(*sm, args, dest),
                     Callee::Vec(vm) => self.vec_call(*vm, args, dest),
+                    Callee::VecFn(vm) => {
+                        let (recv, f) = (self.ty(&args[0]), self.ty(&args[1]));
+                        let name = vec_fns::name(self.m, *vm, recv, f);
+                        let (recv, f) = (self.operand(&args[0]), self.operand(&args[1]));
+                        let dest = self.place(dest);
+                        let line = match vm {
+                            VecFn::Map | VecFn::Filter => format!("{dest} = {name}({recv}, {f});"),
+                            VecFn::Retain | VecFn::SortBy => {
+                                format!("{name}({recv}, {f}); {dest} = 0;")
+                            }
+                        };
+                        let _ = writeln!(self.out, "    {line}");
+                    }
                     Callee::Rc(f) => self.rc_call(*f, args, dest),
                     Callee::ReadLine | Callee::ReadFile => self.io_call(callee, args, dest),
                 }

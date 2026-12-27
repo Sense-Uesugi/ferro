@@ -2,8 +2,8 @@ use std::collections::HashMap;
 
 use ferro_diag::Span;
 pub use ferro_sema::{
-    AdtDef, FloatTy, FmtPiece, IntTy, ParamId, RcFn, StringMethod, TraitId, Ty, TyCtx, TyKind,
-    VecMethod,
+    AdtDef, EnumFn, FloatTy, FmtPiece, IntTy, ParamId, RcFn, StringMethod, TraitId, Ty, TyCtx,
+    TyKind, VecFn, VecMethod,
 };
 pub use ferro_sema::{Bound, Op};
 pub use ferro_syntax::ast::{BinOp, UnOp};
@@ -292,6 +292,11 @@ pub enum Callee {
     /// or `&mut Vec[T]` as the method takes it; the method's arguments
     /// follow. A bad index panics at the call's location.
     Vec(VecMethod),
+    /// A method of `Vec` with a function. The first argument is the
+    /// receiver, a `&Vec[T]`, `&mut Vec[T]` or `Vec[T]` as the method takes
+    /// it; the second is the function, borrowed. It takes elements as `T`s
+    /// or `&T`s: its type says which.
+    VecFn(VecFn),
     /// A function of `Rc`. `new` and `try_unwrap` take their argument by
     /// value; `ptr_eq` and `count` take `&Rc[T]`s.
     Rc(RcFn),
@@ -320,6 +325,7 @@ impl Callee {
             | Callee::MemTake
             | Callee::String(_)
             | Callee::Vec(_)
+            | Callee::VecFn(_)
             | Callee::Rc(_)
             | Callee::ReadLine
             | Callee::ReadFile => None,
@@ -340,6 +346,7 @@ impl Callee {
             | Callee::MemTake
             | Callee::String(_)
             | Callee::Vec(_)
+            | Callee::VecFn(_)
             | Callee::Rc(_)
             | Callee::ReadLine
             | Callee::ReadFile => &mut [],

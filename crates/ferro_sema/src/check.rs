@@ -61,6 +61,7 @@ pub fn check_with(
         loops: vec![],
         closures: vec![],
         closure_params: HashSet::new(),
+        called_once: None,
     };
     cx.collect_types();
     cx.collect_fns();
@@ -165,6 +166,9 @@ pub(crate) struct Checker<'a> {
     pub(crate) closures: Vec<ClosureCx>,
     /// The parameters of every closure so far, for hints.
     pub(crate) closure_params: HashSet<LocalId>,
+    /// The argument that is being checked, for a method that calls it at most
+    /// once: a closure written there may move out what it captures.
+    pub(crate) called_once: Option<ExprId>,
 }
 
 impl Checker<'_> {

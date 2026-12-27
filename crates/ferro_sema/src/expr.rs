@@ -14,7 +14,7 @@ use crate::infer::Site;
 use crate::trait_call::CallSite;
 use crate::{
     AdtKind, Bound, Builtin, BuiltinEnum, Coercion, FmtPiece, FnId, FnTy, Res, StringMethod,
-    TemplateId, Ty, TyKind, VecMethod,
+    TemplateId, Ty, TyKind, VecFn, VecMethod,
 };
 
 /// See `Checker::place_mutability`.
@@ -1058,7 +1058,8 @@ impl Checker<'_> {
         let owner = if self.is_builtin_name(base, "String") {
             (method == "new" || StringMethod::named(&method).is_some()).then_some("String")
         } else if self.is_builtin_name(base, "Vec") {
-            (method == "new" || VecMethod::named(&method).is_some()).then_some("Vec")
+            let known = VecMethod::named(&method).is_some() || VecFn::named(&method).is_some();
+            (method == "new" || known).then_some("Vec")
         } else if self.is_builtin_name(base, "Box") {
             matches!(method.as_str(), "new" | "into_inner").then_some("Box")
         } else {

@@ -357,7 +357,9 @@ impl Checker<'_> {
             | MethodRes::IsVariant(_)
             | MethodRes::Unwrap
             | MethodRes::UnwrapOr
-            | MethodRes::VariantToOption(_) => None,
+            | MethodRes::VariantToOption(_)
+            | MethodRes::EnumFn(_)
+            | MethodRes::VecFn(_) => None,
         }
     }
 

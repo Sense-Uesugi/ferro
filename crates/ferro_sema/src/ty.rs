@@ -1446,7 +1446,8 @@ impl TyCtx {
             // Never in a message: no program can name it.
             TyKind::Env(_) => ("captures(", ")"),
             TyKind::Never => ("!", ""),
-            TyKind::Error => ("{error}", ""),
+            // In a message, a part that nothing says: `Option[_]`.
+            TyKind::Error => ("_", ""),
         };
         out.push_str(open);
         if out.len() > max {

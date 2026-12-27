@@ -653,6 +653,52 @@ impl Validator<'_> {
         Ok(())
     }
 
+    /// A call of the `Vec` method `m` with a function.
+    fn vec_fn_call(&self, m: VecFn, args: &[Operand], dest_ty: Ty) -> Result<(), String> {
+        let tcx = &self.m.tcx;
+        let name = format!("Vec.{}", m.name());
+        let tys = args
+            .iter()
+            .map(|a| self.operand_ty(a))
+            .collect::<Result<Vec<Ty>, String>>()?;
+        let bad_args = || {
+            let tys: Vec<String> = tys.iter().map(|t| self.ty_name(*t)).collect();
+            format!("call to `{name}` with arguments ({})", tys.join(", "))
+        };
+        let &[recv, f] = &tys[..] else {
+            return Err(bad_args());
+        };
+        let vec_ty = match (m.receiver(), tcx.pointee(recv)) {
+            (ReceiverKind::Value, None) => recv,
+            (ReceiverKind::Ref, Some((ty, false))) => ty,
+            (ReceiverKind::RefMut, Some((ty, true))) => ty,
+            _ => return Err(bad_args()),
+        };
+        let (Some(elem), Some(f)) = (tcx.vec_elem(vec_ty), tcx.fn_ty(f)) else {
+            return Err(bad_args());
+        };
+        let is_elem =
+            |ty: Ty| (ty == elem && tcx.is_copy(ty)) || tcx.pointee(ty) == Some((elem, false));
+        let takes_elems =
+            f.params.len() == m.arity() && f.params.iter().all(|&p| p == f.params[0] && is_elem(p));
+        let returns = m == VecFn::Map || f.ret == Ty::BOOL;
+        if !f.borrowed || !takes_elems || !returns {
+            return Err(bad_args());
+        }
+        let dest_ok = match m {
+            VecFn::Map => tcx.vec_elem(dest_ty) == Some(f.ret),
+            VecFn::Filter => dest_ty == vec_ty,
+            VecFn::Retain | VecFn::SortBy => dest_ty == Ty::UNIT,
+        };
+        if !dest_ok {
+            return Err(format!(
+                "call to `{name}` returns into a `{}`",
+                self.ty_name(dest_ty)
+            ));
+        }
+        Ok(())
+    }
+
     /// The function `func` as a value of type `ty`, with an environment of
     /// type `env` for a closure that has one. The body of such a closure
     /// takes a reference to it first, and nothing else can call that.
@@ -988,6 +1034,12 @@ impl Validator<'_> {
                             return Err(format!("call to `Vec.{}` has no return block", vm.name()));
                         }
                         self.vec_call(*vm, args, dest_ty)
+                    }
+                    Callee::VecFn(vm) => {
+                        if target.is_none() {
+                            return Err(format!("call to `Vec.{}` has no return block", vm.name()));
+                        }
+                        self.vec_fn_call(*vm, args, dest_ty)
                     }
                     Callee::Rc(f) => {
                         if target.is_none() {

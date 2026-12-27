@@ -77,7 +77,44 @@ pub(super) struct NewClosure {
     pub(super) env: Option<Place>,
 }
 
+/// A function that is an argument of a method that calls it at most once.
+pub(super) enum CalledOnce {
+    Closure(NewClosure),
+    /// A borrowed function.
+    Value(Place),
+}
+
 impl FnLowerer<'_> {
+    /// The function that the argument `a` gives.
+    pub(super) fn called_once(&mut self, a: ExprId) -> CalledOnce {
+        let info = self.t.closures.get(&a);
+        if info.is_some_and(|info| info.mode == ClosureMode::Once) {
+            return CalledOnce::Closure(self.closure_env(a));
+        }
+        let place = self.operands(&[a]).pop().and_then(|op| match op {
+            Operand::Copy(place) | Operand::Move(place) => Some(place),
+            Operand::Const(..) => None,
+        });
+        CalledOnce::Value(place.expect("a function isn't a constant"))
+    }
+
+    pub(super) fn call_once(
+        &mut self,
+        dest: &Place,
+        f: CalledOnce,
+        mut args: Vec<Operand>,
+        span: Span,
+    ) {
+        let callee = match f {
+            CalledOnce::Closure(c) => {
+                args.splice(0..0, c.env.map(Operand::Move));
+                Callee::Fn(c.func, c.args)
+            }
+            CalledOnce::Value(place) => Callee::Value(place),
+        };
+        self.emit_call(dest, callee, args, span);
+    }
+
     /// The value of the closure `e`, written into `dest`.
     pub(super) fn lower_closure(&mut self, dest: &Place, e: ExprId, span: Span) {
         let info = &self.t.closures[&e];
@@ -252,111 +289,70 @@ impl FnLowerer<'_> {
 #[cfg(test)]
 mod tests {
     use ferro_diag::{Diagnostics, SourceFile};
-    use ferro_syntax::parse;
-
-    use super::*;
-
-    /// `src` checked, with the closure in it made one that is called at most
-    /// once and takes the variable `name`. No method of the language takes
-    /// such a closure yet.
-    fn check_once(src: &str, interner: &mut Interner) -> (Module, Tables) {
-        let mut diags = Diagnostics::new();
-        let m = parse(&SourceFile::new("t.fe", src), interner, &mut diags);
-        let mut t = ferro_sema::check(&m, interner, &mut diags);
-        assert!(!diags.has_errors(), "{:?}", diags.into_vec());
-        let name = interner.find("name").unwrap();
-        for info in t.closures.values_mut() {
-            info.mode = ClosureMode::Once;
-            for c in &mut info.captures {
-                if t.locals[c.local.0 as usize].name == name {
-                    c.by = CaptureBy::Move;
-                }
-            }
-        }
-        (m, t)
-    }
+    use ferro_syntax::{Interner, parse};
 
     /// The environment of a closure that is called at most once moves into
-    /// the call. The body takes it apart, and drops what it took.
+    /// the call, or is dropped without one. The body takes it apart, and
+    /// drops what it took.
     #[test]
     fn called_once() {
+        let src = "fn main() {}
+fn f(o: Option[String], name: String, n: int) -> String { o.unwrap_or_else(fn() { println(\"{}\", n); name }) }";
         let mut interner = Interner::new();
-        let src = "fn run(f: &mut fn()) {}
-fn main() {}
-fn f(name: String, n: int) { run(fn() { println(\"{} {}\", name, n) }) }";
-        let (m, t) = check_once(src, &mut interner);
-        let id = FnId(2);
-        let e = *t.closures.keys().next().unwrap();
-        let mut tcx = t.tcx.clone();
-        let mut closures = Closures::new(&t);
-        let mut fns = vec![];
-        for id in [FnId(0), FnId(1)] {
-            let l = FnLowerer::new(&m, &t, &mut tcx, &mut closures, &interner, id);
-            fns.push(l.lower(t.fn_info(id).source.decl(&m)));
-        }
-        // The body of `f`, by hand: it calls the closure.
-        let mut l = FnLowerer::new(&m, &t, &mut tcx, &mut closures, &interner, id);
-        l.locals.push(fns[1].locals[0].clone());
-        l.push_scope(ScopeKind::Vars);
-        for &p in &t.fn_info(id).params {
-            l.variable(p);
-        }
-        l.cur = l.new_block();
-        let NewClosure { func, args, env } = l.closure_env(e);
-        let env = Operand::Move(env.unwrap());
-        let span = Span::new(0, 1);
-        l.emit_call(&return_place(), Callee::Fn(func, args), vec![env], span);
-        l.pop_scope(span);
-        l.terminate(Terminator::Return);
-        let f = FirFn {
-            name: "f".into(),
-            param_count: 2,
-            locals: l.locals,
-            blocks: l.blocks,
-            ..fns[1].clone()
-        };
-        fns.push(f);
-        let (e, id) = closures.get(0).unwrap();
-        let l = FnLowerer::new(&m, &t, &mut tcx, &mut closures, &interner, id);
-        fns.push(l.lower_closure_body(e, 0));
-        let m = FirModule {
-            fns,
-            main: 1,
-            tcx,
-            ops: Default::default(),
-        };
+        let mut diags = Diagnostics::new();
+        let m = parse(&SourceFile::new("t.fe", src), &mut interner, &mut diags);
+        let t = ferro_sema::check(&m, &interner, &mut diags);
+        assert!(!diags.has_errors(), "{:?}", diags.into_vec());
+        let m = crate::lower_module(&m, &t, &interner);
         crate::validate(&m).unwrap();
-        let text: Vec<String> = [2, 3].map(|i| crate::pretty_fn(&m, &m.fns[i])).into();
+        let text: Vec<String> = [1, 2].map(|i| crate::pretty_fn(&m, &m.fns[i])).into();
         assert_eq!(
             text.join("\n"),
-            "fn f(_1: String, _2: i64) -> () {
-    let _3: String
-    let _4: i64
-    let _5: captures(String, i64)
+            "fn f(_1: Option[String], _2: String, _3: i64) -> String {
+    let _4: Option[String]
+    let _5: i64
+    let _6: String
+    let _7: captures(i64, String)
+    let _8: u32
+    let _9: bool
   bb0:
-    _3 = move _1
-    _4 = _2
-    _5 = captures(String, i64) { move _3, _4 }
-    _0 = f.closure(move _5) -> bb1
+    _4 = move _1
+    _5 = _3
+    _6 = move _2
+    _7 = captures(i64, String) { _5, move _6 }
+    _8 = discriminant(_4)
+    _9 = _8 == 0
+    branch _9 -> bb1, bb2
   bb1:
-    drop _5
-    drop _3
+    consume _4
+    _0 = f.closure(move _7) -> bb4
+  bb2:
+    _0 = _4.v1.0
+    consume _4
+    goto bb3
+  bb3:
+    drop _7
+    drop _6
+    drop _4
+    drop _2
     drop _1
     return
+  bb4:
+    goto bb3
 }
 
-fn f.closure(_1: captures(String, i64)) -> () {
-    let _2: String // name
-    let _3: i64 // n
-    let _4: &String
+fn f.closure(_1: captures(i64, String)) -> String {
+    let _2: i64 // n
+    let _3: String // name
+    let _4: ()
   bb0:
     _2 = _1.0
     _3 = _1.1
     consume _1
-    _4 = &_2
-    _0 = println[3 pieces]((*_4), _3) -> bb1
+    _4 = println[1 pieces](_2) -> bb1
   bb1:
-    drop _2
+    _0 = move _3
+    drop _3
     drop _1
     return
 }

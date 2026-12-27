@@ -27,9 +27,9 @@ mod vec;
 pub use check::{check, check_with};
 pub use format::FmtPiece;
 pub use tables::{
-    ArgUse, Builtin, CallRes, Capture, CaptureBy, ClosureInfo, ClosureMode, Coercion, FnId, FnInfo,
-    FnSig, FnSource, LocalId, LocalInfo, MethodRes, RcFn, Res, StringMethod, Tables, TraitItem,
-    VecMethod,
+    ArgUse, Builtin, CallRes, Capture, CaptureBy, ClosureInfo, ClosureMode, Coercion, EnumFn, FnId,
+    FnInfo, FnSig, FnSource, LocalId, LocalInfo, MethodRes, RcFn, Res, StringMethod, Tables,
+    TraitItem, VecFn, VecMethod,
 };
 pub use traits::{
     Bound, ImplDef, ImplId, ImplSource, Missing, Op, OpImpl, TraitDef, TraitId, TraitMethod, TyCtor,

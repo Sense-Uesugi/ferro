@@ -221,6 +221,81 @@ impl<'a> FnLowerer<'a> {
         self.goto(join);
         self.switch_to(join);
     }
+
+    /// `recv.map(f)` and the other methods `m` with a function (the call
+    /// `call`). The receiver is moved first, then the function. One variant
+    /// makes the call, with what it holds; the other one passes on what it
+    /// holds, and the function is dropped without a call.
+    pub(super) fn lower_enum_fn(
+        &mut self,
+        dest: &Place,
+        m: EnumFn,
+        call: ExprId,
+        recv: ExprId,
+        f: ExprId,
+    ) {
+        let span = self.m.expr(call).span;
+        let (ty, ret) = (self.t.ty(recv), self.t.ty(call));
+        let which = self
+            .t
+            .tcx
+            .builtin_enum_of(ty)
+            .expect("the method is checked by sema");
+        let tmp = self.owned_temp(recv);
+        if self.t.ty(f) == Ty::NEVER {
+            // `o.map(return 3)`: nothing to call.
+            self.temp_of(f);
+            return;
+        }
+        let f = self.called_once(f);
+        let called = m.called_on(which);
+        let other = match called == which.success() {
+            true => which.failure(),
+            false => which.success(),
+        };
+        let call_bb = self.new_block();
+        let other_bb = self.new_block();
+        let join = self.new_block();
+        self.branch_on_variant(tmp.clone(), called, call_bb, other_bb, span);
+
+        self.switch_to(call_bb);
+        let payload_ty = |this: &Self, ty, vi| this.t.tcx.builtin_payload(ty, vi);
+        let args = match payload_ty(self, ty, called) {
+            Some(held_ty) => {
+                let held = self.temp(held_ty);
+                self.take_payload(&held, &tmp, called, span);
+                vec![self.read(held, held_ty)]
+            }
+            None => {
+                self.push(StatementKind::Consume(tmp.clone()), span);
+                vec![]
+            }
+        };
+        match m {
+            EnumFn::Map | EnumFn::MapErr => {
+                let made_ty = payload_ty(self, ret, called).expect("holds the result");
+                let made = self.temp(made_ty);
+                self.call_once(&made, f, args, span);
+                let made = self.read(made, made_ty);
+                self.assign(dest, Rvalue::Variant(ret, called, vec![made]), span);
+            }
+            EnumFn::AndThen | EnumFn::UnwrapOrElse => self.call_once(dest, f, args, span),
+        }
+        self.goto(join);
+
+        self.switch_to(other_bb);
+        match m {
+            EnumFn::UnwrapOrElse => self.take_payload(dest, &tmp, other, span),
+            EnumFn::Map | EnumFn::MapErr | EnumFn::AndThen => {
+                let held = payload_ty(self, ty, other).map(|_| Operand::Copy(payload(&tmp, other)));
+                let held = held.into_iter().collect();
+                self.assign(dest, Rvalue::Variant(ret, other, held), span);
+                self.push(StatementKind::Consume(tmp), span);
+            }
+        }
+        self.goto(join);
+        self.switch_to(join);
+    }
 }
 
 /// The single field of variant `vi` of the enum at `place`.
