@@ -63,6 +63,7 @@ pub fn check_with(
         closure_params: HashSet::new(),
         called_once: None,
         open_types: false,
+        not_dyn: HashSet::new(),
     };
     cx.collect_types();
     cx.collect_fns();
@@ -173,6 +174,9 @@ pub(crate) struct Checker<'a> {
     /// Whether the callback of a method is being checked. Then `Ty::ERROR`
     /// in an expected type can be a part that isn't known yet.
     pub(crate) open_types: bool,
+    /// Traits that were used with `dyn` and can't be, which is reported once
+    /// for each (E0268).
+    pub(crate) not_dyn: HashSet<TraitId>,
 }
 
 impl Checker<'_> {
@@ -204,7 +208,7 @@ impl Checker<'_> {
             }
             TypeExprKind::Ref(mutable, inner) => {
                 let is_fn = matches!(inner.kind, TypeExprKind::Fn { .. });
-                let inner = self.resolve_type(inner);
+                let inner = self.resolve_pointee(inner);
                 if inner == Ty::ERROR {
                     return Ty::ERROR;
                 }
@@ -243,24 +247,7 @@ impl Checker<'_> {
                     Ty::ERROR
                 }
             },
-            TypeExprKind::Dyn(name) => {
-                let text = self.name(name.sym).to_string();
-                let d = match self.find_trait(name.sym) {
-                    Some(_) => Diagnostic::error("E0272", "`dyn` types aren't supported yet")
-                        .primary(t.span, "not supported")
-                        .hint(format!("use a type parameter: `T: {text}`")),
-                    None => match self.type_not_trait(*name) {
-                        Some(d) => d,
-                        None => {
-                            let msg = format!("cannot find trait `{text}` in this scope");
-                            let d = Diagnostic::error("E0204", msg).primary(name.span, "not found");
-                            self.similar_name_hint(d, name.sym, self.trait_names())
-                        }
-                    },
-                };
-                self.err(d);
-                Ty::ERROR
-            }
+            TypeExprKind::Dyn(name) => self.dyn_not_here(*name, t.span),
             &TypeExprKind::Named(sym) => {
                 if let Some(ty) = self.type_param(sym) {
                     return ty;
@@ -310,7 +297,14 @@ impl Checker<'_> {
                     self.err(d);
                     return Ty::ERROR;
                 }
-                let args: Vec<Ty> = args.iter().map(|a| self.resolve_type(a)).collect();
+                let owner = matches!(ctor, TypeCtor::Builtin(Generic::Box | Generic::Rc));
+                let args: Vec<Ty> = args
+                    .iter()
+                    .map(|a| match owner {
+                        true => self.resolve_pointee(a),
+                        false => self.resolve_type(a),
+                    })
+                    .collect();
                 if args.contains(&Ty::ERROR) {
                     return Ty::ERROR;
                 }
@@ -392,12 +386,17 @@ impl Checker<'_> {
             None if self.find_trait(sym).is_some() => {
                 let text = self.name(sym);
                 let msg = format!("`{text}` is a trait, not a type");
+                let generic = format!("use a type parameter: `T: {text}`");
+                let hint = match self.can_be_dyn(sym) {
+                    true => format!(
+                        "for a value of any type with this trait, take a `&dyn {text}`, store a `Box[dyn {text}]`, or {generic}"
+                    ),
+                    false => format!("for any type with this trait, {generic}"),
+                };
                 self.err(
                     Diagnostic::error("E0260", msg)
                         .primary(span, "expected a type")
-                        .hint(format!(
-                            "for any type with this trait, use a type parameter: `T: {text}`"
-                        )),
+                        .hint(hint),
                 );
                 Ty::ERROR
             }
@@ -956,7 +955,9 @@ impl Checker<'_> {
         } else if self.t.tcx.same_fn(cur, new) {
             new
         } else {
-            self.coerce(new, cur, span);
+            if !self.fits(new, cur) {
+                self.mismatch(new, cur, span, self.common_dyn_hint(cur, new));
+            }
             cur
         }
     }

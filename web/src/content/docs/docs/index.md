@@ -87,12 +87,12 @@ For longer programs, see the [examples](../../../../../examples/README.md): Fizz
 | Traits: `impl Trait for Type`, default methods, associated functions, traits as bounds | Implemented |
 | The built-in traits `Eq`, `Ord`, `Hash`, `Clone`, `Drop` and `Display` for your own types; `format` | Implemented |
 | Functions as values, closures, `fn` and `mut fn` types; `map`, `and_then`, `unwrap_or_else`, `map_err`, `filter`, `retain`, `sort_by` | Implemented |
+| `dyn Trait`: `Box[dyn Shape]`, `Rc[dyn Shape]`, `&dyn Shape` | Implemented |
 | Debug builds that `gdb` and sanitizers map back to `.fe` lines (`#line`) | Implemented |
 | The `ferro` tool: `run`, `build`, `check`, `--release`, `--emit=c`, `--timings`, `--cc`, `--color` | Implemented |
 | Coloured diagnostics | Implemented |
 | Example programs in `examples/` | Implemented |
 | Compile-speed benchmark in [`bench/`](../../../../../bench/README.md) | Implemented |
-| `dyn` | Planned (v0.2) |
 | Packages, `ferro test`, `ferro fmt` | Planned (v0.3) |
 | Goroutines and channels | Planned (v0.4) |
 | Native backend (debug builds faster than `go build`) | Planned (v0.5) |
@@ -127,4 +127,4 @@ Three parts of the spec are not done in v0.1, by choice:
 
 ## Roadmap
 
-Next is the rest of v0.2, described in the [v0.2 design spec](../../../../../docs/superpowers/specs/2026-12-24-ferro-v0.2-design.md): `dyn`. Generics, `Rc`, traits and closures work today. For the versions after that, see §7 of the [v0.1 design spec](../../../../../docs/superpowers/specs/2026-12-08-ferro-v0.1-design.md#7-roadmap-beyond-this-spec).
+v0.2 is done: generics, traits, `dyn`, closures and `Rc`, as described in the [v0.2 design spec](../../../../../docs/superpowers/specs/2026-12-24-ferro-v0.2-design.md). Next is v0.3, with packages, `ferro test` and `ferro fmt`. For the versions after that, see §7 of the [v0.1 design spec](../../../../../docs/superpowers/specs/2026-12-08-ferro-v0.1-design.md#7-roadmap-beyond-this-spec).

@@ -79,7 +79,7 @@ impl<'a> FnLowerer<'a> {
     /// return of `Err` with the same error, or of `None`. The return drops
     /// every live local, as `return` does.
     pub(super) fn lower_try(&mut self, dest: &Place, a: ExprId, span: Span) {
-        let Some(which) = self.tcx.builtin_enum_of(self.t.ty(a)) else {
+        let Some(which) = self.tcx.builtin_enum_of(self.t.value_ty(a)) else {
             // `(return x)?`: there is nothing to test.
             self.temp_of(a);
             return;
@@ -121,7 +121,7 @@ impl<'a> FnLowerer<'a> {
         let which = self
             .t
             .tcx
-            .builtin_enum_of(self.t.ty(recv))
+            .builtin_enum_of(self.t.value_ty(recv))
             .expect("`unwrap` checked by sema");
         let tmp = self.owned_temp(recv);
         let ok_bb = self.new_block();
@@ -154,7 +154,7 @@ impl<'a> FnLowerer<'a> {
         default: ExprId,
         span: Span,
     ) {
-        let ty = self.t.ty(recv);
+        let ty = self.t.value_ty(recv);
         let which = self
             .t
             .tcx
@@ -235,14 +235,14 @@ impl<'a> FnLowerer<'a> {
         f: ExprId,
     ) {
         let span = self.m.expr(call).span;
-        let (ty, ret) = (self.t.ty(recv), self.t.ty(call));
+        let (ty, ret) = (self.t.value_ty(recv), self.t.ty(call));
         let which = self
             .t
             .tcx
             .builtin_enum_of(ty)
             .expect("the method is checked by sema");
         let tmp = self.owned_temp(recv);
-        if self.t.ty(f) == Ty::NEVER {
+        if self.t.value_ty(f) == Ty::NEVER {
             // `o.map(return 3)`: nothing to call.
             self.temp_of(f);
             return;

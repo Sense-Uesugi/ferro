@@ -294,6 +294,11 @@ impl Checker<'_> {
         if let Some(hint) = self.fn_mismatch_hint(e, found, expected) {
             return hint;
         }
+        if self.mentions_dyn(expected)
+            && let Some(hint) = self.dyn_mismatch_hint(self.expr_text(e), found, expected)
+        {
+            return Some(hint);
+        }
         // `f(x)` where `f` takes `&T`: borrow `x`.
         if let TyKind::Ref(mutable, inner) = *tcx.kind(expected)
             && inner == found

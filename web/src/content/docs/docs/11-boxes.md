@@ -58,6 +58,8 @@ A method that takes `self` by value can't be called on a box: that would move th
 
 A box can be passed where a reference to its contents is expected: `&b` (with `b: Box[T]`) or a `r: &Box[T]` can be passed to a `&T` parameter, and `&mut b` to a `&mut T` parameter. See [Passing references to functions](10-ownership.md#passing-references-to-functions).
 
+A `Box[dyn Shape]` holds a value of any type that has the trait `Shape`. That is how one vector can hold values of different types: see [Trait objects with `dyn`](20-traits.md#trait-objects-with-dyn). Such a value can't be moved out of its box, and the box can't be cloned.
+
 ## Recursive types
 
 A struct or enum can't contain itself directly (E0229), but it can contain a box of itself:

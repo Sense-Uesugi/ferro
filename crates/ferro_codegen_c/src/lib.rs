@@ -6,10 +6,12 @@ use std::path::Path;
 use ferro_diag::{SourceFile, Span};
 use ferro_fir::*;
 
+mod dyn_;
 mod ops;
 mod types;
 mod vec_fns;
 
+use dyn_::{contents, dyn_value};
 use ferro_sema::BuiltinEnum;
 use types::{
     GenTypes, box_inner_fn, box_new_fn, c_type, clone_value, closure_value, drop_fn, empty_value,
@@ -40,6 +42,7 @@ pub fn generate(m: &FirModule, file: &SourceFile, opts: &CodegenOptions) -> Stri
     types::emit_helper_prototypes(m, &types, &mut out);
     out.push('\n');
     types::emit_helpers(m, &types, &mut out);
+    dyn_::emit_tables(m, &mut out);
     types::emit_env_fns(m, &mut out);
     types::emit_value_fns(m, &mut out);
     vec_fns::emit(m, &mut out);
@@ -285,7 +288,10 @@ impl FnGen<'_> {
                 Proj::Field(i) => {
                     let _ = write!(out, ".{}", field_name(self.m, ty, *i));
                 }
-                Proj::Deref => out = format!("(*{out})"),
+                Proj::Deref => {
+                    let inner = self.m.tcx.deref_target(ty).unwrap_or(ty);
+                    out = contents(self.m, &out, inner);
+                }
                 Proj::VariantField { variant, field } => {
                     let _ = write!(out, ".{}", variant_field_name(self.m, ty, *variant, *field));
                 }
@@ -340,7 +346,19 @@ impl FnGen<'_> {
         match rv {
             Rvalue::Use(op) => self.operand(op),
             Rvalue::Cast(op, ty) => self.cast(op, *ty),
-            Rvalue::Ref(_, place) => format!("(&{})", self.place(place)),
+            Rvalue::Ref(_, place) => {
+                let ty = self.f.place_ty(&self.m.tcx, place);
+                match self.m.tcx.dyn_of(ty) {
+                    // The place is written as a pointer to it.
+                    Some(_) => self.place(place),
+                    None => format!("(&{})", self.place(place)),
+                }
+            }
+            Rvalue::Dyn(op, ty) => {
+                let held = self.m.tcx.deref_target(self.ty(op));
+                let held = held.expect("checked by validate");
+                dyn_value(self.m, &self.operand(op), held, *ty)
+            }
             // Both are the C function and the environment.
             Rvalue::FnRef(_, place) => {
                 let ty = self.f.place_ty(&self.m.tcx, dest);
@@ -443,6 +461,7 @@ impl FnGen<'_> {
                     | TyKind::Unit
                     | TyKind::Param(_)
                     | TyKind::Ref(..)
+                    | TyKind::Dyn(_)
                     | TyKind::Fn { .. }
                     | TyKind::FnRef { .. }
                     | TyKind::Env(_)
@@ -635,6 +654,11 @@ impl FnGen<'_> {
         let args: Vec<String> = args.iter().map(|a| self.operand(a)).collect();
         let dest = self.place(dest);
         let a = &args[0];
+        let is_dyn = |rc| self.m.tcx.dyn_inside(rc).is_some();
+        let data = |a: &str| match self.m.tcx.deref_target(arg_ty).is_some_and(is_dyn) {
+            true => format!("{a}->data"),
+            false => format!("*{a}"),
+        };
         let line = match f {
             RcFn::New => format!("{dest} = {}({a});", box_new_fn(self.m, dest_ty)),
             RcFn::TryUnwrap => {
@@ -646,8 +670,8 @@ impl FnGen<'_> {
                      else {dest} = (({result}){{ .tag = {err}, .u.v{err} = {{ {a} }} }});"
                 )
             }
-            RcFn::PtrEq => format!("{dest} = *{a} == *{};", args[1]),
-            RcFn::Count => format!("{dest} = (int64_t)*ferro_rc_count(*{a});"),
+            RcFn::PtrEq => format!("{dest} = {} == {};", data(a), data(&args[1])),
+            RcFn::Count => format!("{dest} = (int64_t)*ferro_rc_count({});", data(a)),
         };
         let _ = writeln!(self.out, "    {line}");
     }
@@ -804,6 +828,18 @@ impl FnGen<'_> {
                             args.join(", ")
                         );
                     }
+                    Callee::Dyn(_, n) => {
+                        let value = self.operand(&args[0]);
+                        let mut c_args = vec![format!("{value}.data")];
+                        c_args.extend(args[1..].iter().map(|a| self.operand(a)));
+                        let _ = writeln!(
+                            self.out,
+                            "    {} = {value}.vt->{}({});",
+                            self.place(dest),
+                            dyn_::method(*n),
+                            c_args.join(", ")
+                        );
+                    }
                     Callee::Value(f) => {
                         let f = self.place(f);
                         let mut c_args = vec![format!("{f}.env")];
@@ -816,7 +852,7 @@ impl FnGen<'_> {
                         );
                     }
                     Callee::Op(Op::Display, ty) => {
-                        let value = (format!("(*{})", self.operand(&args[0])), *ty);
+                        let value = (contents(self.m, &self.operand(&args[0]), *ty), *ty);
                         self.format(&[FmtPiece::Arg { debug: false }], &[value], dest);
                     }
                     Callee::Op(op, ty) => {

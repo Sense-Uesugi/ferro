@@ -1,0 +1,86 @@
+// `dyn Display`, `dyn Hash`, traits without methods, and values without a
+// size.
+type Money struct { cents: int }
+impl Display for Money {
+    fn to_string(&self) -> String { format("{}.{}", self.cents / 100, self.cents % 100) }
+}
+impl Hash for Money {}
+type Key struct { a: int, b: String }
+impl Hash for Key { fn hash(&self) -> u64 { 42 } }
+
+trait Marker {}
+type Nothing struct {}
+type Loud struct { s: String }
+impl Marker for Nothing {}
+impl Marker for Loud {}
+impl Marker for () {}
+impl Drop for Loud { fn drop(&mut self) { println("drop {}", self.s) } }
+
+trait Count { fn count(&self) -> int { 1 } }
+impl Count for Nothing {}
+impl Count for () {}
+impl Drop for Nothing { fn drop(&mut self) { println("drop nothing") } }
+
+fn say(x: &dyn Display) -> String { format("{} {}!", x, x.to_string()) }
+fn hashed(x: &dyn Hash) -> u64 { x.hash() }
+fn marked(x: &dyn Marker) { println("{:?}", x) }
+
+fn main() {
+    let all: Vec[Box[dyn Display]] = vec[Box.new(1), Box.new("two"), Box.new(3.5), Box.new('4'), Box.new(true), Box.new(Money { cents: 650 })]
+    for x in &all {
+        println("{} {:?} {}", x, x, say(x))
+        print("{}", x)
+        println("")
+    }
+    println("{} {}", say(&5), say(&Money { cents: 125 }))
+    let shared: Rc[dyn Display] = Rc.new("shared")
+    println("{} {}", shared, *shared)
+    println("{}", Display.to_string(&*shared))
+
+    println("{}", hashed(&5) == 5.hash())
+    println("{}", hashed(&"a") == "a".hash())
+    println("{}", hashed(&Money { cents: 1 }) == Money { cents: 1 }.hash())
+    let keys: Vec[Box[dyn Hash]] = vec[Box.new(Key { a: 1, b: "k" }), Box.new(Money { cents: 1 })]
+    println("{} {}", keys[0].hash(), Hash.hash(&*keys[1]) == Money { cents: 1 }.hash())
+
+    marked(&Nothing {})
+    let m: Vec[Box[dyn Marker]] = vec[Box.new(Nothing {}), Box.new(Loud { s: "loud" }), Box.new(())]
+    println("{:?}", m)
+    let r: Rc[dyn Marker] = Rc.new(Loud { s: "rc" })
+    let s = r.clone()
+    marked(&r)
+    println("{}", Rc.count(&s))
+    let n: Rc[dyn Count] = Rc.new(Nothing {})
+    let u: Box[dyn Count] = Box.new(())
+    println("{} {}", n.count(), u.count())
+}
+// expect:
+// 1 1 1 1!
+// 1
+// two "two" two two!
+// two
+// 3.5 3.5 3.5 3.5!
+// 3.5
+// 4 '4' 4 4!
+// 4
+// true true true true!
+// true
+// 6.50 Money { cents: 650 } 6.50 6.50!
+// 6.50
+// 5 5! 1.25 1.25!
+// shared shared
+// shared
+// true
+// true
+// true
+// 42 true
+// Nothing
+// drop nothing
+// [Nothing, Loud { s: "loud" }, ()]
+// Loud { s: "rc" }
+// 2
+// 1 1
+// drop nothing
+// drop rc
+// drop nothing
+// drop loud

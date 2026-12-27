@@ -15,6 +15,7 @@ Small, complete Ferro programs. Each one starts with a comment that says what it
 | [`closures.fe`](closures.fe) | A shop that tells handlers about its sales: functions in vectors and fields, closures that own what they captured and one that counts, a function that returns a closure, `map`, `filter`, `sort_by` and `unwrap_or_else` |
 | [`hashmap.fe`](hashmap.fe) | A generic hash map with `insert`, `get`, `remove` and growth: `Hash` and `Eq` as bounds and for your own keys, `update` and `each` with closures |
 | [`search.fe`](search.fe) | The cheapest way through a map and the riddle of the two jugs: one search for any type of state, told what to do by closures, with paths that share steps through `Rc` |
+| [`pipeline.fe`](pipeline.fe) | A chain of text filters put together at run time: `Box[dyn Step]` in a vector, a `&mut dyn` parameter, a struct with a function in it |
 
 Run them from the repository root, because `wordfreq.fe` reads `examples/wordfreq.txt` by that path:
 

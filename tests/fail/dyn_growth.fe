@@ -1,0 +1,21 @@
+// Making a `dyn` value of a type needs all the methods of the trait for that
+// type, and here each of them needs a bigger type again.
+type Pair[A, B] struct { a: A, b: B }
+trait Nest { fn nest(&self) -> Box[dyn Nest] }
+impl Nest for int { fn nest(&self) -> Box[dyn Nest] { Box.new(1) } }
+impl[A: Nest, B: Nest] Nest for Pair[A, B] {
+    fn nest(&self) -> Box[dyn Nest] { wrap[A, B]() }
+}
+fn wrap[A: Nest, B: Nest]() -> Box[dyn Nest] {
+    let v: Vec[Pair[Pair[A, B], B]] = vec[]
+    match first(v) {
+        Some(x) => Box.new(x), // error: E0242 @ 12
+        None => Box.new(1),
+    }
+}
+fn first[T](v: Vec[T]) -> Option[T] { var v = v; v.pop() }
+
+fn main() {
+    let x: Box[dyn Nest] = Box.new(Pair { a: 1, b: 2 })
+    let y = x.nest()
+}

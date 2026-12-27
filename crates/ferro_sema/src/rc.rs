@@ -110,6 +110,11 @@ impl Checker<'_> {
                 let hint = expected.and_then(|t| self.t.tcx.builtin_payload(t, BuiltinEnum::ERR));
                 let ty = self.expr_with(args[0], hint);
                 match self.t.tcx.rc_inner(ty) {
+                    Some(inner)
+                        if self.needs_size(inner, self.span(args[0]), "`Rc.try_unwrap`") =>
+                    {
+                        Ty::ERROR
+                    }
                     Some(inner) => self.t.tcx.result(inner, ty),
                     None => self.not_an_rc(args[0], ty, false),
                 }
@@ -135,6 +140,13 @@ impl Checker<'_> {
     /// arguments.
     fn rc_type_call(&mut self, f: RcFn, rc: Ty, args: &[ExprId]) -> Ty {
         let inner = self.t.tcx.rc_inner(rc).expect("an `Rc`");
+        let what = format!("`Rc.{}`", f.name());
+        if matches!(f, RcFn::New | RcFn::TryUnwrap)
+            && self.needs_size(inner, self.span(args[0]), &what)
+        {
+            self.check_args_only(args);
+            return Ty::ERROR;
+        }
         let (param, ret) = match f {
             RcFn::New => (inner, rc),
             RcFn::TryUnwrap => (rc, self.t.tcx.result(inner, rc)),
@@ -296,7 +308,7 @@ impl Checker<'_> {
             Some(rc) => {
                 let mut hint = "the value in an `Rc` may have other owners, so it can't be changed"
                     .to_string();
-                if !self.t.tcx.holds_fn(self.contents_ty(rc)) {
+                if self.t.tcx.never_cloned(self.contents_ty(rc)).is_none() {
                     let copy = match self.copy_of_contents(rc) {
                         Some(copy) => format!("change a copy of it, `{copy}`,"),
                         None => "change a copy of it".to_string(),

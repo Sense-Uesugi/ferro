@@ -1,0 +1,60 @@
+// Where a `dyn` type can be written, and for which traits.
+trait Shape { fn area(&self) -> f64 }
+trait Eat { fn eat(self) }
+trait Same { fn same(&self, other: &Self) -> bool }
+trait Make { fn make() -> int }
+trait Back { fn back(&self) -> Option[Self] }
+trait Each { fn each(&self, f: fn(&Self) -> int) }
+trait Other { fn other(&self) }
+type Circle struct { r: f64 }
+type Pair[A, B] struct { a: A, b: B }
+type Holds struct { s: dyn Shape } // error: E0269 @ 11
+type Either enum { One(s: dyn Shape), Two(s: Box[dyn Shape]) } // error: E0269 @ 12
+
+fn param(x: dyn Shape) {} // error: E0269 @ 14
+fn result() -> dyn Shape { panic("") } // error: E0269 @ 15
+fn in_vec(x: Vec[dyn Shape], y: &Vec[dyn Shape]) {}
+// error: E0269 @ 16:18
+// error: E0269 @ 16:38
+fn in_option(x: Option[dyn Shape]) {} // error: E0269 @ 19
+fn in_tuple(x: (int, dyn Shape)) {} // error: E0269 @ 20
+fn in_pair(x: Pair[int, dyn Shape]) {} // error: E0269 @ 21
+fn in_fn(x: fn(dyn Shape) -> int) {} // error: E0269 @ 22
+fn local() {
+    let x: dyn Shape = Circle { r: 1.0 } // error: E0269 @ 24
+    let v = Vec[dyn Shape].new() // error: E0269 @ 25
+    let f = fn(x: dyn Shape) => 1 // error: E0269 @ 26
+}
+fn twice(x: Box[Box[dyn Shape]], y: Rc[Box[dyn Shape]], z: &Box[dyn Shape]) {}
+
+// A method that needs to know what `Self` is.
+fn by_value(b: Box[dyn Eat]) { b.eat() } // error: E0268 @ 31
+fn self_param(x: &dyn Same) {} // error: E0268 @ 32
+fn no_self(x: &dyn Make) {} // error: E0268 @ 33
+fn self_result(x: &dyn Back) {} // error: E0268 @ 34
+fn self_deep(x: &dyn Each, again: Box[dyn Each]) {} // error: E0268 @ 35
+fn builtin(a: &dyn Clone, b: &dyn Eq, c: Box[dyn Ord], d: Rc[dyn Copy]) {}
+// error: E0268 @ 36:20
+// error: E0268 @ 36:35
+// error: E0268 @ 36:50
+// error: E0268 @ 36:66
+fn dropped(x: Box[dyn Drop]) {} // error: E0270 @ 41
+fn fine(x: &dyn Display, y: Box[dyn Hash]) {}
+
+// Not a trait, not a type, more than one.
+fn bare(x: Shape, y: &Shape, z: Box[Same]) {}
+// error: E0260 @ 45:12
+// error: E0260 @ 45:23
+// error: E0260 @ 45:37
+fn not_a_trait(x: &dyn Circle) {} // error: E0260 @ 49
+fn unknown(x: &dyn Shap) {} // error: E0204 @ 50
+fn stored(x: Vec[&dyn Shape]) {} // error: E0310 @ 51
+fn both(x: &dyn Shape + Other) {} // error: E0272 @ 52
+
+// A trait can't be implemented for them.
+impl Other for dyn Shape { fn other(&self) {} } // error: E0266 @ 55
+impl Other for Box[dyn Shape] { fn other(&self) {} } // error: E0266 @ 56
+impl Shape for Box[dyn Shape] { fn area(&self) -> f64 { 1.0 } } // error: E0266 @ 57
+impl Other for Rc[dyn Shape] { fn other(&self) {} } // error: E0266 @ 58
+
+fn main() {}

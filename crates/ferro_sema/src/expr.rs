@@ -63,9 +63,14 @@ impl Checker<'_> {
     /// Checks `e` and records its type. `expected` is a hint only: callers
     /// that require a type use `expect`.
     pub(crate) fn expr_with(&mut self, e: ExprId, expected: Option<Ty>) -> Ty {
+        // No value is a `dyn Shape` by itself.
+        let expected = expected.filter(|&t| self.t.tcx.dyn_of(t).is_none());
         let ty = self.expr_inner(e, expected);
         self.t.expr_ty[e.0 as usize] = ty;
-        ty
+        match expected {
+            Some(expected) => self.make_dyn(e, ty, expected),
+            None => ty,
+        }
     }
 
     fn expr_inner(&mut self, e: ExprId, expected: Option<Ty>) -> Ty {
@@ -677,6 +682,9 @@ impl Checker<'_> {
             })),
             _ => expected.and_then(|t| self.t.tcx.pointee(t)).map(|(t, _)| t),
         };
+        // The value in a variable can't become a `dyn` type while it is
+        // borrowed.
+        let hint = hint.filter(|&t| !self.is_place_form(a) || self.t.tcx.dyn_inside(t).is_none());
         let ty = self.expr_with(a, hint);
         if self.t.tcx.fn_ty(ty).is_some_and(|f| f.borrowed) {
             self.ref_to_borrowed_fn(a, ty);
@@ -760,6 +768,10 @@ impl Checker<'_> {
                 );
             }
             _ => {}
+        }
+        if self.needs_size(lhs_ty, lhs_span, "an assignment") {
+            self.expr(rhs);
+            return Ty::UNIT;
         }
         // `s += t` on strings is lowered as `s.push_str(&t)`.
         if op == Some(BinOp::Add) && lhs_ty == Ty::STRING {
@@ -1559,6 +1571,9 @@ impl Checker<'_> {
             );
             return false;
         }
+        if self.not_a_dyn_arg(a, ty, param) {
+            return false;
+        }
         self.coerce_expr(a, ty, param)
     }
 
@@ -1575,6 +1590,9 @@ impl Checker<'_> {
     /// `&mut` to a `fn` a `&fn` or `&mut fn`, but only a `&mut` to a
     /// `mut fn` a `&mut fn`, and never a `&fn`, which could run twice at a
     /// time. So a `mut fn` in an `Rc` can't be borrowed.
+    ///
+    /// A reference to a value with a trait becomes a reference to a `dyn`
+    /// type of it.
     pub(crate) fn ref_coercion(
         &self,
         found: Ty,
@@ -1609,13 +1627,20 @@ impl Checker<'_> {
         if to_mut && !from_mut && !ignore_mutability {
             return None;
         }
+        let no_rc = to_mut && !ignore_mutability;
+        let pointee = inner;
         let mut boxes = 0;
         while inner != target {
-            inner = match self.t.tcx.box_inner(inner) {
-                Some(boxed) => boxed,
-                None if to_mut && !ignore_mutability => return None,
-                None => self.t.tcx.rc_inner(inner)?,
+            let next = match self.t.tcx.box_inner(inner) {
+                None if no_rc => None,
+                boxed => boxed.or_else(|| self.t.tcx.rc_inner(inner)),
             };
+            let Some(next) = next else {
+                // `&Circle` for a `&dyn Shape`.
+                let bound = self.t.tcx.dyn_of(target)?;
+                return self.boxes_to_dyn(pointee, bound, no_rc);
+            };
+            inner = next;
             boxes += 1;
         }
         Some(boxes)
