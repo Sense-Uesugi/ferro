@@ -1,0 +1,144 @@
+// Traits and `Rc`: calls that look through the handle, impls for the
+// handle itself, and bounds that it satisfies.
+trait Show {
+    fn show(&self) -> String
+    fn twice(&self) -> String { self.show() + self.show() }
+}
+trait Total { fn total(&self) -> int }
+trait Take { fn take(self) -> int }
+trait Reset {
+    fn reset(&mut self)
+    fn count(&self) -> int
+}
+
+type P struct { x: int }
+type Noisy[T] struct { v: T }
+
+impl Show for P { fn show(&self) -> String { "P" } }
+impl Show for int { fn show(&self) -> String { "i" } }
+impl Show for String { fn show(&self) -> String { self.clone() } }
+impl[T: Show] Show for Rc[T] {
+    fn show(&self) -> String { "rc " + (**self).show() }
+}
+impl[T: Show] Show for Noisy[T] {
+    fn show(&self) -> String { "<" + self.v.show() + ">" }
+}
+
+// Only for the contents.
+impl Total for P { fn total(&self) -> int { self.x } }
+impl[T: Total] Total for Vec[T] {
+    fn total(&self) -> int {
+        var n = 0
+        for x in self { n += x.total() }
+        n
+    }
+}
+
+// By value: a copy of what an `Rc` holds, or the handle itself.
+impl Take for int { fn take(self) -> int { self } }
+impl[T] Take for Rc[T] {
+    fn take(self) -> int { Rc.count(&self) }
+}
+
+// `&mut self` changes which value the handle points to, and leaves the
+// value alone.
+impl[T: Zero] Reset for Rc[T] {
+    fn reset(&mut self) { *self = Rc.new(T.zero()) }
+    fn count(&self) -> int { Rc.count(self) }
+}
+trait Zero { fn zero() -> Self }
+impl Zero for P { fn zero() -> P { P { x: 0 } } }
+impl Zero for int { fn zero() -> int { 0 } }
+impl[T: Zero] Zero for Rc[T] { fn zero() -> Self { Rc.new(T.zero()) } }
+
+fn show_of[T: Show](x: &T) -> String { x.twice() }
+fn total_of[T: Total](x: &T) -> int { x.total() }
+fn total_in[T: Total](x: &Rc[T]) -> int { x.total() }
+fn copy_of[T: Clone](x: &T) -> T { x.clone() }
+fn zero[T: Zero]() -> T { T.zero() }
+
+// `T` isn't `Clone`, but handles to it are.
+fn two_handles[T](x: T) -> int {
+    let a = Rc.new(x)
+    let b = copy_of(&a)
+    let c = Clone.clone(&a)
+    Rc.count(&a) + (if Rc.ptr_eq(&b, &c) { 10 } else { 0 })
+}
+
+fn main() {
+    let r = Rc.new(P { x: 5 })
+    println("{} {}", r.show(), r.twice())
+    println("{}", show_of(&r))
+    println("{}", show_of(&*r))
+    println("{}", Show.show(&r) + Show.show(&*r))
+    println("{}", Rc.new(Noisy { v: Rc.new("s") }).show())
+    println("{}", Box.new(Rc.new(4)).show())
+
+    println("{} {} {}", r.total(), total_of(&*r), total_in(&r))
+    let v = Rc.new(vec[P { x: 1 }, P { x: 2 }])
+    println("{} {}", v.total(), v.len())
+
+    let n = Rc.new(Box.new(7))
+    let m = n.clone()
+    println("{} {}", m.take(), n.count_of())
+    println("{}", Rc.new(9).take_in())
+
+    var a = Rc.new(P { x: 3 })
+    let b = a.clone()
+    println("{}", a.count())
+    a.reset()
+    println("{} {} {} {}", a.x, b.x, a.count(), Rc.count(&b))
+    var boxed = Box.new(a)
+    boxed.reset()
+    again(&mut boxed)
+    println("{}", boxed.x)
+
+    let z: Rc[Rc[int]] = zero()
+    println("{} {}", **z, Rc[int].zero())
+    println("{}", two_handles(P { x: 1 }))
+    println("{}", two_handles(vec["a"]))
+
+    // The copy is made while the handle is borrowed, or before it changes.
+    var h = Rc.new(4)
+    println("{} {}", add(&h, h.take_in()), h.set(h.take_in() + *h))
+    println("{}", h.together(&h))
+}
+
+trait Set {
+    fn set(&mut self, n: int) -> int
+    fn together(&self, other: &Self) -> int
+}
+impl[T] Set for Rc[T] {
+    fn set(&mut self, n: int) -> int { n }
+    fn together(&self, other: &Self) -> int { Rc.count(self) + Rc.count(other) }
+}
+fn add(a: &Rc[int], n: int) -> int { **a + n }
+
+trait CountOf { fn count_of(&self) -> int }
+// The contents of an `Rc` are taken only as a copy.
+trait TakeIn { fn take_in(self) -> int }
+impl TakeIn for int { fn take_in(self) -> int { self } }
+
+fn again(b: &mut Box[Rc[P]]) { b.reset() }
+
+impl[T] CountOf for Rc[T] { fn count_of(&self) -> int { Rc.count(self) } }
+
+// expect:
+// rc P rc Prc P
+// rc Prc P
+// PP
+// rc PP
+// rc <rc s>
+// rc i
+// 5 5 5
+// 3 2
+// 2 1
+// 9
+// 2
+// 0 3 1 1
+// 0
+// 0 0
+// 13
+// 13
+// 8 8
+// 2

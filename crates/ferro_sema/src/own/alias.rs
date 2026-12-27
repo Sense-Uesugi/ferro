@@ -183,7 +183,10 @@ impl Checker<'_> {
 
     /// How many references and boxes the type of `e` goes through.
     fn ref_levels(&self, e: ExprId) -> usize {
-        let mut ty = self.t.ty(e);
+        self.levels(self.t.ty(e))
+    }
+
+    fn levels(&self, mut ty: Ty) -> usize {
         let mut n = 0;
         while let Some(inner) = self.t.tcx.deref_target(ty) {
             ty = inner;
@@ -527,25 +530,36 @@ impl<'c, 'a> Uses<'c, 'a> {
     }
 
     /// The receiver of a method that borrows `self`: auto-ref borrows
-    /// the place behind every reference on `recv`.
-    fn receiver(&mut self, recv: ExprId, access: Access) {
+    /// the place behind every reference on `recv`. A method of a trait can
+    /// belong to a box or an `Rc` itself: it borrows the place of the type
+    /// `self_ty`.
+    fn receiver(&mut self, recv: ExprId, self_ty: Option<Ty>, access: Access) {
         let start = self.out.len();
         match self.cx.path_of(recv) {
             Some(path) => {
                 self.indices(recv);
-                let levels = self.cx.ref_levels(recv);
+                let levels = match self_ty {
+                    Some(ty) => self.cx.ref_levels(recv) - self.cx.levels(ty),
+                    None => self.cx.ref_levels(recv),
+                };
                 let text = self.cx.place_text(recv);
                 let text = if levels > 0 { format!("*{text}") } else { text };
                 self.push(path.deref(levels), access, self.cx.span(recv), text);
                 if let Some(u) = self.out.last_mut() {
-                    u.receiver = true;
+                    u.receiver = access.is_borrow();
                 }
             }
             None => {
                 self.parts(recv);
                 let mut sources = vec![];
                 self.cx.receiver_sources(recv, &mut sources);
-                self.push_sources(start, sources, access, self.cx.span(recv), true);
+                self.push_sources(
+                    start,
+                    sources,
+                    access,
+                    self.cx.span(recv),
+                    access.is_borrow(),
+                );
             }
         }
     }
@@ -740,10 +754,15 @@ impl<'c, 'a> Uses<'c, 'a> {
         let Some(res) = self.cx.t.method.get(&call) else {
             return;
         };
+        let self_ty = self.cx.t.trait_self_ty(call);
         match res.receiver(&self.cx.t) {
+            // A Copy value behind references, boxes or `Rc`s is copied out.
+            Some(ReceiverKind::Value) if self_ty.is_some_and(|ty| self.cx.t.tcx.is_copy(ty)) => {
+                self.receiver(recv, self_ty, Access::Read)
+            }
             Some(ReceiverKind::Value) => self.value(recv),
-            Some(ReceiverKind::Ref) => self.receiver(recv, Access::Shared),
-            Some(ReceiverKind::RefMut) => self.receiver(recv, Access::Mut),
+            Some(ReceiverKind::Ref) => self.receiver(recv, self_ty, Access::Shared),
+            Some(ReceiverKind::RefMut) => self.receiver(recv, self_ty, Access::Mut),
             None => {}
         }
     }
@@ -1126,7 +1145,7 @@ impl AliasCheck<'_, '_> {
             return;
         }
         let mut lhs = Uses::new(self.cx);
-        lhs.receiver(a, Access::Mut);
+        lhs.receiver(a, None, Access::Mut);
         let mut rhs = Uses::new(self.cx);
         rhs.lasting = false;
         rhs.operand(b);
