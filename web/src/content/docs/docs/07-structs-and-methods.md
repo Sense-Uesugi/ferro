@@ -86,7 +86,7 @@ println("{:?}", Point { x: 3, y: 4 })   // Point { x: 3, y: 4 }
 println("{:?}", Empty {})               // Empty
 ```
 
-`{}` doesn't work on structs (E0218), and neither do `==` and `<` (E0219). Compare the fields instead.
+`{}` works once the struct [says how it prints](20-traits.md#printing-your-own-types), and is E0218 until then. `==` and `<` don't work on structs (E0219). Compare the fields instead.
 
 ## Methods
 
@@ -146,7 +146,8 @@ Calling a method on the type (`Counter.get()`) or an associated function on a va
 ### Rules
 
 - `impl` works for structs declared in the same file. For a generic struct, write `impl[T] Stack[T]` ([chapter 19](19-generics.md#methods)). A type may have several `impl` blocks; all names across them must be different (E0212). Two different types may each have a method with the same name.
-- Methods can't be defined for built-in types such as `int` (E0230).
-- A `self` parameter outside an `impl` block is E0231.
+- Methods can't be defined for built-in types such as `int` (E0230), except through a [trait](20-traits.md) of your own: `impl Show for int`.
+- A method that several types share, or that generic code should call, belongs in a trait: `impl Shape for Rect` ([chapter 20](20-traits.md)). A type's own methods come before those of its traits.
+- A `self` parameter outside an `impl` block or a trait is E0231.
 - Methods and associated functions aren't free functions: inside `impl Counter`, call `Counter.new(...)` or `Self.new(...)`, not `new(...)`.
 - `{:?}` and field access work through `self` the same as on a value: `println("{:?}", self)` prints the struct.

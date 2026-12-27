@@ -34,7 +34,7 @@ The escapes are the ones of [character literals](01-lexical-structure.md#literal
 
 Each time a literal is evaluated it makes a new string on the heap, so `var s = "a"` in a loop allocates on every iteration. Keeping literals in static memory until they change is an optimization for later.
 
-The format string of `print`, `println` and `eprintln`, and the message of `panic`, must still be literals written in place (E0215). To print a `String` you have, use a placeholder: `println("{}", s)`.
+The format string of `print`, `println`, `eprintln` and `format`, and the message of `panic`, must still be literals written in place (E0215). To print a `String` you have, use a placeholder: `println("{}", s)`.
 
 ## Printing
 
@@ -54,6 +54,22 @@ println("{:?}", s)    // "tab\there \"quoted\""
 | everything else, `'` included | itself |
 
 Strings inside other values print with `{:?}`: `Some("x")`, `Person { name: "Ada", age: 36 }`, `("a", 'b')`.
+
+## Making strings
+
+`format` puts values into a text, by the [rules of `println`](05-printing-panics-and-overflow.md#printing), and returns it as a `String`. `x.to_string()` is what `{}` prints for `x`. It works on numbers, `bool`, `char` and `String`, and on your own types that [say how they print](20-traits.md#printing-your-own-types):
+
+```ferro
+fn main() {
+    let n = 42
+    let line = format("{} is {:?}", n, "the answer")
+    println("{}", line)                              // 42 is "the answer"
+    println("{}", n.to_string() + "!")               // 42!
+    println("{}", 2.5.to_string().len())             // 3
+}
+```
+
+In a loop, `s += x.to_string()` or `s += format(..)` adds to a string without copying what is there already.
 
 ## Operators
 

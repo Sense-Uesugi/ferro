@@ -179,7 +179,7 @@ fn main() {
 }
 ```
 
-There are four bounds:
+These bounds are built in:
 
 | Bound | What it lets the body do | Types that have it |
 |---|---|---|
@@ -187,6 +187,9 @@ There are four bounds:
 | `Clone` | `.clone()` | every type |
 | `Eq` | `==`, `!=`, and `contains` on a vector | numbers, `bool`, `char`, `()`, `String` |
 | `Ord` | `<`, `<=`, `>`, `>=` | numbers, `bool`, `char` |
+| `Display` | `{}` and `.to_string()` | numbers, `bool`, `char`, `String`, and types that [say how they print](20-traits.md#printing-your-own-types) |
+
+The [traits](20-traits.md) of your program are bounds as well: `T: Shape` allows the methods that `Shape` declares.
 
 A bound gives only what its row says. `T: Ord` doesn't allow `==`; write `T: Ord + Eq` for both.
 
@@ -208,7 +211,7 @@ error[E0219]: cannot apply operator `==` to type `T`
   = hint: add a bound: `T: Eq`
 ```
 
-No bound allows arithmetic, `{}` or `std.mem.take`, so a function that adds up numbers of any type can't be written yet. A `T` has no fields and can't be matched on, except by a variable or `_`.
+No built-in bound allows arithmetic or `std.mem.take`. A function that adds up numbers of any type needs a [trait](20-traits.md) of your own with a method for it. A `T` has no fields and can't be matched on, except by a variable or `_`.
 
 A generic body is checked once, where it is written. Calling the function with a new type can't cause an error inside it. A type that lacks a bound is an error at the call:
 
@@ -308,4 +311,4 @@ The compiler makes a separate copy of a generic function for each combination of
 
 ## Planned
 
-- Traits (v0.2): bounds of your own, and `==`, `<` and `{}` for your own types.
+- `==` and `<` for your own types (v0.2).

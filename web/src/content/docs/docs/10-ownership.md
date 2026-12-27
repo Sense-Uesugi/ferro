@@ -40,7 +40,7 @@ A value moves wherever it is used as a whole: a `let` initializer, the right sid
 
 Some uses only look at a value and never move it:
 
-- printing it with `print`, `println` or `eprintln`;
+- printing it with `print`, `println` or `eprintln`, or using it in `format`;
 - borrowing it with `&` or `&mut`, and calling `&self` or `&mut self` methods on it;
 - reading one of its fields, such as `p.x`;
 - `.clone()`;
@@ -317,7 +317,7 @@ fn deep(r: &&int) { ... }              // error[E0310]: a reference can't point 
 
 A `&` or `&mut` expression can only appear in three positions:
 
-- as an argument of a call, including method calls and `print`/`println`/`eprintln`;
+- as an argument of a call, including method calls and `print`/`println`/`eprintln`/`format`;
 - as the value matched by `match`, `if let` or `while let`;
 - as what a `for` loop iterates over: `for x in &v`.
 
@@ -372,7 +372,7 @@ This covers functions, methods, associated functions and built-ins:
 
 - **Receivers.** A method's `self` is its first argument, so `a.absorb(&mut a)` and `a.take_from(&a)` (with `&mut self`) are E0303. The other arguments may still read the receiver, because they are evaluated before the method borrows it: `p.set_x(p.x + 1)` is fine.
 - **`&mut` parameters.** Passing the same `&mut` reference twice as `&mut` is E0303: `swap(r, r)`. Passing it twice as `&T` is fine.
-- **Printing.** `print`, `println` and `eprintln` borrow their arguments, so `println("{:?} {}", p, { p = q; 1 })` is E0303: `p` would be printed after it changed.
+- **Printing.** `print`, `println`, `eprintln` and `format` borrow their arguments, so `println("{:?} {}", p, { p = q; 1 })` is E0303: `p` would be printed after it changed.
 - **Nested calls.** A borrow made inside a nested call ends when that call returns, because no function returns a reference. `add(bump(&mut n), &mut n)` is fine: `bump` is done with `n` before the second argument borrows it. Order matters the other way round: in `add(&mut n, bump(&mut n))`, the first borrow is still live when `bump` runs.
 - **References out of blocks and branches.** A reference that a block, `if`, `match` or `loop` yields still borrows what it points to: `both({v}, v)` and `both(loop { if c { break v }; spin() }, v)` pass `*v` twice. So does a place reached through one: `mixed(&mut {b}.items, &b.items)` is E0303.
 - **Compound assignment.** `a += b` on strings is checked like a call to a `&mut self` method on `a`: the right side may read `a` (`s += s`), but not change it or what holds it (`v[i] += { v.clear(); "x" }`). See [Strings](13-strings.md#operators).

@@ -60,7 +60,7 @@ fn swap(p: (int, bool)) -> (bool, int) {
 
 ## Printing
 
-Tuples can't be printed with `{}` (E0218), but `{:?}` prints them, recursively, the same way Rust does:
+Tuples can't be printed with `{}` (E0218), whatever is in them, but `{:?}` prints them, recursively, the same way Rust does:
 
 ```ferro
 println("{:?}", (255, (2.5, 'z'), ()))   // (255, (2.5, 'z'), ())

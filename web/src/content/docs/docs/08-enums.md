@@ -70,7 +70,7 @@ impl Shape {
 
 ## Printing
 
-`{:?}` prints an enum the way it was built: `Circle(1.5)`, `Rect(2.0, 3.0)`, `Empty`. Enums have no `{}` form (E0218).
+`{:?}` prints an enum the way it was built: `Circle(1.5)`, `Rect(2.0, 3.0)`, `Empty`. `{}` works once the enum [says how it prints](20-traits.md#printing-your-own-types), and is E0218 until then.
 
 ## Using enum values
 
