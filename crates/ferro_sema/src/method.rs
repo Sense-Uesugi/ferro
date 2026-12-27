@@ -182,7 +182,7 @@ impl Checker<'_> {
 
     /// The field `sym` of the struct `ty`, if it holds a function (or a
     /// box of one).
-    fn fn_field(&self, ty: Ty, sym: Symbol) -> Option<(u32, FnTy)> {
+    pub(crate) fn fn_field(&self, ty: Ty, sym: Symbol) -> Option<(u32, FnTy)> {
         let tcx = &self.t.tcx;
         let (_, def) = tcx.adt_of(ty)?;
         let i = def.field_index(sym)?;
@@ -211,16 +211,23 @@ impl Checker<'_> {
         self.find_trait(sym).filter(|_| !self.is_local(sym))
     }
 
-    /// `int.zero()`: a function that a trait of the program gives a type
-    /// whose name is a word of the language.
-    fn call_on_plain_type(&mut self, site: CallSite<'_>, recv: ExprId) -> Option<Ty> {
-        let ExprKind::Name(sym) = self.m.expr(recv).kind else {
+    /// The built-in type that `e` names, if that is a word of the language
+    /// like `int` or `String`.
+    pub(crate) fn word_type(&self, e: ExprId) -> Option<Ty> {
+        let ExprKind::Name(sym) = self.m.expr(e).kind else {
             return None;
         };
         let ty = crate::check::plain_builtin_type(self.name(sym))?;
+        let other = self.lookup(sym).is_some() || self.named_type(e).is_some();
+        (!other).then_some(ty)
+    }
+
+    /// `int.zero()`: a function that a trait of the program gives a type
+    /// whose name is a word of the language.
+    fn call_on_plain_type(&mut self, site: CallSite<'_>, recv: ExprId) -> Option<Ty> {
+        let ty = self.word_type(recv)?;
         // `String.new`
-        let own = ty == Ty::STRING && self.name(site.name.sym) == "new";
-        if own || self.lookup(sym).is_some() || self.named_type(recv).is_some() {
+        if ty == Ty::STRING && self.name(site.name.sym) == "new" {
             return None;
         }
         let ret = self.trait_assoc_call(site, TypeRef::Ty(ty))?;
@@ -616,14 +623,7 @@ impl Checker<'_> {
         }
         let Some(id) = id else {
             self.check_args_only(args);
-            let msg =
-                format!("no associated function named `{method}` found for type `{owner_name}`");
-            let d = Diagnostic::error("E0225", msg).primary(name.span, "not found");
-            self.err(match self.trait_hint(d, ty, name.sym) {
-                Ok(d) => d,
-                Err(d) => self.similar_name_hint(d, name.sym, self.user_method_names(ty, false)),
-            });
-            return Ty::ERROR;
+            return self.no_assoc_fn(owner, name);
         };
         let what = format!("function `{owner_name}.{method}`");
         let known = match owner {
@@ -633,6 +633,22 @@ impl Checker<'_> {
         let ret = self.call_fn(e, id, name.span, what, known, args, expected);
         self.t.method.insert(e, MethodRes::Assoc(id));
         ret
+    }
+
+    /// E0225 for `owner.name`, which doesn't exist.
+    pub(crate) fn no_assoc_fn(&mut self, owner: TypeRef, name: Ident) -> Ty {
+        let ty = self.decl_ty(owner);
+        let msg = format!(
+            "no associated function named `{}` found for type `{}`",
+            self.name(name.sym),
+            self.decl_name(owner)
+        );
+        let d = Diagnostic::error("E0225", msg).primary(name.span, "not found");
+        self.err(match self.trait_hint(d, ty, name.sym) {
+            Ok(d) => d,
+            Err(d) => self.similar_name_hint(d, name.sym, self.user_method_names(ty, false)),
+        });
+        Ty::ERROR
     }
 
     /// `&mut e`, and the receiver of a `&mut self` method, need a place

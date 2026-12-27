@@ -1,0 +1,38 @@
+// What a closure does and holds counts for the copies of generic functions.
+type W[T] struct { x: Option[T] }
+impl[T] Drop for W[T] {
+    fn drop(&mut self) {
+        let f = keep(W { x: Some(vec[Some(1)]) })
+        let v: Vec[T] = vec[]
+        let g = keep(W { x: Some(v) }) // error: E0242 @ 7
+    }
+}
+fn look[T](w: &W[T]) {}
+fn keep[T](w: W[T]) -> fn() { fn() { look(&w) } }
+
+type A[T] struct { x: Option[T] }
+impl[T] Drop for A[T] {
+    fn drop(&mut self) {
+        let f = fn() { // error: E0242 @ 16
+            let v: Vec[T] = vec[]
+            let a = A { x: Some(v) }
+        }
+        f()
+    }
+}
+trait Tr {
+    fn go(&self)
+    fn more(&self)
+}
+impl Tr for int {
+    fn go(&self) {}
+    fn more(&self) {}
+}
+impl[T] Tr for Vec[T] {
+    fn go(&self) {
+        let v: Vec[Vec[T]] = vec[]
+        let f: fn(&Vec[Vec[T]]) = Tr.go // error: E0242 @ 34
+    }
+    fn more(&self) { let f: fn(&Vec[T]) = Tr.more }
+}
+fn main() {}

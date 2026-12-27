@@ -278,6 +278,9 @@ impl Checker<'_> {
                 Some(Res::Fn(id)) => Some(id),
                 Some(Res::Local(_) | Res::Builtin(_)) | None => None,
             },
+            ExprKind::Field(base, name) if self.is_open_trait_fn(*base, name.sym) => {
+                return true;
+            }
             ExprKind::Field(base, name) => match self.named_type(*base) {
                 Some(owner @ TypeRef::Template(_)) => self.methods.get(&(owner, name.sym)).copied(),
                 Some(TypeRef::Ty(ty)) => {

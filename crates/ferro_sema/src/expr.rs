@@ -11,6 +11,7 @@ use crate::check::{Checker, LoopCx, LoopKind, count};
 use crate::format::parse_format;
 use crate::generics::TypeRef;
 use crate::infer::Site;
+use crate::trait_call::CallSite;
 use crate::{
     AdtKind, Bound, Builtin, BuiltinEnum, Coercion, FmtPiece, FnId, FnTy, Res, StringMethod,
     TemplateId, Ty, TyKind, VecMethod,
@@ -124,6 +125,12 @@ impl Checker<'_> {
                 Ty::ERROR
             }
             ExprKind::Field(base, name) => {
+                let site = CallSite {
+                    e,
+                    name: *name,
+                    args: &[],
+                    expected,
+                };
                 if let Some(owner) = self.type_ref(*base) {
                     if owner == TypeRef::Ty(Ty::ERROR) && self.type_exprs.contains(base) {
                         return Ty::ERROR;
@@ -144,16 +151,42 @@ impl Checker<'_> {
                         };
                         return self.fn_value(e, id, name.span, what, known, expected);
                     }
+                    if !variant {
+                        if let Some(ty) = self.trait_fn_of_type(site, owner) {
+                            self.t.expr_ty[base.0 as usize] = Ty::UNIT;
+                            return ty;
+                        }
+                        if self.is_op_of(ty, name.sym) {
+                            self.t.expr_ty[base.0 as usize] = Ty::UNIT;
+                            self.op_as_value(*name, &self.decl_name(owner));
+                            return Ty::ERROR;
+                        }
+                    }
                     if self.is_enum(ty) {
                         self.t.expr_ty[base.0 as usize] = Ty::UNIT;
                         return self.qualified_variant(e, owner, *name, None, expected);
                     }
-                    if let Some((name, _)) = self.bracketed(*base) {
-                        return self.type_args_as_value(name, self.span(*base));
+                    if owner != TypeRef::Ty(Ty::ERROR) {
+                        self.t.expr_ty[base.0 as usize] = Ty::UNIT;
+                        return self.no_assoc_fn(owner, *name);
                     }
+                }
+                if let Some(ty) = self.word_type(*base)
+                    && let Some(found) = self.trait_fn_of_type(site, TypeRef::Ty(ty))
+                {
+                    self.t.expr_ty[base.0 as usize] = Ty::UNIT;
+                    return found;
                 }
                 if self.builtin_method_value(*base, *name) {
                     return Ty::ERROR;
+                }
+                if let Some(bound) = self.trait_ref(*base) {
+                    self.t.expr_ty[base.0 as usize] = Ty::UNIT;
+                    return self.trait_fn_of_trait(site, bound);
+                }
+                if let Some(ty) = self.word_type(*base) {
+                    self.t.expr_ty[base.0 as usize] = Ty::UNIT;
+                    return self.no_assoc_fn(TypeRef::Ty(ty), *name);
                 }
                 let base_ty = self.expr(*base);
                 let base_ty = self.t.tcx.auto_deref(base_ty);
@@ -1039,7 +1072,7 @@ impl Checker<'_> {
         self.err(
             Diagnostic::error("E0207", msg)
                 .primary(span, "")
-                .hint("write a function that calls it, and use that as the value"),
+                .hint("call it in a closure, `fn(..) => ...`"),
         );
         true
     }

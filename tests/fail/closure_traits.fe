@@ -1,0 +1,84 @@
+// Functions and closures have none of the built-in traits, and can't have
+// impls.
+trait Shape {
+  fn area(&self) -> f64
+  fn unit() -> Self
+  fn later(&self) -> fn() -> f64 { fn() => self.area() } // error: E0310 @ 6
+}
+trait Other { fn area(&self) -> f64 }
+type Sq struct { s: f64 }
+impl Shape for Sq { fn area(&self) -> f64 { self.s }
+  fn unit() -> Sq { Sq { s: 1.0 } } }
+type Two struct { s: f64 }
+impl Shape for Two { fn area(&self) -> f64 { self.s }
+  fn unit() -> Two { Two { s: 1.0 } } }
+impl Other for Two { fn area(&self) -> f64 { self.s } }
+type D struct { name: String, f: fn() }
+impl Drop for D { fn drop(&mut self) { println("drop") } }
+type G[T] struct { x: T }
+impl[T] Shape for G[T] { fn area(&self) -> f64 { 1.0 }
+  fn unit() -> G[T] { panic("no") } }
+fn run(f: &fn()) { f() }
+fn runm(f: &mut fn()) { f() }
+fn nop() {}
+fn f1() { let f = Shape.area } // error: E0237 @ 24
+fn f2() { let f = Shape.unit } // error: E0237 @ 25
+fn f3() { let f: fn(&int) -> f64 = Shape.area } // error: E0241 @ 26
+fn f4() { let f = Two.area } // error: E0267 @ 27
+fn f5[T]() -> fn(&T) -> f64 { T.area } // error: E0225 @ 28
+fn f6() { let f = G.area } // error: E0237 @ 29
+fn f7() -> fn(&Sq) -> int { Sq.area } // error: E0202 @ 30
+fn f8(d: D) { let g = fn() { let n = d.name } } // error: E0306 @ 31
+fn g1(d: D) { runm(fn() { let D { name, f } = d }) } // error: E0311 @ 32
+fn g2(d: D) { let f: fn() -> String = fn() => d.name } // error: E0306 @ 33
+fn g3() { let d = D { name: "", f: nop }
+  let e = d.clone() } // error: E0241 @ 35
+fn g4(v: &Vec[fn()]) { let w = v.clone() } // error: E0241 @ 36
+fn g5() { let f = fn() -> int { 1 }
+  let g = f.clone() } // error: E0241 @ 38
+fn g6() { let g = fn() { let d = D { name: "", f: nop }
+  let D { name, f } = d } } // error: E0312 @ 40
+type P struct { a: int }
+fn dbl(x: int) -> int { x }
+impl Shape for fn(int) -> int { fn area(&self) -> f64 { 1.0 } } // error: E0266 @ 43
+impl Shape for mut fn() { fn area(&self) -> f64 { 1.0 } } // error: E0266 @ 44
+impl Shape for &fn() { fn area(&self) -> f64 { 1.0 } } // error: E0266 @ 45
+impl Shape for Vec[fn()] { fn area(&self) -> f64 { 1.0 } } // error: E0266 @ 46
+impl Clone for fn() { } // error: E0266 @ 47
+fn need[T: Eq](x: T) {}
+fn ord[T: Ord](x: T) {}
+fn hash[T: Hash](x: T) {}
+fn show[T: Display](x: T) {}
+fn clo[T: Clone](x: T) {}
+fn sh[T: Shape](x: T) {}
+fn uses(v: Vec[fn(int) -> int]) {
+  let f = fn(x: int) => x
+  need(dbl) // error: E0241 @ 56
+  ord(dbl) // error: E0241 @ 57
+  hash(dbl) // error: E0241 @ 58
+  show(dbl) // error: E0241 @ 59
+  clo(dbl) // error: E0241 @ 60
+  sh(dbl) // error: E0241 @ 61
+  dbl == dbl // error: E0219 @ 62
+  dbl < dbl // error: E0219 @ 63
+  f == f // error: E0219 @ 64
+  println("{}", f) // error: E0218 @ 65
+  let s = format("{}", f) // error: E0218 @ 66
+  f.eq(&f) // error: E0225 @ 67
+  f.cmp(&f) // error: E0225 @ 68
+  f.hash() // error: E0225 @ 69
+  f.to_string() // error: E0225 @ 70
+  f.clone() // error: E0241 @ 71
+  f.area() // error: E0225 @ 72
+  v == v // error: E0219 @ 73
+  v.contains(&f) // error: E0219 @ 74
+  let a = Shape.area // error: E0237 @ 75
+  let b = P.area // error: E0225 @ 76
+  let c = Clone.clone // error: E0207 @ 77
+  let d = P.clone // error: E0207 @ 78
+  let e = Eq.eq // error: E0207 @ 79
+  let g = Shape.nope // error: E0225 @ 80
+  let h = int.area // error: E0225 @ 81
+  let i: fn(&P) -> bool = P.eq // error: E0225 @ 82
+}
+fn main() {}

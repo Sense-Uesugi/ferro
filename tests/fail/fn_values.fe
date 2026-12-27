@@ -41,7 +41,7 @@ fn b2() { let f = println } // error: E0207 @ 40
 fn b3() { let f = Vec.push } // error: E0207 @ 41
 fn b4() { let f = String.len } // error: E0207 @ 42
 fn b5(c: Counter) { let f = c.get } // error: E0224 @ 43
-fn b6() { let f = Counter.nope } // error: E0201 @ 44
+fn b6() { let f = Counter.nope } // error: E0225 @ 44
 fn b7(c: Counter) { let f = Counter.get
   f(c); } // error: E0202 @ 46
 fn b8() { let f = dbl

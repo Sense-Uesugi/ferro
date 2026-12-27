@@ -115,9 +115,10 @@ impl Checker<'_> {
     }
 
     /// Whether `ty` itself has something called `sym`, which hides the
-    /// methods of traits.
+    /// methods of traits. A field with a function counts: `x.sym()` calls it.
     fn has_own(&mut self, ty: Ty, sym: Symbol) -> bool {
         self.method_of(ty, sym).is_some()
+            || self.fn_field(ty, sym).is_some()
             || (self.name(sym) != "clone" && self.method_arity(ty, sym).is_some())
     }
 
@@ -173,7 +174,7 @@ impl Checker<'_> {
                 self.t.method.insert(site.e, MethodRes::Op(op, self_ty));
                 sig.ret
             }
-            _ => self.ambiguous(site, self_ty, offers, "&x"),
+            _ => self.ambiguous(site, self_ty, offers, Some("&x")),
         }
     }
 
@@ -211,7 +212,7 @@ impl Checker<'_> {
         let (t, func) = match offers[..] {
             [] => return None,
             [Offer::User(t, func)] => (t, func),
-            _ => return Some(self.ambiguous(site, ty, &offers, "")),
+            _ => return Some(self.ambiguous(site, ty, &offers, Some(""))),
         };
         if self.is_unsupported_fn(func, site) {
             return Some(Ty::ERROR);
@@ -385,6 +386,154 @@ impl Checker<'_> {
         self.t.tcx.subst(ret, &map)
     }
 
+    // ----- functions as values -------------------------------------------
+
+    /// `Circle.area`, `T.area` or `Stack.area`, where a trait gives the
+    /// type `owner` this function. `None` if none does.
+    pub(crate) fn trait_fn_of_type(&mut self, site: CallSite<'_>, owner: TypeRef) -> Option<Ty> {
+        let ty = self.decl_ty(owner);
+        let mut offers = self.user_offers(ty, site.name.sym, true);
+        offers.extend(self.user_offers(ty, site.name.sym, false));
+        let (t, func) = match offers[..] {
+            [] => return None,
+            [Offer::User(t, func)] => (t, func),
+            _ => return Some(self.ambiguous(site, ty, &offers, None)),
+        };
+        let what = format!(
+            "function `{}.{}`",
+            self.decl_name(owner),
+            self.name(site.name.sym)
+        );
+        let generics = match owner {
+            TypeRef::Ty(_) => vec![],
+            TypeRef::Template(template) => self.t.tcx.template(template).params.clone(),
+        };
+        let open = OpenCall {
+            func,
+            what,
+            generics,
+            self_ty: ty,
+        };
+        Some(self.trait_fn_value(site, open, t))
+    }
+
+    /// `Shape.area` as a value. What `Self` is follows from the expected
+    /// type.
+    pub(crate) fn trait_fn_of_trait(&mut self, site: CallSite<'_>, bound: Bound) -> Ty {
+        let method = self.name(site.name.sym).to_string();
+        let Bound::User(t) = bound else {
+            if bound.op().is_none_or(|op| op.method() != method) {
+                return self.no_trait_fn(site, bound);
+            }
+            let trait_text = self.t.tcx.bound_name(bound).to_string();
+            self.op_as_value(site.name, &trait_text);
+            return Ty::ERROR;
+        };
+        let Some(func) = self.trait_fn_named(t, site.name.sym) else {
+            return self.no_trait_fn(site, bound);
+        };
+        let self_param = self.t.tcx.trait_def(t).self_param;
+        let open = OpenCall {
+            func,
+            what: format!("function `{}.{method}`", self.t.tcx.bound_name(bound)),
+            generics: vec![self_param],
+            self_ty: self.t.tcx.param_ty(self_param),
+        };
+        self.trait_fn_value(site, open, t)
+    }
+
+    /// The function `open` of the trait `t` as a value.
+    fn trait_fn_value(&mut self, site: CallSite<'_>, open: OpenCall, t: TraitId) -> Ty {
+        if self.is_unsupported_fn(open.func, site) {
+            return Ty::ERROR;
+        }
+        let info = self.t.fn_info(open.func).clone();
+        let mut sig = info.sig.params;
+        sig.push(info.sig.ret);
+        // Its declaration is wrong, and reported.
+        if sig.contains(&Ty::ERROR) {
+            return Ty::ERROR;
+        }
+        let to_self = HashMap::from([(info.generics[0], open.self_ty)]);
+        let ty = TyKind::Fn {
+            mutable: false,
+            sig,
+        };
+        let ty = self.t.tcx.intern(ty);
+        let mut ty = self.t.tcx.subst(ty, &to_self);
+        let mut self_ty = open.self_ty;
+        if !open.generics.is_empty() {
+            let of_trait = open.self_ty == self.t.tcx.param_ty(info.generics[0]);
+            let example = of_trait.then(|| self.implementor(t)).flatten();
+            let method = self.name(site.name.sym);
+            let infer = Site {
+                e: site.e,
+                span: site.name.span,
+                what: open.what,
+                example: example.map(|ty| format!("{ty}.{method}")),
+                generics: open.generics.clone(),
+                from_impl: 0,
+                known: vec![],
+                operands: vec![],
+                ret: ty,
+                broken: false,
+            };
+            let Some(found) = self.infer(infer, site.expected) else {
+                return Ty::ERROR;
+            };
+            let map = open.generics.into_iter().zip(found).collect();
+            ty = self.t.tcx.subst(ty, &map);
+            self_ty = self.t.tcx.subst(self_ty, &map);
+        }
+        if !self.has_bound(self_ty, Bound::User(t), site) {
+            return Ty::ERROR;
+        }
+        self.t.type_args.insert(site.e, vec![self_ty]);
+        self.t.fn_values.insert(site.e, open.func);
+        match site.expected {
+            Some(expected) if self.same_sig(ty, expected) => expected,
+            _ => ty,
+        }
+    }
+
+    /// The name of a type that implements the trait `t`, for examples.
+    fn implementor(&self, t: TraitId) -> Option<String> {
+        let mut impls = self.t.tcx.impls().iter();
+        let imp = impls.find(|i| i.bound == Bound::User(t) && i.params.is_empty())?;
+        Some(self.ty_name(imp.ty))
+    }
+
+    /// Whether `base.sym` is a function of a trait whose `Self` depends on
+    /// what is expected: `Shape.area`, or `Stack.area` for a generic type.
+    pub(crate) fn is_open_trait_fn(&self, base: ExprId, sym: Symbol) -> bool {
+        match (self.named_type(base), self.trait_ref(base)) {
+            (Some(TypeRef::Template(t)), _) => self.t.tcx.traits().any(|(id, _)| {
+                let imp = self.t.tcx.impl_for(Bound::User(id), TyCtor::Template(t));
+                imp.is_some() && self.trait_fn_named(id, sym).is_some()
+            }),
+            (None, Some(Bound::User(t))) => self.trait_fn_named(t, sym).is_some(),
+            _ => false,
+        }
+    }
+
+    /// Whether `sym` is the method of a built-in trait that `ty` has.
+    pub(crate) fn is_op_of(&self, ty: Ty, sym: Symbol) -> bool {
+        let name = self.name(sym);
+        let mut ops = Op::ALL.into_iter().filter(|op| op.method() == name);
+        ops.any(|op| self.op_offered(ty, op))
+    }
+
+    /// E0207 for the method `name` of a built-in trait, used as a value.
+    pub(crate) fn op_as_value(&mut self, name: Ident, owner: &str) {
+        let method = self.name(name.sym);
+        let msg = format!("`{owner}.{method}` is built in and cannot be used as a value");
+        self.err(
+            Diagnostic::error("E0207", msg)
+                .primary(name.span, "")
+                .hint("call it in a closure, `fn(x) => ...`"),
+        );
+    }
+
     // ----- errors --------------------------------------------------------
 
     /// Whether `ty` implements `b`, which the call `site` needs. If not,
@@ -421,8 +570,15 @@ impl Checker<'_> {
     }
 
     /// E0267: several traits offer the function. `receiver` is how the
-    /// value is written as an argument, if there is one.
-    fn ambiguous(&mut self, site: CallSite<'_>, ty: Ty, offers: &[Offer], receiver: &str) -> Ty {
+    /// value is written as an argument, or empty if there is none, and
+    /// `None` if the function isn't called.
+    fn ambiguous(
+        &mut self,
+        site: CallSite<'_>,
+        ty: Ty,
+        offers: &[Offer],
+        receiver: Option<&str>,
+    ) -> Ty {
         self.check_args_only(site.args);
         let method = self.name(site.name.sym).to_string();
         let msg = format!(
@@ -441,12 +597,13 @@ impl Checker<'_> {
             if let Some(span) = span {
                 d = d.secondary(span, format!("the one of `{bound}`"));
             }
-            let dots = match (receiver, site.args) {
-                ("", []) | (_, []) => receiver.to_string(),
-                ("", _) => "..".to_string(),
-                _ => format!("{receiver}, .."),
+            let args = match (receiver, site.args) {
+                (None, _) => String::new(),
+                (Some(receiver), []) => format!("({receiver})"),
+                (Some(""), _) => "(..)".to_string(),
+                (Some(receiver), _) => format!("({receiver}, ..)"),
             };
-            calls.push(format!("`{bound}.{method}({dots})`"));
+            calls.push(format!("`{bound}.{method}{args}`"));
         }
         self.err(d.hint(format!("name the trait: {}", calls.join(" or "))));
         Ty::ERROR

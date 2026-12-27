@@ -416,14 +416,13 @@ impl Checker<'_> {
                     "pass the closure straight to a function that takes a `&fn(..)`, or capture a copy made before it: `{name}.clone()`"
                 )
             };
-            self.err(
-                Diagnostic::error(
-                    "E0310",
-                    "a closure that is stored can't capture a reference",
-                )
-                .primary(c.span, label)
-                .hint(hint),
+            let d = Diagnostic::error(
+                "E0310",
+                "a closure that is stored can't capture a reference",
             );
+            let d = d.primary(c.span, label).hint(hint);
+            let owned = self.t.tcx.strip_refs(local.ty);
+            self.err(self.with_clone_help(d, owned));
         }
     }
 

@@ -180,7 +180,7 @@ fn f48() { let x = two[int] } // error: E0236 @ 177
 fn f49() { let x = Cell[int] } // error: E0201 @ 180
 
 // A type has no fields.
-fn f50() { Cell[int].v; } // error: E0201 @ 183
+fn f50() { Cell[int].v; } // error: E0225 @ 183
 
 // Typo in type.
 fn f51() { Cel[int].new(1); } // error: E0201 @ 186

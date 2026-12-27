@@ -223,7 +223,16 @@ impl Checker<'_> {
     fn impl_target(&mut self, imp: &ImplDecl, bound: Option<Bound>, params: &[ParamId]) -> Ty {
         let span = imp.ty.span;
         let not_allowed = |msg: &str| Diagnostic::error("E0266", msg).primary(span, "not allowed");
+        let fn_type = |error: &dyn Fn(&str) -> Diagnostic| {
+            error("a trait can't be implemented for a function type")
+                .hint("put the function in a struct, and implement it for that")
+        };
+        let is_fn = |t: &TypeExpr| matches!(t.kind, TypeExprKind::Fn { .. });
         match &imp.ty.kind {
+            TypeExprKind::Ref(_, inner) if is_fn(inner) => {
+                self.err(fn_type(&not_allowed));
+                return Ty::ERROR;
+            }
             TypeExprKind::Ref(..) => {
                 let msg = "a trait can't be implemented for a reference";
                 self.err(not_allowed(msg).hint(
@@ -236,10 +245,7 @@ impl Checker<'_> {
                 return Ty::ERROR;
             }
             TypeExprKind::Fn { .. } => {
-                self.err(
-                    not_allowed("a trait can't be implemented for a function type")
-                        .hint("put the function in a struct, and implement it for that"),
-                );
+                self.err(fn_type(&not_allowed));
                 return Ty::ERROR;
             }
             TypeExprKind::Named(_)
