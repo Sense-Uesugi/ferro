@@ -1,0 +1,30 @@
+// Functions in an `Rc`: any number of owners share one, which each may call.
+type Button struct { label: String, on_click: Rc[fn(int) -> int] }
+
+fn double(x: int) -> int { x * 2 }
+fn run(f: &fn(int) -> int, x: int) -> int { f(x) }
+fn run_mut(f: &mut fn(int) -> int, x: int) -> int { f(x) }
+fn made() -> Rc[mut fn(int) -> int] { Rc.new(double) }
+
+fn main() {
+    let f: fn(int) -> int = double
+    let shared = Rc.new(f)
+    let b = Button { label: "ok", on_click: shared.clone() }
+    println("{} {}", (*shared)(4), (*b.on_click)(5))
+    println("{} {}", run(&shared, 6), run_mut(&shared, 7))
+    let all = vec[shared.clone(), Rc.new(double)]
+    for g in &all { println("{} {}", g(1), b.on_click(2)) }
+    match Rc.try_unwrap(made()) {
+        Ok(f) => { var f = f; println("{}", f(21)) }
+        Err(_) => println("shared")
+    }
+    println("{} {}", Rc.count(&shared), shared(3))
+}
+
+// expect:
+// 8 10
+// 12 14
+// 2 4
+// 2 4
+// 42
+// 3 6

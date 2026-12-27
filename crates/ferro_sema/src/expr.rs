@@ -349,6 +349,7 @@ impl Checker<'_> {
             (TyKind::Param(_), None) => {
                 d.note(format!("no bound allows `{op}` on a type parameter yet"))
             }
+            (TyKind::Rc(_), _) => d.hint("an operator needs the contents of an `Rc`: write `*r`; to ask whether two handles share one value, use `Rc.ptr_eq(&a, &b)`"),
             _ => d,
         };
         self.err(d);
@@ -520,6 +521,10 @@ impl Checker<'_> {
                 None if self.t.tcx.box_inner(self.t.ty(*base)).is_some() => {
                     self.place_mutability(*base)
                 }
+                // An `Rc`'s contents may be shared.
+                None if self.t.tcx.rc_inner(self.t.ty(*base)).is_some() => {
+                    PlaceMut::BehindRef(false)
+                }
                 None => PlaceMut::NotPlace,
             },
             _ => PlaceMut::NotPlace,
@@ -619,8 +624,7 @@ impl Checker<'_> {
     /// `&a` or `&mut a`. The expected pointee type flows into `a`, so
     /// `f(&1)` works for an `&u8` parameter. `&mut` needs a place that may
     /// be mutated (E0302); a value that isn't a place is borrowed from a
-    /// temporary. A borrowed function can't be borrowed again (E0310):
-    /// through a reference to it, another could take its place.
+    /// temporary. A borrowed function can't be borrowed again (E0310).
     fn ref_expr(&mut self, mutable: bool, a: ExprId, expected: Option<Ty>) -> Ty {
         let hint = match expected.and_then(|t| self.t.tcx.fn_ty(t)) {
             // `&f` is passed as a `&fn(..)`.
@@ -632,12 +636,7 @@ impl Checker<'_> {
         };
         let ty = self.expr_with(a, hint);
         if self.t.tcx.fn_ty(ty).is_some_and(|f| f.borrowed) {
-            let label = format!("this is a `{}` already", self.ty_name(ty));
-            self.err(
-                Diagnostic::error("E0310", "a reference can't point to a borrowed function")
-                    .primary(self.span(a), label)
-                    .hint("a borrowed function is used and passed on as it is, without `&`"),
-            );
+            self.ref_to_borrowed_fn(a, ty);
             return Ty::ERROR;
         }
         if mutable {
@@ -649,8 +648,8 @@ impl Checker<'_> {
         self.t.tcx.intern(TyKind::Ref(mutable, ty))
     }
 
-    /// `*a`: the value `a` points to, or the contents of box `a` (E0219
-    /// for other types).
+    /// `*a`: the value `a` points to, or the contents of box or `Rc` `a`
+    /// (E0219 for other types).
     fn deref_expr(&mut self, e: ExprId, a: ExprId) -> Ty {
         let ty = self.expr(a);
         if matches!(ty, Ty::ERROR | Ty::NEVER) {
@@ -664,7 +663,9 @@ impl Checker<'_> {
                 self.err(
                     Diagnostic::error("E0219", msg)
                         .primary(span, "`*` needs a reference or a box")
-                        .hint("only `&T`, `&mut T` and `Box[T]` values can be dereferenced"),
+                        .hint(
+                            "only `&T`, `&mut T`, `Box[T]` and `Rc[T]` values can be dereferenced",
+                        ),
                 );
                 Ty::ERROR
             }
@@ -698,14 +699,21 @@ impl Checker<'_> {
                 );
             }
             PlaceMut::BehindRef(false) => {
+                let why = self.read_only(lhs, false);
                 let msg = format!(
-                    "cannot assign to `{}`, which is behind a `&` reference",
-                    self.place_text(lhs)
+                    "cannot assign to `{}`, which is {}",
+                    self.place_text(lhs),
+                    why.place
                 );
+                let label = if why.in_rc {
+                    "cannot assign to the value in an `Rc`"
+                } else {
+                    "cannot assign through a `&` reference"
+                };
                 self.err(
                     Diagnostic::error("E0302", msg)
-                        .primary(lhs_span, "cannot assign through a `&` reference")
-                        .hint(self.behind_ref_hint(lhs)),
+                        .primary(lhs_span, label)
+                        .hint(why.hint),
                 );
             }
             _ => {}
@@ -1198,12 +1206,14 @@ impl Checker<'_> {
                 self.err(d);
             }
             PlaceMut::BehindRef(false) => {
+                let why = self.read_only(callee, true);
                 let msg = format!(
-                    "cannot call `{text}`, a function that may change what it holds, behind a `&` reference"
+                    "cannot call `{text}`, a function that may change what it holds, {}",
+                    why.place
                 );
                 let d = Diagnostic::error("E0302", msg)
                     .primary(span, "calling it needs unshared access")
-                    .hint(self.behind_ref_hint(callee));
+                    .hint(why.hint);
                 self.err(d);
             }
             PlaceMut::NotPlace | PlaceMut::Local(_) | PlaceMut::BehindRef(true) => {}
@@ -1489,7 +1499,7 @@ impl Checker<'_> {
             self.err(
                 Diagnostic::error("E0202", "mismatched types")
                     .primary(span, msg)
-                    .hint("a `&` reference only allows reading, so it can't be passed as `&mut`; borrow with `&mut` instead"),
+                    .hint(self.rc_as_mut_hint(ty).unwrap_or("a `&` reference only allows reading, so it can't be passed as `&mut`; borrow with `&mut` instead")),
             );
             return false;
         }
@@ -1500,25 +1510,39 @@ impl Checker<'_> {
     /// reference type `expected` is wanted, the number of boxes to look
     /// through: `&mut T` becomes `&T`, and a reference to a box becomes a
     /// reference to its contents (`&Box[T]` to `&T`, `&mut Box[T]` to
-    /// `&mut T` or `&T`), through any number of boxes. With
-    /// `ignore_mutability`, also `&T` to `&mut T`, for the error message.
+    /// `&mut T` or `&T`), through any number of boxes. An `Rc` is looked
+    /// through too, but only to a `&T`. With `ignore_mutability`, also
+    /// what would need a `&mut` to come out of a `&` or an `Rc`, for the
+    /// error message.
     ///
     /// A reference to a function becomes a borrowed function: a `&` or
     /// `&mut` to a `fn` a `&fn` or `&mut fn`, but only a `&mut` to a
     /// `mut fn` a `&mut fn`, and never a `&fn`, which could run twice at a
-    /// time.
-    fn ref_coercion(&self, found: Ty, expected: Ty, ignore_mutability: bool) -> Option<u32> {
+    /// time. So a `mut fn` in an `Rc` can't be borrowed.
+    pub(crate) fn ref_coercion(
+        &self,
+        found: Ty,
+        expected: Ty,
+        ignore_mutability: bool,
+    ) -> Option<u32> {
         if found == expected {
             return None;
         }
-        let (mut inner, from_mut) = self.t.tcx.pointee(found)?;
+        let (mut inner, mut from_mut) = self.t.tcx.pointee(found)?;
         if let Some(to) = self.t.tcx.fn_ty(expected)
             && to.borrowed
             && !ignore_mutability
         {
             let mut boxes = 0;
-            while let Some(contents) = self.t.tcx.box_inner(inner) {
-                inner = contents;
+            loop {
+                inner = match (self.t.tcx.box_inner(inner), self.t.tcx.rc_inner(inner)) {
+                    (Some(boxed), _) => boxed,
+                    (_, Some(shared)) => {
+                        from_mut = false;
+                        shared
+                    }
+                    _ => break,
+                };
                 boxes += 1;
             }
             let from = self.t.tcx.fn_ty(inner).filter(|f| !f.borrowed)?;
@@ -1531,7 +1555,11 @@ impl Checker<'_> {
         }
         let mut boxes = 0;
         while inner != target {
-            inner = self.t.tcx.box_inner(inner)?;
+            inner = match self.t.tcx.box_inner(inner) {
+                Some(boxed) => boxed,
+                None if to_mut && !ignore_mutability => return None,
+                None => self.t.tcx.rc_inner(inner)?,
+            };
             boxes += 1;
         }
         Some(boxes)
@@ -1820,7 +1848,8 @@ impl Checker<'_> {
     }
 
     /// Types that `{}` can print: numbers, `bool`, `char` and `String`,
-    /// and references and boxes of them (which print what they point to).
+    /// and references, boxes and `Rc`s of them (which print what they
+    /// point to).
     fn displayable(&self, ty: Ty) -> bool {
         matches!(
             self.t.tcx.kind(self.t.tcx.auto_deref(ty)),

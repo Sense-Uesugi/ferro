@@ -8,8 +8,8 @@ use ferro_syntax::ast::*;
 use ferro_syntax::{Interner, Symbol};
 
 use crate::closure::ClosureCx;
-use crate::endless::EndlessField;
-use crate::generics::TypeRef;
+use crate::endless::{EndlessField, MAX_FROM_ONE};
+use crate::generics::{TypeRef, impl_type};
 use crate::infer::RefArg;
 use crate::own::TypePos;
 use crate::{
@@ -42,10 +42,12 @@ pub fn check_with(
         type_by_name: HashMap::new(),
         type_spans: HashMap::new(),
         methods: HashMap::new(),
+        lost_methods: HashSet::new(),
         self_ty: None,
         type_params: vec![],
         fn_type_params: HashMap::new(),
         bad_params: HashSet::new(),
+        has_large_type: false,
         type_exprs: HashSet::new(),
         ref_args: HashMap::new(),
         scopes: vec![],
@@ -63,6 +65,11 @@ pub fn check_with(
     }
     for i in 0..cx.t.fns.len() {
         cx.check_fn(FnId(i as u32));
+    }
+    if !cx.has_large_type
+        && let Some(d) = cx.t.tcx.too_many_types()
+    {
+        cx.err(d);
     }
     cx.reject_closures();
     cx.t
@@ -109,6 +116,9 @@ pub(crate) struct Checker<'a> {
     /// Methods and associated functions by (`impl` type, name). See
     /// `method_of`.
     pub(crate) methods: HashMap<(TypeRef, Symbol), FnId>,
+    /// The methods of `impl` blocks whose header has an error. See
+    /// `is_lost_method`.
+    pub(crate) lost_methods: HashSet<(TypeRef, Symbol)>,
     /// The type `Self` refers to: the `impl` type, while checking one.
     pub(crate) self_ty: Option<Ty>,
     /// The type parameters in scope. `Ty::ERROR` for one that an `impl`
@@ -119,6 +129,8 @@ pub(crate) struct Checker<'a> {
     /// Parameters that no type can name, because of an error in their
     /// declaration (E0212). Not finding their type isn't another error.
     pub(crate) bad_params: HashSet<ParamId>,
+    /// Whether a type that needs too many others is reported (E0242).
+    has_large_type: bool,
     /// Expressions that name a type or a function with type arguments:
     /// the `Stack[int]` of `Stack[int].new()`. They have no value, so the
     /// ownership checks skip them.
@@ -265,6 +277,7 @@ impl Checker<'_> {
                 match ctor {
                     TypeCtor::Builtin(Generic::Box) => self.t.tcx.intern(TyKind::Box(args[0])),
                     TypeCtor::Builtin(Generic::Vec) => self.t.tcx.intern(TyKind::Vec(args[0])),
+                    TypeCtor::Builtin(Generic::Rc) => self.t.tcx.intern(TyKind::Rc(args[0])),
                     TypeCtor::Builtin(Generic::Option) => self.t.tcx.option(args[0]),
                     TypeCtor::Builtin(Generic::Result) => self.t.tcx.result(args[0], args[1]),
                     TypeCtor::Template(template) => {
@@ -286,7 +299,7 @@ impl Checker<'_> {
         if self.type_param(sym).is_some() {
             return None;
         }
-        if let Some(g) = Generic::named(self.name(sym)) {
+        if let Some(g) = self.generic_named(sym) {
             return Some(TypeCtor::Builtin(g));
         }
         match self.type_by_name.get(&sym) {
@@ -373,7 +386,7 @@ impl Checker<'_> {
                 Item::Enum(en) => en.name,
                 Item::Fn(_) | Item::Impl(_) => continue,
             };
-            if is_builtin_type_name(self.name(name.sym)) {
+            if is_reserved_type_name(self.name(name.sym)) {
                 let msg = format!("the name `{}` is a built-in type", self.name(name.sym));
                 self.err(
                     Diagnostic::error("E0212", msg)
@@ -442,12 +455,16 @@ impl Checker<'_> {
             }
         }
         self.type_params.clear();
-        for f in self.t.tcx.finish_decls() {
+        let bad = self.t.tcx.finish_decls();
+        for f in bad.fields {
             let (_, item, _) = decls
                 .iter()
                 .find(|(decl, _, _)| *decl == TypeRef::Template(f.template))
                 .expect("only the program's templates can be endless");
             self.endless_field(f, item);
+        }
+        for t in bad.large {
+            self.large_type(t);
         }
         for (template, args, span) in self.late_bounds.take().unwrap_or_default() {
             self.template_bounds_hold(template, &args, span);
@@ -469,6 +486,21 @@ impl Checker<'_> {
                 );
             }
         }
+    }
+
+    /// E0242 for the template `t`, which has an end, but needs too many
+    /// other types.
+    fn large_type(&mut self, t: TemplateId) {
+        self.has_large_type = true;
+        let ty = self.t.tcx.template_ty(t);
+        let name = self.ty_name(ty);
+        let msg = format!("the type `{name}` needs more than {MAX_FROM_ONE} other types");
+        self.err(
+            Diagnostic::error("E0242", msg)
+                .primary(self.t.tcx.template(t).span, "needs too many types")
+                .note("each combination of type arguments is a type of its own, and here they multiply")
+                .hint("mention other generic types with fewer different type arguments"),
+        );
     }
 
     /// E0242 for the field `f` of the template declared by `item`.
@@ -587,6 +619,10 @@ impl Checker<'_> {
         for (index, f) in imp.fns.iter().enumerate() {
             let id = self.collect_fn(f, FnSource::Method { item, index }, Some(owner), &params);
             if owner == Ty::ERROR {
+                let decl = self.type_by_name.get(&impl_type(imp).0.sym);
+                if let Some(&decl) = decl {
+                    self.lost_methods.insert((decl, f.name.sym));
+                }
                 continue;
             }
             if let Some((_, def)) = self.t.tcx.adt_of(owner)
@@ -910,9 +946,15 @@ impl Checker<'_> {
 }
 
 /// True for the names of built-in types: the scalars, `String`, `Box`,
-/// `Vec`, `Option` and `Result`.
+/// `Vec`, `Rc`, `Option` and `Result`.
 pub(crate) fn is_builtin_type_name(name: &str) -> bool {
     plain_builtin_type(name).is_some() || Generic::named(name).is_some()
+}
+
+/// True for the names of built-in types that a program can't give to a
+/// type or a type parameter of its own (E0212).
+pub(crate) fn is_reserved_type_name(name: &str) -> bool {
+    plain_builtin_type(name).is_some() || Generic::named(name).is_some_and(|g| g.is_reserved())
 }
 
 /// The built-in types that take no type arguments, by name: the scalars
@@ -936,6 +978,7 @@ enum TypeCtor {
 pub(crate) enum Generic {
     Box,
     Vec,
+    Rc,
     Option,
     Result,
 }
@@ -949,10 +992,21 @@ impl Generic {
         }
     }
 
+    /// Whether a program can't have a type or a type parameter of its own
+    /// with this name. Programs from before `Rc` existed may have one
+    /// called `Rc`, so it gives way (see `Checker::generic_named`).
+    pub(crate) fn is_reserved(self) -> bool {
+        match self {
+            Generic::Box | Generic::Vec | Generic::Option | Generic::Result => true,
+            Generic::Rc => false,
+        }
+    }
+
     pub(crate) fn named(name: &str) -> Option<Generic> {
         Some(match name {
             "Box" => Generic::Box,
             "Vec" => Generic::Vec,
+            "Rc" => Generic::Rc,
             "Option" => Generic::Option,
             "Result" => Generic::Result,
             _ => return None,
@@ -961,7 +1015,7 @@ impl Generic {
 
     fn arity(self) -> usize {
         match self {
-            Generic::Box | Generic::Vec | Generic::Option => 1,
+            Generic::Box | Generic::Vec | Generic::Rc | Generic::Option => 1,
             Generic::Result => 2,
         }
     }
@@ -970,6 +1024,7 @@ impl Generic {
         match self {
             Generic::Box => "say what the box holds, e.g. `Box[int]`",
             Generic::Vec => "say what the vector holds, e.g. `Vec[int]`",
+            Generic::Rc => "say what the `Rc` holds, e.g. `Rc[int]`",
             Generic::Option => "say what it may hold, e.g. `Option[int]`",
             Generic::Result => "name the value type and the error type, e.g. `Result[int, bool]`",
         }
@@ -981,6 +1036,7 @@ impl Generic {
         match self {
             Generic::Box => "a box",
             Generic::Vec => "a `Vec`",
+            Generic::Rc => "an `Rc`",
             Generic::Option => "an `Option`",
             Generic::Result => "a `Result`",
         }

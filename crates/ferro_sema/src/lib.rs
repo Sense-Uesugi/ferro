@@ -15,6 +15,7 @@ mod method;
 mod option;
 mod own;
 mod pat;
+mod rc;
 mod string;
 mod tables;
 mod ty;
@@ -24,7 +25,7 @@ pub use check::{check, check_with};
 pub use format::FmtPiece;
 pub use tables::{
     ArgUse, Builtin, CallRes, Capture, CaptureBy, ClosureInfo, ClosureMode, Coercion, FnId, FnInfo,
-    FnSig, FnSource, LocalId, LocalInfo, MethodRes, Res, StringMethod, Tables, VecMethod,
+    FnSig, FnSource, LocalId, LocalInfo, MethodRes, RcFn, Res, StringMethod, Tables, VecMethod,
 };
 pub use ty::{
     AdtDef, AdtId, AdtKind, AdtTemplate, Bound, BuiltinEnum, FieldDef, FloatTy, FnTy, IntTy,

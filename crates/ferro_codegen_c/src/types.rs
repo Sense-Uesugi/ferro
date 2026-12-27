@@ -1,8 +1,11 @@
 //! C representations of Ferro types: type names, type definitions for
 //! compound types, and the generated functions for them: `{:?}`
-//! printers, `.clone()`, drop glue, and allocating and unboxing boxes.
+//! printers, `.clone()`, drop glue, and allocating and unboxing boxes
+//! and `Rc`s.
 //!
-//! A `Box[T]` is a `T *` to memory from `ferro_alloc`. A `Vec[T]` is a
+//! A `Box[T]` is a `T *` to memory from `ferro_alloc`. An `Rc[T]` is a
+//! `T *` too, with the number of handles before the `T` (see
+//! `ferro_rc_alloc`). A `Vec[T]` is a
 //! struct of its own, `{ T *ptr; size_t len; size_t cap; }`, with
 //! generated functions for its methods. Every compound type gets a
 //! forward `typedef` first, so a type can hold a box or a vector of
@@ -30,7 +33,9 @@ pub(crate) fn c_type(m: &FirModule, ty: Ty) -> String {
             format!("ferro_adt{}_{}", id.0, m.tcx.adt(*id).name)
         }
         TyKind::Param(_) => unreachable!("a type parameter in C"),
-        TyKind::Ref(_, inner) | TyKind::Box(inner) => format!("{} *", c_type(m, *inner)),
+        TyKind::Ref(_, inner) | TyKind::Box(inner) | TyKind::Rc(inner) => {
+            format!("{} *", c_type(m, *inner))
+        }
         TyKind::String => "ferro_string".to_string(),
         TyKind::Vec(_) => format!("ferro_vec{}", type_num(ty)),
         TyKind::Fn { .. } => format!("ferro_fn{}", type_num(one_fn_ty(m, ty))),
@@ -70,10 +75,12 @@ fn c_types(m: &FirModule) -> impl Iterator<Item = Ty> {
 }
 
 /// A C identifier for a type with generated functions: its C type name
-/// for a compound type, `ferro_box<id>` for a box.
+/// for a compound type, `ferro_box<id>` for a box, `ferro_rc<id>` for an
+/// `Rc`.
 fn type_ident(m: &FirModule, ty: Ty) -> String {
     match m.tcx.kind(ty) {
         TyKind::Box(_) => format!("ferro_box{}", type_num(ty)),
+        TyKind::Rc(_) => format!("ferro_rc{}", type_num(ty)),
         _ => c_type(m, ty),
     }
 }
@@ -143,10 +150,15 @@ fn is_fn(m: &FirModule, ty: Ty) -> bool {
     matches!(m.tcx.kind(ty), TyKind::Fn { .. } | TyKind::FnRef { .. })
 }
 
-/// Types whose clones are made by a generated function: compound types
-/// and boxes, unless they hold a function, which can't be cloned.
+/// Types that are a pointer to a value on the heap: boxes and `Rc`s.
+fn is_heap_ptr(m: &FirModule, ty: Ty) -> bool {
+    matches!(m.tcx.kind(ty), TyKind::Box(_) | TyKind::Rc(_))
+}
+
+/// Types whose clones are made by a generated function: compound types,
+/// boxes and `Rc`s, unless they hold a function, which can't be cloned.
 fn has_clone_fn(m: &FirModule, ty: Ty) -> bool {
-    (is_compound(m, ty) || matches!(m.tcx.kind(ty), TyKind::Box(_))) && !m.tcx.holds_fn(ty)
+    (is_compound(m, ty) || is_heap_ptr(m, ty)) && !m.tcx.holds_fn(ty)
 }
 
 /// Every compound type in the program, each after the types it contains
@@ -176,7 +188,7 @@ fn debug_fn(m: &FirModule, ty: Ty) -> String {
 }
 
 /// The name of the generated `.clone()` function for a compound type or
-/// a box.
+/// a box or an `Rc`.
 fn clone_fn(m: &FirModule, ty: Ty) -> String {
     format!("ferro_clone_{}", type_ident(m, ty))
 }
@@ -191,14 +203,14 @@ pub(crate) fn drop_fn(m: &FirModule, ty: Ty) -> String {
     }
 }
 
-/// The name of the generated function that allocates a box of type `ty`
-/// holding a given value.
+/// The name of the generated function that allocates a box or an `Rc` of
+/// type `ty` holding a given value.
 pub(crate) fn box_new_fn(m: &FirModule, ty: Ty) -> String {
     format!("ferro_new_{}", type_ident(m, ty))
 }
 
 /// The name of the generated function that takes the value out of a box
-/// of type `ty` and frees it.
+/// or an `Rc` of type `ty` and frees the memory.
 pub(crate) fn box_inner_fn(m: &FirModule, ty: Ty) -> String {
     format!("ferro_unbox_{}", type_ident(m, ty))
 }
@@ -260,7 +272,7 @@ pub(crate) fn empty_value(m: &FirModule, ty: Ty) -> String {
 fn const_ptr_param(m: &FirModule, ty: Ty) -> String {
     match m.tcx.kind(ty) {
         // `const T **` would make the pointee const, not the pointer.
-        TyKind::Box(_) => format!("{} const *p", c_type(m, ty)),
+        TyKind::Box(_) | TyKind::Rc(_) => format!("{} const *p", c_type(m, ty)),
         _ => format!("const {} *p", c_type(m, ty)),
     }
 }
@@ -273,6 +285,7 @@ pub(crate) struct GenTypes {
     /// The types of `compound` with a `{:?}` printer: all but functions,
     /// which all print as `<fn>`.
     printed: Vec<Ty>,
+    /// The boxes and `Rc`s.
     boxes: Vec<Ty>,
     /// The types of `compound`, then `boxes`, with a clone function.
     cloned: Vec<Ty>,
@@ -283,9 +296,7 @@ pub(crate) struct GenTypes {
 impl GenTypes {
     pub(crate) fn new(m: &FirModule) -> GenTypes {
         let compound = compound_types_in_order(m);
-        let boxes: Vec<Ty> = c_types(m)
-            .filter(|&ty| matches!(m.tcx.kind(ty), TyKind::Box(_)))
-            .collect();
+        let boxes: Vec<Ty> = c_types(m).filter(|&ty| is_heap_ptr(m, ty)).collect();
         let printed = compound.iter().copied().filter(|&ty| !is_fn(m, ty));
         let printed = printed.collect();
         let all = || compound.iter().chain(&boxes).copied();
@@ -455,20 +466,23 @@ pub(crate) fn emit_helpers(m: &FirModule, types: &GenTypes, out: &mut String) {
     }
 }
 
-/// `ferro_new_<box>` and `ferro_unbox_<box>` for the box type `ty`.
+/// `ferro_new_<box>` and `ferro_unbox_<box>` for the box or `Rc` type
+/// `ty`.
 fn emit_box_fns(m: &FirModule, ty: Ty, out: &mut String) {
-    let TyKind::Box(inner) = *m.tcx.kind(ty) else {
-        unreachable!("not a box");
+    let (inner, alloc, free) = match *m.tcx.kind(ty) {
+        TyKind::Box(inner) => (inner, "ferro_alloc", "ferro_free"),
+        TyKind::Rc(inner) => (inner, "ferro_rc_alloc", "ferro_rc_free"),
+        _ => unreachable!("not a box"),
     };
     let t = c_type(m, inner);
     let _ = writeln!(
         out,
-        "static {t} *{}({t} v) {{\n    {t} *p = ferro_alloc(sizeof({t}));\n    *p = v;\n    return p;\n}}",
+        "static {t} *{}({t} v) {{\n    {t} *p = {alloc}(sizeof({t}));\n    *p = v;\n    return p;\n}}",
         box_new_fn(m, ty)
     );
     let _ = writeln!(
         out,
-        "static {t} {}({t} *p) {{\n    {t} v = *p;\n    ferro_free(p);\n    return v;\n}}",
+        "static {t} {}({t} *p) {{\n    {t} v = *p;\n    {free}(p);\n    return v;\n}}",
         box_inner_fn(m, ty)
     );
 }
@@ -640,7 +654,8 @@ fn per_part(
 }
 
 /// `ferro_clone_<ty>`: a deep copy. Boxes are copied with their contents
-/// and vectors with their elements; everything else is copied bitwise.
+/// and vectors with their elements. An `Rc` is shared: its copy is one
+/// more handle. Everything else is copied bitwise.
 fn emit_clone_fn(m: &FirModule, ty: Ty, out: &mut String) {
     let name = c_type(m, ty);
     let _ = writeln!(
@@ -654,6 +669,9 @@ fn emit_clone_fn(m: &FirModule, ty: Ty, out: &mut String) {
         let t = c_type(m, inner);
         body.push(format!("{t} *r = ferro_alloc(sizeof({t}));"));
         body.push(format!("*r = {};", clone_value(m, "(**p)", inner)));
+    } else if m.tcx.rc_inner(ty).is_some() {
+        body.push("++*ferro_rc_count(*p);".to_string());
+        body.push(format!("{name} r = *p;"));
     } else if let Some(elem) = m.tcx.vec_elem(ty) {
         let t = c_type(m, elem);
         body.push(format!("{name} r = {{ NULL, p->len, p->len }};"));
@@ -682,6 +700,7 @@ fn emit_clone_fn(m: &FirModule, ty: Ty, out: &mut String) {
 /// a struct or tuple are dropped in declaration order; a box drops its
 /// contents, then frees its memory; a vector drops its elements in order,
 /// then frees its buffer; a function drops its environment, if it has one.
+/// An `Rc` does what a box does once its last handle is dropped.
 fn emit_drop_fn(m: &FirModule, ty: Ty, out: &mut String) {
     let _ = writeln!(
         out,
@@ -695,6 +714,12 @@ fn emit_drop_fn(m: &FirModule, ty: Ty, out: &mut String) {
             body.push(format!("{}(*p);", drop_fn(m, inner)));
         }
         body.push("ferro_free(*p);".to_string());
+    } else if let Some(inner) = m.tcx.rc_inner(ty) {
+        body.push("if (--*ferro_rc_count(*p) > 0) return;".to_string());
+        if m.tcx.needs_drop(inner) {
+            body.push(format!("{}(*p);", drop_fn(m, inner)));
+        }
+        body.push("ferro_rc_free(*p);".to_string());
     } else if let Some(elem) = m.tcx.vec_elem(ty) {
         if m.tcx.needs_drop(elem) {
             body.push(format!(
@@ -837,8 +862,8 @@ pub(crate) fn write_value(m: &FirModule, stream: &str, v: &str, ty: Ty, debug: b
         TyKind::Tuple(_) | TyKind::Adt(_) | TyKind::Vec(_) => {
             format!("{}({stream}, {v});", debug_fn(m, ty))
         }
-        // References and boxes print what they point to, as in Rust.
-        TyKind::Ref(_, inner) | TyKind::Box(inner) => {
+        // References, boxes and `Rc`s print what they point to, as in Rust.
+        TyKind::Ref(_, inner) | TyKind::Box(inner) | TyKind::Rc(inner) => {
             write_value(m, stream, &format!("(*{v})"), *inner, debug)
         }
         TyKind::Fn { .. } | TyKind::FnRef { .. } => write_lit(stream, "<fn>"),

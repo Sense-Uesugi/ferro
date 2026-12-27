@@ -18,7 +18,7 @@ use ferro_syntax::ast::*;
 
 use crate::check::{Checker, Generic};
 use crate::expr::PlaceMut;
-use crate::{ArgUse, Bound, BuiltinEnum, LocalId, Res, Ty, TyKind};
+use crate::{ArgUse, Bound, BuiltinEnum, LocalId, MethodRes, RcFn, Res, Ty, TyKind};
 
 /// Where a type is written, for the E0310 checks.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -96,7 +96,7 @@ impl Checker<'_> {
                 ok
             }
             TypeExprKind::Generic(name, args) => {
-                let what = match Generic::named(self.name(name.sym)) {
+                let what = match self.generic_named(name.sym) {
                     Some(g) => format!("{} can't hold a reference", g.a_value()),
                     None => "a type argument can't be a reference".to_string(),
                 };
@@ -164,6 +164,40 @@ impl Checker<'_> {
         }
     }
 
+    /// E0310 for `&mut {r}`, where `r` is a reference. Through it, the
+    /// reference could be exchanged for one to a value that is dropped
+    /// earlier, or be copied, so that two `&mut` lead to one value. The
+    /// borrow rules follow values, not references to references.
+    /// (`&mut r` is E0302: no variable that holds a reference is mutable.)
+    fn mut_ref_to_ref(&mut self, a: ExprId) -> bool {
+        let ty = self.t.ty(a);
+        // `&mut {f}` was reported when its type was found.
+        let borrowed_fn = self.t.tcx.fn_ty(ty).is_some_and(|f| f.borrowed);
+        if self.is_place_form(a) || borrowed_fn || !self.t.tcx.contains_ref(ty) {
+            return false;
+        }
+        let label = format!("this is a `{}` already", self.ty_name(ty));
+        let span = self.span(a);
+        self.err(
+            Diagnostic::error("E0310", "a `&mut` can't point to a reference")
+                .primary(span, label)
+                .hint("use the reference itself, without `&mut`"),
+        );
+        true
+    }
+
+    /// E0310 for `&f` and `&mut f`, where `f` is a borrowed function (its
+    /// type is `ty`): it is a reference too, and through a reference to it
+    /// another function could take its place.
+    pub(crate) fn ref_to_borrowed_fn(&mut self, f: ExprId, ty: Ty) {
+        let label = format!("this is a `{}` already", self.ty_name(ty));
+        self.err(
+            Diagnostic::error("E0310", "a reference can't point to a borrowed function")
+                .primary(self.span(f), label)
+                .hint("a borrowed function is used and passed on as it is, without `&`"),
+        );
+    }
+
     fn escapes_in_parts(&mut self, e: ExprId, allowed: bool) -> bool {
         let span = self.span(e);
         match &self.m.expr(e).kind {
@@ -178,7 +212,10 @@ impl Checker<'_> {
             | ExprKind::TypeArgs(..)
             | ExprKind::Type(_)
             | ExprKind::Error => false,
-            ExprKind::Ref(_, a) => {
+            ExprKind::Ref(mutable, a) => {
+                if *mutable && self.mut_ref_to_ref(*a) {
+                    return true;
+                }
                 let here = !allowed;
                 if here {
                     self.err(
@@ -222,8 +259,8 @@ impl Checker<'_> {
             }
             ExprKind::MethodCall(recv, _, args) => {
                 let how = self.method_args(e);
-                if self.t.method.get(&e) == Some(&crate::MethodRes::BoxNew) {
-                    return self.escapes_in_elems(args, "a `Box` can't hold a reference", "this");
+                if let Some(msg) = self.heap_owner(e) {
+                    return self.escapes_in_elems(args, msg, "this");
                 }
                 self.escapes_in(*recv, false) | self.escapes_in_all(args, how.allows_refs())
             }
@@ -291,6 +328,34 @@ impl Checker<'_> {
         }
     }
 
+    /// If the method call `e` moves its argument to the heap (`Box.new(x)`,
+    /// `Rc.new(x)`), the message of E0310 for an argument that holds a
+    /// reference.
+    fn heap_owner(&self, e: ExprId) -> Option<&'static str> {
+        match self.t.method.get(&e)? {
+            MethodRes::BoxNew => Some("a `Box` can't hold a reference"),
+            MethodRes::Rc(RcFn::New) => Some("an `Rc` can't hold a reference"),
+            MethodRes::Rc(RcFn::TryUnwrap | RcFn::PtrEq | RcFn::Count)
+            | MethodRes::Cast(_)
+            | MethodRes::Method(_)
+            | MethodRes::Assoc(_)
+            | MethodRes::Field { .. }
+            | MethodRes::Clone
+            | MethodRes::BoxInner
+            | MethodRes::MemSwap
+            | MethodRes::MemReplace
+            | MethodRes::MemTake
+            | MethodRes::StringNew
+            | MethodRes::String(_)
+            | MethodRes::VecNew
+            | MethodRes::Vec(_)
+            | MethodRes::IsVariant(_)
+            | MethodRes::Unwrap
+            | MethodRes::UnwrapOr
+            | MethodRes::VariantToOption(_) => None,
+        }
+    }
+
     /// The built-in enum that the expression `e` builds a variant of
     /// (`Some(x)`, `Ok(x)`, `Err(x)`), if any.
     fn builtin_variant(&self, e: ExprId) -> Option<BuiltinEnum> {
@@ -322,8 +387,9 @@ impl Checker<'_> {
     }
 
     /// The elements of a tuple or a vector literal, or the contents of a
-    /// new `Box`, which must not hold references (E0310 with message `msg`,
-    /// which calls each `one`). Returns true if it reported an error.
+    /// new `Box` or `Rc`, which must not hold references (E0310 with
+    /// message `msg`, which calls each `one`). Returns true if it reported
+    /// an error.
     fn escapes_in_elems(&mut self, elems: &[ExprId], msg: &str, one: &str) -> bool {
         let mut reported = false;
         for &el in elems {
@@ -528,7 +594,9 @@ impl MoveCheck<'_, '_> {
                 .hint(hint)
             }
             ExprKind::Field(base, _) | ExprKind::TupleField(base, _, _) | ExprKind::Deref(base) => {
-                if self.through_ref(e) {
+                if let Some(rc) = self.cx.around_rc(e) {
+                    self.cx.move_out_of_rc(e, rc, suggest_ref_match)
+                } else if self.through_ref(e) {
                     let msg = format!("cannot move out of `{text}`, which is behind a reference");
                     let behind_mut =
                         matches!(self.cx.place_mutability(e), PlaceMut::BehindRef(true));
@@ -629,7 +697,8 @@ impl MoveCheck<'_, '_> {
 
     /// Whether the place `e` is reached through a reference (`*r`, or a
     /// field reached by auto-deref). Boxes are owned, so going through
-    /// one doesn't count.
+    /// one doesn't count. An `Rc` counts, but see `around_rc` for the
+    /// message.
     fn through_ref(&self, e: ExprId) -> bool {
         match &self.cx.m.expr(e).kind {
             ExprKind::Field(base, _)
@@ -639,7 +708,8 @@ impl MoveCheck<'_, '_> {
                 tcx.deref_mutability(self.cx.t.ty(*base)).is_some() || self.through_ref(*base)
             }
             ExprKind::Deref(base) => {
-                self.cx.t.tcx.pointee(self.cx.t.ty(*base)).is_some() || self.through_ref(*base)
+                let (tcx, ty) = (&self.cx.t.tcx, self.cx.t.ty(*base));
+                tcx.pointee(ty).is_some() || tcx.rc_inner(ty).is_some() || self.through_ref(*base)
             }
             _ => false,
         }
@@ -811,8 +881,9 @@ impl MoveCheck<'_, '_> {
     }
 
     /// The receiver of a method that takes `self` by value is moved. A
-    /// receiver that is a reference would be moved out of (E0305), and
-    /// one that is a box would have its contents moved out (E0306).
+    /// receiver that is a reference or an `Rc` would be moved out of
+    /// (E0305), and one that is a box would have its contents moved out
+    /// (E0306).
     fn by_value_receiver(&mut self, recv: ExprId, method: Ident) {
         let tcx = &self.cx.t.tcx;
         let recv_ty = self.cx.t.ty(recv);
@@ -826,7 +897,9 @@ impl MoveCheck<'_, '_> {
         let label = format!("`{method}` takes `self` by value");
         let span = self.cx.span(recv);
         let temporary = !self.rooted_in_variable(recv);
-        let d = if temporary && behind_ref {
+        let d = if self.cx.around_rc_deref(recv).is_some() {
+            self.cx.by_value_in_rc(recv, &method)
+        } else if temporary && behind_ref {
             Diagnostic::error(
                 "E0305",
                 "cannot move a value out from behind a temporary reference",
