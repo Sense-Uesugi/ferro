@@ -34,7 +34,7 @@ ROOT = Path(__file__).resolve().parents[2]
 PROGRAMS = Path(__file__).resolve().parent / "programs"
 FERRO = ROOT / (os.environ.get("CARGO_TARGET_DIR") or "target") / "release" / "ferro"
 RESULTS = ROOT / "web" / "src" / "data" / "benchmarks.json"
-NAMES = ["mandelbrot", "matmul", "fannkuch", "trees", "text"]
+NAMES = ["mandelbrot", "matmul", "fannkuch", "trees", "text", "sort"]
 LANGS = {"ferro": "fe", "go": "go", "rust": "rs"}
 MODULES = 100
 

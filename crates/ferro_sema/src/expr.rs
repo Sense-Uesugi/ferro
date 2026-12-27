@@ -1141,9 +1141,12 @@ impl Checker<'_> {
         }
     }
 
+    /// Checks the arguments of a call that is wrong itself. What a closure
+    /// among them takes would follow from the call.
     pub(crate) fn check_args_only(&mut self, args: &[ExprId]) {
-        for a in args {
-            self.expr(*a);
+        for &a in args {
+            let closure = matches!(self.m.expr(a).kind, ExprKind::Closure(_));
+            self.expr_with(a, closure.then_some(Ty::ERROR));
         }
     }
 

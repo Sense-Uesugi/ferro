@@ -19,7 +19,6 @@ use ferro_diag::{Diagnostic, Span};
 use ferro_syntax::ast::*;
 
 use crate::check::Checker;
-use crate::generics::ArgFault;
 use crate::own::TypePos;
 use crate::own::alias::{Access, Uses};
 use crate::{BuiltinEnum, Capture, CaptureBy, ClosureInfo, ClosureMode, FnTy, Ty};
@@ -56,7 +55,7 @@ impl Checker<'_> {
             let f = self.t.tcx.fn_ty(ty)?;
             Some(Wanted {
                 params: f.params.clone(),
-                ret: Some(f.ret).filter(|&ty| self.is_known(ty)),
+                ret: Some(f.ret).filter(|&ty| !self.t.tcx.has_error(ty)),
                 ty,
                 f,
             })
@@ -123,6 +122,11 @@ impl Checker<'_> {
         ret: Ty,
         once: bool,
     ) -> Option<FnTy> {
+        // The contents of a `Vec[Missing]`: reported already.
+        if params.iter().any(|&p| self.t.tcx.has_error(p)) {
+            self.expr_with(a, Some(Ty::ERROR));
+            return None;
+        }
         // A function that changes something is as good as any other.
         let mut f = FnTy {
             mutable: true,
@@ -137,7 +141,7 @@ impl Checker<'_> {
         if ty == Ty::ERROR {
             return None;
         }
-        if ty != Ty::NEVER && !self.is_known(ret) {
+        if ty != Ty::NEVER && self.t.tcx.has_error(ret) {
             let found = self.t.tcx.fn_ty(self.t.tcx.auto_deref(ty));
             match found.filter(|found| found.params == f.params) {
                 Some(found) => f.ret = found.ret,
@@ -149,11 +153,6 @@ impl Checker<'_> {
         }
         let wanted = self.t.tcx.intern_fn(f.clone());
         self.coerce_arg(a, ty, wanted).then_some(f)
-    }
-
-    /// Whether `ty` has no part that is `Ty::ERROR`.
-    fn is_known(&self, ty: Ty) -> bool {
-        self.arg_fault(ty) != Some(ArgFault::Error)
     }
 
     /// Checks the parameters and the body of `c` and records its
@@ -169,9 +168,14 @@ impl Checker<'_> {
         let once = self.called_once.take() == Some(e);
         let mut params = vec![];
         for (i, p) in c.params.iter().enumerate() {
-            let known = wanted.map(|w| w.params[i]);
-            let known = known.filter(|&ty| self.is_known(ty));
-            params.push(self.closure_param(p, known, silent));
+            let wanted = wanted.map(|w| w.params[i]);
+            let known = wanted.filter(|&ty| !self.t.tcx.has_error(ty));
+            // An `Option[Missing]` is reported where it is written. (Nothing
+            // tells it from an `Option[T]` with a `T` that isn't known yet.)
+            let reported = known.is_none()
+                && wanted.is_some_and(|ty| ty != Ty::ERROR)
+                && self.diags.has_errors();
+            params.push(self.closure_param(p, known, silent || reported));
         }
         let written = c
             .ret

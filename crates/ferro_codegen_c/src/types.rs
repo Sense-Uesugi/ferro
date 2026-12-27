@@ -72,9 +72,11 @@ fn type_num(ty: Ty) -> u32 {
 }
 
 /// The types that C code can use: all but those that mention a type
-/// parameter, which exist only inside generic code.
+/// parameter, which exist only inside generic code, and those with a part
+/// that wasn't known while the program was checked.
 fn c_types(m: &FirModule) -> impl Iterator<Item = Ty> {
-    m.tcx.all().filter(|&ty| !m.tcx.has_param(ty))
+    let types = m.tcx.all();
+    types.filter(|&ty| !m.tcx.has_param(ty) && !m.tcx.has_error(ty))
 }
 
 /// A C identifier for a type with generated functions: its C type name

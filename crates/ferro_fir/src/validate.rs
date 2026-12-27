@@ -1852,6 +1852,73 @@ mod tests {
     }
 
     #[test]
+    fn checks_vector_methods_with_functions() {
+        // `_1: Vec[i64]`, `_2: &mut Vec[i64]`, `_3: bool`, and functions:
+        // `_4: &fn(i64) -> bool`, `_5: &mut fn(i64, i64) -> bool`,
+        // `_6: &fn(&bool) -> bool`, `_7: fn(i64) -> bool`.
+        let mut m = module(unit_fn(vec![], Terminator::Return));
+        let vec_ty = m.tcx.intern(TyKind::Vec(Ty::I64));
+        let mut_ref = m.tcx.intern(TyKind::Ref(true, vec_ty));
+        let bool_ref = m.tcx.intern(TyKind::Ref(false, Ty::BOOL));
+        let mut func = |mutable, borrowed, params: &[Ty]| {
+            m.tcx.intern_fn(ferro_sema::FnTy {
+                mutable,
+                borrowed,
+                params: params.to_vec(),
+                ret: Ty::BOOL,
+            })
+        };
+        let fns = [
+            func(false, true, &[Ty::I64]),
+            func(true, true, &[Ty::I64, Ty::I64]),
+            func(false, true, &[bool_ref]),
+            func(false, false, &[Ty::I64]),
+        ];
+        let f = &mut m.fns[0];
+        f.locals.truncate(1);
+        for ty in [vec_ty, mut_ref, Ty::BOOL].into_iter().chain(fns) {
+            f.locals.push(LocalDecl { ty, name: None });
+        }
+        f.blocks.push(BasicBlock {
+            stmts: vec![assign(0, Rvalue::Use(Operand::unit()))],
+            term: Terminator::Return,
+        });
+        let with = |method: VecFn, recv: u32, func: u32, dest: u32| {
+            let mut m = m.clone();
+            m.fns[0].blocks[0] = BasicBlock {
+                stmts: vec![],
+                term: Terminator::Call {
+                    callee: Callee::VecFn(method),
+                    args: [recv, func]
+                        .map(|l| Operand::Copy(Place::local(Local(l))))
+                        .into(),
+                    dest: Place::local(Local(dest)),
+                    target: Some(BlockId(1)),
+                    span: Span::new(0, 0),
+                },
+            };
+            validate(&m).map_err(|e| e.replace("invalid FIR in `main`: bb0: call to ", ""))
+        };
+        assert_eq!(with(VecFn::Retain, 2, 4, 0), Ok(()));
+        assert_eq!(with(VecFn::SortBy, 2, 5, 0), Ok(()));
+        let bad = |method: &str, args: &str| Err(format!("`Vec.{method}` with arguments ({args})"));
+        let retain = with(VecFn::Retain, 1, 4, 0);
+        assert_eq!(retain, bad("retain", "Vec[i64], &fn(i64) -> bool"));
+        // Other elements, another number of them, and an owned function.
+        let retain = with(VecFn::Retain, 2, 6, 0);
+        assert_eq!(retain, bad("retain", "&mut Vec[i64], &fn(&bool) -> bool"));
+        let retain = with(VecFn::Retain, 2, 5, 0);
+        assert_eq!(
+            retain,
+            bad("retain", "&mut Vec[i64], &mut fn(i64, i64) -> bool")
+        );
+        let retain = with(VecFn::Retain, 2, 7, 0);
+        assert_eq!(retain, bad("retain", "&mut Vec[i64], fn(i64) -> bool"));
+        let retain = with(VecFn::Retain, 2, 4, 3);
+        assert_eq!(retain, Err("`Vec.retain` returns into a `bool`".into()));
+    }
+
+    #[test]
     fn checks_references() {
         // `_2: &mut i64`; `_2 = &mut _1` then `*_2 = 5` is fine.
         let mut m = module(unit_fn(vec![], Terminator::Return));
