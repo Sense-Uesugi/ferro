@@ -1,3 +1,7 @@
+/* `open_memstream` is from POSIX, and hidden by -std=c11 without this. It
+ * must come before the first header. */
+#define _POSIX_C_SOURCE 200809L
+
 #include "ferro_rt.h"
 
 #include <errno.h>
@@ -12,15 +16,17 @@ void ferro_panic(const char *msg, const char *loc) {
     _Exit(101);
 }
 
+static _Noreturn void out_of_memory(void) {
+    fflush(stdout);
+    fputs("panic: out of memory\n", stderr);
+    fflush(stderr);
+    _Exit(101);
+}
+
 void *ferro_alloc(size_t size) {
     /* malloc(0) may return NULL; every allocation gets at least a byte. */
     void *p = malloc(size == 0 ? 1 : size);
-    if (p == NULL) {
-        fflush(stdout);
-        fputs("panic: out of memory\n", stderr);
-        fflush(stderr);
-        _Exit(101);
-    }
+    if (p == NULL) out_of_memory();
     return p;
 }
 
@@ -466,6 +472,24 @@ void ferro_write_string(FILE *f, ferro_string s, bool debug) {
         }
     }
     fputc('"', f);
+}
+
+FILE *ferro_text_open(ferro_text *t) {
+    t->ptr = NULL;
+    t->len = 0;
+    t->file = open_memstream(&t->ptr, &t->len);
+    if (t->file == NULL) out_of_memory();
+    return t->file;
+}
+
+ferro_string ferro_text_close(ferro_text *t) {
+    /* A write only fails for want of memory. Closing sets `ptr` and `len`. */
+    bool failed = ferror(t->file) != 0;
+    if (fclose(t->file) != 0 || failed) out_of_memory();
+    /* A copy, because the buffer may be much larger than the text. */
+    ferro_string s = ferro_string_from(t->ptr, t->len);
+    free(t->ptr);
+    return s;
 }
 
 void ferro_string_chars(const ferro_string *s, uint32_t **ptr, size_t *len, size_t *cap) {
