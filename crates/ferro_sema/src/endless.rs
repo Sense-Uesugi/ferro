@@ -284,7 +284,8 @@ impl TyCtx {
     /// `D[T]` never ends if it contains a `D[String]`, which contains one
     /// itself (E0229). For a template, `ty` is `template_ty`; the size of
     /// the arguments themselves isn't its concern. Boxes, vectors and
-    /// `Rc`s hold their contents on the heap, so they don't count.
+    /// `Rc`s hold their contents on the heap, so they don't count, and a
+    /// function holds no value of the types it takes and returns.
     ///
     /// Call it after `finish_decls`, when every type has its fields.
     pub fn contains_itself(&self, ty: Ty) -> bool {
@@ -304,7 +305,7 @@ impl TyCtx {
     /// The types of the values directly inside a value of type `ty`.
     fn held_by_value(&self, ty: Ty) -> Vec<Ty> {
         match self.kind(ty) {
-            TyKind::Tuple(elems) => elems.clone(),
+            TyKind::Tuple(elems) | TyKind::Env(elems) => elems.clone(),
             TyKind::Adt(id) => self.adt(*id).all_field_tys(),
             TyKind::Int(_)
             | TyKind::Float(_)
@@ -316,6 +317,8 @@ impl TyCtx {
             | TyKind::Box(_)
             | TyKind::String
             | TyKind::Vec(_)
+            | TyKind::Fn { .. }
+            | TyKind::FnRef { .. }
             | TyKind::Rc(_)
             | TyKind::Never
             | TyKind::Error => vec![],

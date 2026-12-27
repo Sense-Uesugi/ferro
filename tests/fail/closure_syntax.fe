@@ -1,0 +1,14 @@
+// Closures as other languages write them.
+fn apply(f: &fn(int) -> int) {}
+fn main() {
+    apply(|x| x + 1) // error: E0102 @ 4
+    let a = 1
+    let b = |y: int| y // error: E0102 @ 6
+    fn helper(z: int) -> int { z } // error: E0102 @ 7
+    let c = mut fn(q) => q // error: E0102 @ 8
+    apply(fn(x) -> int x) // error: E0101 @ 9
+    apply(fn(x)) // error: E0101 @ 10
+    apply(fn(&x) => x) // error: E0101 @ 11
+    apply(fn(x) -> int => x) // error: E0101 @ 12
+    let d = nope // error: E0201 @ 13
+}

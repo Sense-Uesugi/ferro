@@ -225,10 +225,15 @@ impl Validator<'_> {
         }
     }
 
-    /// A value of type `!` (`g(1, return n)`) is never made, so it may
-    /// stand wherever a value of another type is expected.
+    /// Whether a value of type `found` can stand where one of type
+    /// `expected` is wanted. One of type `!` (`g(1, return n)`) is never
+    /// made, and a `fn` can be used as a `mut fn` as it is.
+    fn fits(&self, found: Ty, expected: Ty) -> bool {
+        found == expected || found == Ty::NEVER || self.m.tcx.same_fn(found, expected)
+    }
+
     fn expect_ty(&self, what: &str, found: Ty, expected: Ty) -> Result<(), String> {
-        if found == expected || found == Ty::NEVER {
+        if self.fits(found, expected) {
             Ok(())
         } else {
             Err(format!(
@@ -264,6 +269,36 @@ impl Validator<'_> {
                             self.ty_name(pointee)
                         )
                     })
+            }
+            Rvalue::FnRef(mutable, place) => {
+                let ty = self.place_ty(place)?;
+                let owned = self.m.tcx.fn_ty(ty).filter(|f| !f.borrowed);
+                let Some(f) = owned.filter(|f| *mutable || !f.mutable) else {
+                    let kind = if *mutable { "&mut fn" } else { "&fn" };
+                    return Err(format!("`{kind}` of a `{}`", self.ty_name(ty)));
+                };
+                let mut sig = f.params;
+                sig.push(f.ret);
+                let mutable = *mutable;
+                self.m
+                    .tcx
+                    .lookup(&TyKind::FnRef { mutable, sig })
+                    .ok_or_else(|| {
+                        format!("borrowed form of `{}` was never interned", self.ty_name(ty))
+                    })
+            }
+            Rvalue::FnValue { func, args, ty } => {
+                self.fn_value(*func, args, *ty, None)?;
+                Ok(*ty)
+            }
+            Rvalue::Closure {
+                func,
+                args,
+                env,
+                ty,
+            } => {
+                self.fn_value(*func, args, *ty, Some(self.operand_ty(env)?))?;
+                Ok(*ty)
             }
             Rvalue::Aggregate(ty, ops) => {
                 let Some(fields) = field_tys(&self.m.tcx, *ty) else {
@@ -575,8 +610,6 @@ impl Validator<'_> {
         let Some(elem) = tcx.vec_elem(vec_ty) else {
             return Err(format!("call to `{name}` on a `{}`", self.ty_name(vec_ty)));
         };
-        // A `!` argument (`v.push(return)`) is never passed.
-        let fits = |found: &Ty, wanted: Ty| *found == wanted || *found == Ty::NEVER;
         let (params, ret): (Vec<Ty>, Ty) = match m {
             VecMethod::Len => (vec![], Ty::I64),
             VecMethod::IsEmpty => (vec![], Ty::BOOL),
@@ -603,7 +636,7 @@ impl Validator<'_> {
         };
         let args_ok = mutable == (m.receiver() == ReceiverKind::RefMut)
             && tys.len() == params.len() + 1
-            && tys[1..].iter().zip(&params).all(|(t, p)| fits(t, *p));
+            && tys[1..].iter().zip(&params).all(|(t, p)| self.fits(*t, *p));
         if !args_ok {
             let tys: Vec<String> = tys.iter().map(|t| self.ty_name(*t)).collect();
             return Err(format!(
@@ -611,13 +644,154 @@ impl Validator<'_> {
                 tys.join(", ")
             ));
         }
-        if dest_ty != ret && dest_ty != Ty::NEVER {
+        if !self.fits(ret, dest_ty) && dest_ty != Ty::NEVER {
             return Err(format!(
                 "call to `{name}` returns into a `{}`",
                 self.ty_name(dest_ty)
             ));
         }
         Ok(())
+    }
+
+    /// A call of the `Vec` method `m` with a function.
+    fn vec_fn_call(&self, m: VecFn, args: &[Operand], dest_ty: Ty) -> Result<(), String> {
+        let tcx = &self.m.tcx;
+        let name = format!("Vec.{}", m.name());
+        let tys = args
+            .iter()
+            .map(|a| self.operand_ty(a))
+            .collect::<Result<Vec<Ty>, String>>()?;
+        let bad_args = || {
+            let tys: Vec<String> = tys.iter().map(|t| self.ty_name(*t)).collect();
+            format!("call to `{name}` with arguments ({})", tys.join(", "))
+        };
+        let &[recv, f] = &tys[..] else {
+            return Err(bad_args());
+        };
+        let vec_ty = match (m.receiver(), tcx.pointee(recv)) {
+            (ReceiverKind::Value, None) => recv,
+            (ReceiverKind::Ref, Some((ty, false))) => ty,
+            (ReceiverKind::RefMut, Some((ty, true))) => ty,
+            _ => return Err(bad_args()),
+        };
+        let (Some(elem), Some(f)) = (tcx.vec_elem(vec_ty), tcx.fn_ty(f)) else {
+            return Err(bad_args());
+        };
+        let is_elem =
+            |ty: Ty| (ty == elem && tcx.is_copy(ty)) || tcx.pointee(ty) == Some((elem, false));
+        let takes_elems =
+            f.params.len() == m.arity() && f.params.iter().all(|&p| p == f.params[0] && is_elem(p));
+        let returns = m == VecFn::Map || f.ret == Ty::BOOL;
+        if !f.borrowed || !takes_elems || !returns {
+            return Err(bad_args());
+        }
+        let dest_ok = match m {
+            VecFn::Map => tcx.vec_elem(dest_ty) == Some(f.ret),
+            VecFn::Filter => dest_ty == vec_ty,
+            VecFn::Retain | VecFn::SortBy => dest_ty == Ty::UNIT,
+        };
+        if !dest_ok {
+            return Err(format!(
+                "call to `{name}` returns into a `{}`",
+                self.ty_name(dest_ty)
+            ));
+        }
+        Ok(())
+    }
+
+    /// The function `func` as a value of type `ty`, with an environment of
+    /// type `env` for a closure that has one. The body of such a closure
+    /// takes a reference to it first, and nothing else can call that.
+    fn fn_value(&self, func: usize, args: &[Ty], ty: Ty, env: Option<Ty>) -> Result<(), String> {
+        let tcx = &self.m.tcx;
+        let Some(g) = self.m.fns.get(func) else {
+            return Err(format!("value of missing function #{func}"));
+        };
+        self.type_args(g, args)?;
+        let Some(f) = tcx.fn_ty(ty) else {
+            return Err(format!("`{}` as a `{}`", g.name, self.ty_name(ty)));
+        };
+        let mut params = g.locals[1..=g.param_count].iter();
+        let env_param = params
+            .as_slice()
+            .first()
+            .filter(|_| g.takes_env(tcx))
+            .map(|l| self.subst(l.ty, g, args));
+        if env_param.is_some() {
+            params.next();
+        }
+        let env_fits = match (env, env_param) {
+            (None, None) => true,
+            (Some(env), Some(param)) => {
+                let (inner, mutable) = tcx.pointee(param).expect("a reference");
+                let fits = if f.borrowed {
+                    env == param
+                } else {
+                    env == inner
+                };
+                fits && (f.mutable || !mutable)
+            }
+            (Some(_), None) | (None, Some(_)) => false,
+        };
+        if !env_fits {
+            let name = |ty: Option<Ty>, none: &str| {
+                ty.map_or(none.into(), |ty| format!("`{}`", self.ty_name(ty)))
+            };
+            return Err(format!(
+                "`{}` as a `{}` with {} environment, but it takes {}",
+                g.name,
+                self.ty_name(ty),
+                name(env, "no"),
+                name(env_param, "none")
+            ));
+        }
+        let fits = f.params.len() == params.len()
+            && f.params
+                .iter()
+                .zip(params)
+                .all(|(p, l)| *p == self.subst(l.ty, g, args))
+            && f.ret == self.subst(g.ret_ty, g, args);
+        if !fits {
+            return Err(format!(
+                "`{}` as a `{}`, which has another signature",
+                g.name,
+                self.ty_name(ty)
+            ));
+        }
+        Ok(())
+    }
+
+    /// The destination of a call that returns a `ret`.
+    fn expect_dest(&self, dest_ty: Ty, ret: Ty) -> Result<(), String> {
+        if dest_ty == Ty::NEVER || dest_ty == ret || self.m.tcx.same_fn(ret, dest_ty) {
+            Ok(())
+        } else {
+            self.expect_ty("call destination", dest_ty, ret)
+        }
+    }
+
+    /// A call of the function value at `callee`.
+    fn value_call(&self, callee: &Place, args: &[Operand], dest_ty: Ty) -> Result<(), String> {
+        let ty = self.place_ty(callee)?;
+        let name = crate::pretty::place(callee);
+        let Some(f) = self.m.tcx.fn_ty(ty) else {
+            return Err(format!(
+                "call of `{name}`, which is a `{}`",
+                self.ty_name(ty)
+            ));
+        };
+        if args.len() != f.params.len() {
+            return Err(format!(
+                "call of `{name}` passes {} argument(s), expected {}",
+                args.len(),
+                f.params.len()
+            ));
+        }
+        for (k, (a, &param)) in args.iter().zip(&f.params).enumerate() {
+            let what = format!("argument {k} to `{name}`");
+            self.expect_ty(&what, self.operand_ty(a)?, param)?;
+        }
+        self.expect_dest(dest_ty, f.ret)
     }
 
     /// A call of the `Rc` function `f`: its arguments, and a destination
@@ -633,7 +807,11 @@ impl Validator<'_> {
             _ => false,
         };
         let (args_ok, dest_ok) = match (f, tys.as_slice()) {
-            (RcFn::New, &[t]) => (true, tcx.rc_inner(dest_ty) == Some(t)),
+            (RcFn::New, &[t]) => (
+                true,
+                tcx.rc_inner(dest_ty)
+                    .is_some_and(|c| c == t || tcx.same_fn(t, c)),
+            ),
             (RcFn::TryUnwrap, &[rc]) => (
                 tcx.rc_inner(rc).is_some(),
                 tcx.builtin_enum_of(dest_ty) == Some(BuiltinEnum::Result)
@@ -731,6 +909,12 @@ impl Validator<'_> {
                             ));
                         }
                         self.type_args(g, type_args)?;
+                        if g.takes_env(&self.m.tcx) {
+                            return Err(format!(
+                                "call to `{}`, a closure, without its value",
+                                g.name
+                            ));
+                        }
                         for (k, a) in args.iter().enumerate() {
                             let what = format!("argument {k} to `{}`", g.name);
                             let param_ty = self.subst(g.locals[k + 1].ty, g, type_args);
@@ -739,11 +923,14 @@ impl Validator<'_> {
                         if target.is_none() {
                             return Err(format!("call to `{}` has no return block", g.name));
                         }
-                        if dest_ty != Ty::NEVER {
-                            let ret_ty = self.subst(g.ret_ty, g, type_args);
-                            self.expect_ty("call destination", dest_ty, ret_ty)?;
+                        let ret_ty = self.subst(g.ret_ty, g, type_args);
+                        self.expect_dest(dest_ty, ret_ty)
+                    }
+                    Callee::Value(place) => {
+                        if target.is_none() {
+                            return Err("call of a function value has no return block".into());
                         }
-                        Ok(())
+                        self.value_call(place, args, dest_ty)
                     }
                     Callee::Op(op, ty) => {
                         let name = format!("{op:?}");
@@ -800,7 +987,7 @@ impl Validator<'_> {
                             self.expect_ty("call destination", dest_ty, Ty::UNIT)?;
                         } else {
                             self.expect_ty(&second, self.operand_ty(b)?, value_ty)?;
-                            self.expect_ty("call destination", dest_ty, value_ty)?;
+                            self.expect_dest(dest_ty, value_ty)?;
                         }
                         if target.is_none() {
                             return Err(format!("call to `{name}` has no return block"));
@@ -847,6 +1034,12 @@ impl Validator<'_> {
                             return Err(format!("call to `Vec.{}` has no return block", vm.name()));
                         }
                         self.vec_call(*vm, args, dest_ty)
+                    }
+                    Callee::VecFn(vm) => {
+                        if target.is_none() {
+                            return Err(format!("call to `Vec.{}` has no return block", vm.name()));
+                        }
+                        self.vec_fn_call(*vm, args, dest_ty)
                     }
                     Callee::Rc(f) => {
                         if target.is_none() {
@@ -962,6 +1155,225 @@ mod tests {
                 "invalid FIR in `main`: bb0: projection Field(0) does not apply to `i64` in `_1.0`"
                     .into()
             )
+        );
+    }
+
+    /// `main` with the locals `_2: fn(i64) -> i64`, `_3: mut fn(i64) -> i64`,
+    /// `_4: &fn(i64) -> i64` and `_5: &mut fn(i64) -> i64`, and a function
+    /// `double(i64) -> i64` with index 1.
+    fn functions() -> (FirModule, [Ty; 4]) {
+        let mut m = module(unit_fn(vec![], Terminator::Return));
+        let sig = vec![Ty::I64, Ty::I64];
+        let tys = [
+            TyKind::Fn {
+                mutable: false,
+                sig: sig.clone(),
+            },
+            TyKind::Fn {
+                mutable: true,
+                sig: sig.clone(),
+            },
+            TyKind::FnRef {
+                mutable: false,
+                sig: sig.clone(),
+            },
+            TyKind::FnRef { mutable: true, sig },
+        ]
+        .map(|k| m.tcx.intern(k));
+        for ty in tys {
+            m.fns[0].locals.push(LocalDecl { ty, name: None });
+        }
+        let mut double = unit_fn(vec![], Terminator::Return);
+        double.name = "double".into();
+        double.ret_ty = Ty::I64;
+        double.param_count = 1;
+        double.locals[0].ty = Ty::I64;
+        m.fns.push(double);
+        (m, tys)
+    }
+
+    #[test]
+    fn checks_function_values() {
+        let (mut m, [f, mf, rf, rmf]) = functions();
+        let l = |i| Place::local(Local(i));
+        let value = |ty| Rvalue::FnValue {
+            func: 1,
+            args: vec![],
+            ty,
+        };
+        // A named function can be of every kind, and a `fn` is a `mut fn`,
+        // borrowed or not.
+        m.fns[0].blocks[0].stmts = vec![
+            assign(2, value(f)),
+            assign(3, value(mf)),
+            assign(4, value(rf)),
+            assign(5, value(rmf)),
+            assign(4, Rvalue::FnRef(false, l(2))),
+            assign(5, Rvalue::FnRef(true, l(2))),
+            assign(5, Rvalue::FnRef(true, l(3))),
+            assign(5, Rvalue::Use(Operand::Copy(l(4)))),
+            assign(3, Rvalue::Use(Operand::Move(l(2)))),
+        ];
+        assert_eq!(validate(&m), Ok(()));
+        let mut error = |s: Statement| {
+            m.fns[0].blocks[0].stmts = vec![s];
+            let e = validate(&m).unwrap_err();
+            e.strip_prefix("invalid FIR in `main`: bb0: ")
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(
+            error(assign(4, Rvalue::FnRef(false, l(3)))),
+            "`&fn` of a `mut fn(i64) -> i64`"
+        );
+        assert_eq!(
+            error(assign(5, Rvalue::FnRef(true, l(4)))),
+            "`&mut fn` of a `&fn(i64) -> i64`"
+        );
+        assert_eq!(
+            error(assign(2, Rvalue::Use(Operand::Move(l(3))))),
+            "assigned value has type `mut fn(i64) -> i64`, expected `fn(i64) -> i64`"
+        );
+        assert_eq!(
+            error(assign(4, Rvalue::Use(Operand::Copy(l(5))))),
+            "assigned value has type `&mut fn(i64) -> i64`, expected `&fn(i64) -> i64`"
+        );
+        // A borrowed function doesn't become an owned one.
+        assert_eq!(
+            error(assign(2, Rvalue::Use(Operand::Copy(l(4))))),
+            "assigned value has type `&fn(i64) -> i64`, expected `fn(i64) -> i64`"
+        );
+        assert_eq!(error(assign(1, value(Ty::I64))), "`double` as a `i64`");
+        let main = Rvalue::FnValue {
+            func: 0,
+            args: vec![],
+            ty: f,
+        };
+        assert_eq!(
+            error(assign(2, main)),
+            "`main` as a `fn(i64) -> i64`, which has another signature"
+        );
+        assert_eq!(
+            error(assign(1, Rvalue::Clone(l(2)))),
+            "clone of a `fn(i64) -> i64`"
+        );
+    }
+
+    #[test]
+    fn checks_closures() {
+        // `main` with the environment `_6` and the references `_7` and `_8`
+        // to it, `reads(&env, i64) -> i64` with index 2 and `changes(&mut
+        // env, i64) -> i64` with index 3.
+        let (mut m, [f, mf, rf, rmf]) = functions();
+        let env = m.tcx.intern(TyKind::Env(vec![Ty::STRING]));
+        let shared = m.tcx.intern(TyKind::Ref(false, env));
+        let unshared = m.tcx.intern(TyKind::Ref(true, env));
+        for ty in [env, shared, unshared] {
+            m.fns[0].locals.push(LocalDecl { ty, name: None });
+        }
+        for (name, ty) in [("reads", shared), ("changes", unshared)] {
+            let mut g = m.fns[1].clone();
+            g.name = name.into();
+            g.param_count = 2;
+            g.locals.insert(1, LocalDecl { ty, name: None });
+            m.fns.push(g);
+        }
+        let l = |i| Place::local(Local(i));
+        let value = |func, env: Operand, ty| Rvalue::Closure {
+            func,
+            args: vec![],
+            env,
+            ty,
+        };
+        let mut check = |s: Statement| {
+            m.fns[0].blocks[0].stmts = vec![s];
+            let e = validate(&m).map_err(|e| {
+                e.strip_prefix("invalid FIR in `main`: bb0: ")
+                    .unwrap()
+                    .to_string()
+            });
+            e.err().unwrap_or_default()
+        };
+        // An owned closure takes the environment, a borrowed one a
+        // reference to it.
+        for (func, env, to, ty) in [
+            (2, Operand::Move(l(6)), 2, f),
+            (2, Operand::Move(l(6)), 3, mf),
+            (3, Operand::Move(l(6)), 3, mf),
+            (2, Operand::Copy(l(7)), 4, rf),
+            (2, Operand::Copy(l(7)), 5, rmf),
+            (3, Operand::Copy(l(8)), 5, rmf),
+        ] {
+            assert_eq!(check(assign(to, value(func, env, ty))), "");
+        }
+        // One that changes what it captured is no `fn`.
+        assert_eq!(
+            check(assign(2, value(3, Operand::Move(l(6)), f))),
+            "`changes` as a `fn(i64) -> i64` with `captures(String)` environment, but it takes `&mut captures(String)`"
+        );
+        assert_eq!(
+            check(assign(4, value(2, Operand::Move(l(6)), rf))),
+            "`reads` as a `&fn(i64) -> i64` with `captures(String)` environment, but it takes `&captures(String)`"
+        );
+        assert_eq!(
+            check(assign(2, value(1, Operand::Move(l(6)), f))),
+            "`double` as a `fn(i64) -> i64` with `captures(String)` environment, but it takes none"
+        );
+        let no_env = Rvalue::FnValue {
+            func: 2,
+            args: vec![],
+            ty: f,
+        };
+        assert_eq!(
+            check(assign(2, no_env)),
+            "`reads` as a `fn(i64) -> i64` with no environment, but it takes `&captures(String)`"
+        );
+    }
+
+    #[test]
+    fn checks_calls_of_function_values() {
+        let (mut m, _) = functions();
+        let done = m.fns[0].blocks[0].clone();
+        m.fns[0].blocks.push(done);
+        let one = Operand::Const(Const::Int(1), Ty::I64);
+        let mut call = |callee: u32, args: &[Operand], dest: u32, target: Option<u32>| {
+            m.fns[0].blocks[0].term = Terminator::Call {
+                callee: Callee::Value(Place::local(Local(callee))),
+                args: args.to_vec(),
+                dest: Place::local(Local(dest)),
+                target: target.map(BlockId),
+                span: Span::new(0, 0),
+            };
+            validate(&m)
+        };
+        for callee in 2..=5 {
+            assert_eq!(call(callee, std::slice::from_ref(&one), 1, Some(1)), Ok(()));
+        }
+        let error = |r: Result<(), String>| {
+            let e = r.unwrap_err();
+            e.strip_prefix("invalid FIR in `main`: bb0: ")
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(
+            error(call(1, std::slice::from_ref(&one), 1, Some(1))),
+            "call of `_1`, which is a `i64`"
+        );
+        assert_eq!(
+            error(call(2, &[], 1, Some(1))),
+            "call of `_2` passes 0 argument(s), expected 1"
+        );
+        assert_eq!(
+            error(call(2, &[Operand::bool(true)], 1, Some(1))),
+            "argument 0 to `_2` has type `bool`, expected `i64`"
+        );
+        assert_eq!(
+            error(call(2, std::slice::from_ref(&one), 0, Some(1))),
+            "call destination has type `()`, expected `i64`"
+        );
+        assert_eq!(
+            error(call(2, &[one], 1, None)),
+            "call of a function value has no return block"
         );
     }
 
@@ -1437,6 +1849,73 @@ mod tests {
             with(&m, vec![], Some(pop)),
             Err("invalid FIR in `main`: bb0: call to `Vec.pop` returns into a `i64`".into())
         );
+    }
+
+    #[test]
+    fn checks_vector_methods_with_functions() {
+        // `_1: Vec[i64]`, `_2: &mut Vec[i64]`, `_3: bool`, and functions:
+        // `_4: &fn(i64) -> bool`, `_5: &mut fn(i64, i64) -> bool`,
+        // `_6: &fn(&bool) -> bool`, `_7: fn(i64) -> bool`.
+        let mut m = module(unit_fn(vec![], Terminator::Return));
+        let vec_ty = m.tcx.intern(TyKind::Vec(Ty::I64));
+        let mut_ref = m.tcx.intern(TyKind::Ref(true, vec_ty));
+        let bool_ref = m.tcx.intern(TyKind::Ref(false, Ty::BOOL));
+        let mut func = |mutable, borrowed, params: &[Ty]| {
+            m.tcx.intern_fn(ferro_sema::FnTy {
+                mutable,
+                borrowed,
+                params: params.to_vec(),
+                ret: Ty::BOOL,
+            })
+        };
+        let fns = [
+            func(false, true, &[Ty::I64]),
+            func(true, true, &[Ty::I64, Ty::I64]),
+            func(false, true, &[bool_ref]),
+            func(false, false, &[Ty::I64]),
+        ];
+        let f = &mut m.fns[0];
+        f.locals.truncate(1);
+        for ty in [vec_ty, mut_ref, Ty::BOOL].into_iter().chain(fns) {
+            f.locals.push(LocalDecl { ty, name: None });
+        }
+        f.blocks.push(BasicBlock {
+            stmts: vec![assign(0, Rvalue::Use(Operand::unit()))],
+            term: Terminator::Return,
+        });
+        let with = |method: VecFn, recv: u32, func: u32, dest: u32| {
+            let mut m = m.clone();
+            m.fns[0].blocks[0] = BasicBlock {
+                stmts: vec![],
+                term: Terminator::Call {
+                    callee: Callee::VecFn(method),
+                    args: [recv, func]
+                        .map(|l| Operand::Copy(Place::local(Local(l))))
+                        .into(),
+                    dest: Place::local(Local(dest)),
+                    target: Some(BlockId(1)),
+                    span: Span::new(0, 0),
+                },
+            };
+            validate(&m).map_err(|e| e.replace("invalid FIR in `main`: bb0: call to ", ""))
+        };
+        assert_eq!(with(VecFn::Retain, 2, 4, 0), Ok(()));
+        assert_eq!(with(VecFn::SortBy, 2, 5, 0), Ok(()));
+        let bad = |method: &str, args: &str| Err(format!("`Vec.{method}` with arguments ({args})"));
+        let retain = with(VecFn::Retain, 1, 4, 0);
+        assert_eq!(retain, bad("retain", "Vec[i64], &fn(i64) -> bool"));
+        // Other elements, another number of them, and an owned function.
+        let retain = with(VecFn::Retain, 2, 6, 0);
+        assert_eq!(retain, bad("retain", "&mut Vec[i64], &fn(&bool) -> bool"));
+        let retain = with(VecFn::Retain, 2, 5, 0);
+        assert_eq!(
+            retain,
+            bad("retain", "&mut Vec[i64], &mut fn(i64, i64) -> bool")
+        );
+        let retain = with(VecFn::Retain, 2, 7, 0);
+        assert_eq!(retain, bad("retain", "&mut Vec[i64], fn(i64) -> bool"));
+        let retain = with(VecFn::Retain, 2, 4, 3);
+        assert_eq!(retain, Err("`Vec.retain` returns into a `bool`".into()));
     }
 
     #[test]

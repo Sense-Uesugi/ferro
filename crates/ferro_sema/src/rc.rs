@@ -268,6 +268,15 @@ impl Checker<'_> {
         }
     }
 
+    /// The type of the contents of `rc`.
+    fn contents_ty(&self, rc: AroundRc) -> Ty {
+        let mut ty = self.t.ty(rc.handle);
+        for _ in 0..rc.derefs {
+            ty = self.t.tcx.deref_target(ty).unwrap_or(ty);
+        }
+        ty
+    }
+
     /// `(*r).clone()`: a copy of the contents of `rc`, if its handle can be
     /// written in a hint.
     fn copy_of_contents(&self, rc: AroundRc) -> Option<String> {
@@ -285,16 +294,19 @@ impl Checker<'_> {
         };
         match rc {
             Some(rc) => {
-                let copy = match self.copy_of_contents(rc) {
-                    Some(copy) => format!("change a copy of it, `{copy}`,"),
-                    None => "change a copy of it".to_string(),
-                };
+                let mut hint = "the value in an `Rc` may have other owners, so it can't be changed"
+                    .to_string();
+                if !self.t.tcx.holds_fn(self.contents_ty(rc)) {
+                    let copy = match self.copy_of_contents(rc) {
+                        Some(copy) => format!("change a copy of it, `{copy}`,"),
+                        None => "change a copy of it".to_string(),
+                    };
+                    hint += &format!("; {copy} and put that in a new `Rc`");
+                }
                 ReadOnly {
                     place: "inside an `Rc`",
                     in_rc: true,
-                    hint: format!(
-                        "the value in an `Rc` may have other owners, so it can't be changed; {copy} and put that in a new `Rc`"
-                    ),
+                    hint,
                 }
             }
             None => ReadOnly {

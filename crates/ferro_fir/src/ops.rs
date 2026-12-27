@@ -63,12 +63,20 @@ fn rvalue_op(tcx: &TyCtx, f: &FirFn, rv: &Rvalue) -> Option<(Op, Ty)> {
             };
             Some((op, f.operand_ty(tcx, a)))
         }
+        // An owned function takes its environment, which is dropped with
+        // it. The type of the function doesn't say what is in there.
+        Rvalue::Closure { env, .. } => {
+            let env = f.operand_ty(tcx, env);
+            tcx.needs_drop(env).then_some((Op::Drop, env))
+        }
         Rvalue::Use(_)
         | Rvalue::Unary(..)
         | Rvalue::Cast(..)
         | Rvalue::Aggregate(..)
         | Rvalue::Variant(..)
         | Rvalue::Ref(..)
+        | Rvalue::FnValue { .. }
+        | Rvalue::FnRef(..)
         | Rvalue::Discriminant(_)
         | Rvalue::BoxNew(_)
         | Rvalue::BoxInner(_)
@@ -109,10 +117,22 @@ fn callee_ops(tcx: &TyCtx, f: &FirFn, callee: &Callee, args: &[Operand]) -> Vec<
             let elem = vec.and_then(|v| tcx.vec_elem(v));
             vec![(op, elem.expect("the receiver is a reference to a vector"))]
         }
+        Callee::VecFn(m) => match m {
+            // Both drop the elements that they don't keep.
+            VecFn::Filter | VecFn::Retain => {
+                let vec = tcx.auto_deref(f.operand_ty(tcx, &args[0]));
+                let elem = tcx.vec_elem(vec).expect("the receiver is a vector");
+                vec![(Op::Drop, elem)]
+            }
+            VecFn::Map | VecFn::SortBy => vec![],
+        },
         // What `std.mem` does to the value moves it. The functions of `Rc`
         // move the value or leave it alone; dropping a handle is a
         // statement like any other drop.
+        // A function value is called like one of the program, which does its
+        // operations itself.
         Callee::Fn(..)
+        | Callee::Value(_)
         | Callee::Panic { .. }
         | Callee::MemSwap
         | Callee::MemReplace

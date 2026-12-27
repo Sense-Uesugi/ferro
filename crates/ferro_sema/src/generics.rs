@@ -27,6 +27,7 @@ pub(crate) fn impl_type(imp: &ImplDecl) -> (Ident, &[TypeExpr]) {
         TypeExprKind::Unit
         | TypeExprKind::Tuple(_)
         | TypeExprKind::Ref(..)
+        | TypeExprKind::Fn { .. }
         | TypeExprKind::Dyn(_) => {
             unreachable!("the parser only allows named types")
         }
@@ -452,6 +453,10 @@ impl Checker<'_> {
     fn param_without(&self, ty: Ty, b: Bound) -> Option<(ParamId, Bound)> {
         let tcx = &self.t.tcx;
         let missing = tcx.find_impl(b, ty).err()?;
+        // No bound makes a function `Clone`.
+        if b == Bound::Clone && tcx.holds_fn(ty) {
+            return None;
+        }
         if missing.ty != ty {
             return self.param_without(missing.ty, missing.bound);
         }
@@ -474,17 +479,29 @@ impl Checker<'_> {
     /// borrow.
     pub(crate) fn arg_fault(&self, ty: Ty) -> Option<ArgFault> {
         let mut seen = HashSet::new();
-        let mut todo = vec![ty];
+        // Each type with whether it is only mentioned in the signature of
+        // a function: a value of the type argument holds none of those.
+        let mut todo = vec![(ty, false)];
         let mut fault = None;
-        while let Some(ty) = todo.pop() {
-            if !seen.insert(ty) {
+        while let Some((ty, in_sig)) = todo.pop() {
+            if !seen.insert((ty, in_sig)) {
                 continue;
             }
             let kind = self.t.tcx.kind(ty);
+            let mut parts_in_sig = in_sig;
             match kind {
                 TyKind::Error => return Some(ArgFault::Error),
+                // `fn(&String)` is a type like any other.
+                TyKind::Ref(..) if in_sig => {}
                 TyKind::Ref(..) => fault = Some(ArgFault::Ref),
                 TyKind::Never => fault = fault.or(Some(ArgFault::Never)),
+                TyKind::Fn { .. } => parts_in_sig = true,
+                TyKind::FnRef { .. } => {
+                    if !in_sig {
+                        fault = Some(ArgFault::Ref);
+                    }
+                    parts_in_sig = true;
+                }
                 TyKind::Int(_)
                 | TyKind::Float(_)
                 | TyKind::Bool
@@ -499,18 +516,13 @@ impl Checker<'_> {
                 | TyKind::Adt(_)
                 | TyKind::Box(_)
                 | TyKind::Vec(_)
-                | TyKind::Rc(_) => {}
+                | TyKind::Rc(_)
+                | TyKind::Env(_) => {}
             }
-            todo.extend(self.t.tcx.parts(kind));
+            let parts = self.t.tcx.parts(kind).iter();
+            todo.extend(parts.map(|&t| (t, parts_in_sig)));
         }
         fault
-    }
-
-    /// Whether `ty` is or contains the error type. What is wrong with such
-    /// a type is reported already, so not finding something for it isn't
-    /// another error.
-    pub(crate) fn has_error(&self, ty: Ty) -> bool {
-        self.arg_fault(ty) == Some(ArgFault::Error)
     }
 
     /// The name and the type arguments of `Name[..]`, if `e` has that form

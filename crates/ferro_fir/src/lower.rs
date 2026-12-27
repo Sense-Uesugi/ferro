@@ -34,7 +34,7 @@
 //! `ferro_borrowck` removes those, and guards the uncertain ones with
 //! flags.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use ferro_diag::Span;
 use ferro_sema::{Builtin, CallRes, Coercion, FnId, LocalId, MethodRes, Res, Tables, TraitItem};
@@ -42,7 +42,9 @@ use ferro_syntax::ast::{self, ExprId, ExprKind, Module, ReceiverKind};
 use ferro_syntax::{Interner, Symbol};
 
 use crate::fir::*;
+use closure::Closures;
 
+mod closure;
 mod for_loop;
 mod option;
 mod pat;
@@ -52,13 +54,20 @@ mod vec;
 
 pub fn lower_module(m: &Module, t: &Tables, interner: &Interner) -> FirModule {
     let mut tcx = t.tcx.clone();
-    let fns = (0..t.fns.len())
+    let mut closures = Closures::new(t);
+    let mut fns: Vec<FirFn> = (0..t.fns.len())
         .map(|i| {
             let id = FnId(i as u32);
             let decl = t.fn_info(id).source.decl(m);
-            FnLowerer::new(m, t, &mut tcx, interner, id).lower(decl)
+            FnLowerer::new(m, t, &mut tcx, &mut closures, interner, id).lower(decl)
         })
         .collect();
+    let mut n = 0;
+    while let Some((e, id)) = closures.get(n) {
+        let l = FnLowerer::new(m, t, &mut tcx, &mut closures, interner, id);
+        fns.push(l.lower_closure_body(e, n));
+        n += 1;
+    }
     let main = t.main_fn.expect("lowering requires a checked `main`").0 as usize;
     FirModule {
         fns,
@@ -105,12 +114,19 @@ struct FnLowerer<'a> {
     t: &'a Tables,
     /// The types of `t`, and those that lowering makes itself.
     tcx: &'a mut TyCtx,
+    closures: &'a mut Closures,
     interner: &'a Interner,
+    /// The function that is lowered, or that the closure is in.
     id: FnId,
     locals: Vec<LocalDecl>,
     blocks: Vec<BasicBlock>,
     cur: BlockId,
-    local_map: HashMap<LocalId, Local>,
+    /// Where each variable is: a local, or for a capture of the closure, a
+    /// place in its environment.
+    local_map: HashMap<LocalId, Place>,
+    /// The variables that some closure takes. One that is Copy is taken
+    /// because the closure changes it.
+    taken: HashSet<Local>,
     loops: Vec<LoopFrame>,
     scopes: Vec<DropScope>,
 }
@@ -124,6 +140,7 @@ impl<'a> FnLowerer<'a> {
         m: &'a Module,
         t: &'a Tables,
         tcx: &'a mut TyCtx,
+        closures: &'a mut Closures,
         interner: &'a Interner,
         id: FnId,
     ) -> Self {
@@ -131,12 +148,14 @@ impl<'a> FnLowerer<'a> {
             m,
             t,
             tcx,
+            closures,
             interner,
             id,
             locals: vec![],
             blocks: vec![],
             cur: BlockId(0),
             local_map: HashMap::new(),
+            taken: HashSet::new(),
             loops: vec![],
             scopes: vec![],
         }
@@ -150,10 +169,7 @@ impl<'a> FnLowerer<'a> {
         });
         self.push_scope(ScopeKind::Vars);
         for &p in &info.params {
-            let l = self.t.local(p);
-            let local = self.new_local(l.ty, Some(self.interner.get(l.name).to_string()));
-            self.local_map.insert(p, local);
-            self.register(local, ScopeKind::Vars);
+            self.variable(p);
         }
         self.cur = self.new_block();
         if let Some(body) = &decl.body {
@@ -161,31 +177,19 @@ impl<'a> FnLowerer<'a> {
             self.pop_scope(body.span);
             self.terminate(Terminator::Return);
         }
-        let base = self.interner.get(info.name).to_string();
-        let (name, symbol, trait_method) = match (info.trait_item, info.owner) {
-            (Some(TraitItem::Decl(t, n)), _) => (
-                format!("{}.{base}", self.tcx.trait_def(t).name),
-                format!("t{}_{base}", t.0),
-                Some((t, n)),
-            ),
+        let base = self.interner.get(info.name);
+        let (symbol, trait_method) = match (info.trait_item, info.owner) {
+            (Some(TraitItem::Decl(t, n)), _) => (format!("t{}_{base}", t.0), Some((t, n))),
             // Two traits can have a method with the same name.
-            (Some(TraitItem::Impl(id)), Some(owner)) => (
-                format!("{}.{base}", self.owner_name(owner)),
-                format!("i{}_{base}", id.0),
-                None,
-            ),
+            (Some(TraitItem::Impl(id)), _) => (format!("i{}_{base}", id.0), None),
             (None, Some(owner)) => {
                 let (adt, _) = self.tcx.adt_of(owner).expect("a struct or enum");
-                (
-                    format!("{}.{base}", self.owner_name(owner)),
-                    format!("m{}_{base}", adt.0),
-                    None,
-                )
+                (format!("m{}_{base}", adt.0), None)
             }
-            (_, None) => (base.clone(), format!("f_{base}"), None),
+            (None, None) => (format!("f_{base}"), None),
         };
         FirFn {
-            name,
+            name: self.fn_name(self.id),
             symbol,
             generics: info.generics.clone(),
             trait_method,
@@ -194,6 +198,19 @@ impl<'a> FnLowerer<'a> {
             ret_ty: info.sig.ret,
             locals: self.locals,
             blocks: self.blocks,
+        }
+    }
+
+    /// The name of a function of the program: `area`, or `Rect.area`.
+    fn fn_name(&self, id: FnId) -> String {
+        let info = self.t.fn_info(id);
+        let base = self.interner.get(info.name);
+        match (info.trait_item, info.owner) {
+            (Some(TraitItem::Decl(t, _)), _) => {
+                format!("{}.{base}", self.tcx.trait_def(t).name)
+            }
+            (_, Some(owner)) => format!("{}.{base}", self.owner_name(owner)),
+            (_, None) => base.to_string(),
         }
     }
 
@@ -210,6 +227,21 @@ impl<'a> FnLowerer<'a> {
     }
 
     // ----- builders ------------------------------------------------------
+
+    /// A new local for the variable `id`, dropped at the end of the
+    /// innermost variable scope.
+    fn variable(&mut self, id: LocalId) -> Place {
+        let info = self.t.local(id);
+        let name = self.interner.get(info.name).to_string();
+        let local = self.new_local(info.ty, Some(name));
+        self.register(local, ScopeKind::Vars);
+        if self.closures.takes(id) {
+            self.taken.insert(local);
+        }
+        let place = Place::local(local);
+        self.local_map.insert(id, place.clone());
+        place
+    }
 
     fn new_local(&mut self, ty: Ty, name: Option<String>) -> Local {
         self.locals.push(LocalDecl { ty, name });
@@ -387,7 +419,7 @@ impl<'a> FnLowerer<'a> {
     /// True for expressions that name a memory location: `x`, `x.0`,
     /// `v[i]`.
     fn is_place_expr(&self, e: ExprId) -> bool {
-        if self.t.variant.contains_key(&e) {
+        if self.t.variant.contains_key(&e) || self.t.fn_values.contains_key(&e) {
             return false;
         }
         match &self.m.expr(e).kind {
@@ -405,12 +437,12 @@ impl<'a> FnLowerer<'a> {
     /// The place `e` denotes. Expressions that aren't places (`f().0`) are
     /// first evaluated into a temporary.
     fn place_of(&mut self, e: ExprId) -> Place {
-        if self.t.variant.contains_key(&e) {
+        if self.t.variant.contains_key(&e) || self.t.fn_values.contains_key(&e) {
             return self.temp_of(e);
         }
         match &self.m.expr(e).kind {
             ExprKind::Name(_) => match self.t.res.get(&e) {
-                Some(Res::Local(id)) => Place::local(self.local_map[id]),
+                Some(Res::Local(id)) => self.local_map[id].clone(),
                 other => panic!("name expression {e:?} does not resolve to a local: {other:?}"),
             },
             ExprKind::TupleField(base, index, _) => {
@@ -522,9 +554,11 @@ impl<'a> FnLowerer<'a> {
     }
 
     /// True if `place` is part of a local that can be moved: one whose
-    /// type isn't Copy (`s`, `c.name`, `c.age`).
+    /// type isn't Copy (`s`, `c.name`, `c.age`), or a number that a closure
+    /// takes.
     fn in_movable_local(&self, place: &Place) -> bool {
         !self.tcx.is_copy(self.locals[place.local.0 as usize].ty)
+            || self.taken.contains(&place.local)
     }
 
     /// Like `operand`, but a place in a local that can be moved is read
@@ -584,7 +618,8 @@ impl<'a> FnLowerer<'a> {
     /// The reference argument `e` converted to the parameter type
     /// `c.to`: a new borrow of the place `e` points to, looking through
     /// `c.boxes` boxes and `Rc`s. `r` becomes `&*r` (or `&mut *r`), `l: &Box[T]`
-    /// becomes `&**l`, and `&b` with `b: Box[T]` becomes `&*b`.
+    /// becomes `&**l`, and `&b` with `b: Box[T]` becomes `&*b`. A
+    /// reference to a function becomes the function, borrowed.
     fn reborrow(&mut self, e: ExprId, c: Coercion) -> Operand {
         let span = self.m.expr(e).span;
         let place = match self.m.expr(e).kind {
@@ -596,9 +631,14 @@ impl<'a> FnLowerer<'a> {
             _ => span,
         };
         let place = (0..c.boxes).fold(place, |p, _| p.project(Proj::Deref));
-        let (_, mutable) = self.tcx.pointee(c.to).expect("coerced to a reference");
         let tmp = self.temp(c.to);
-        self.assign(&tmp, Rvalue::Ref(mutable, place), span);
+        let borrow = if let Some(f) = self.tcx.fn_ty(c.to) {
+            Rvalue::FnRef(f.mutable, place)
+        } else {
+            let (_, mutable) = self.tcx.pointee(c.to).expect("coerced to a reference");
+            Rvalue::Ref(mutable, place)
+        };
+        self.assign(&tmp, borrow, span);
         Operand::Copy(tmp)
     }
 
@@ -646,6 +686,15 @@ impl<'a> FnLowerer<'a> {
                 _ => vec![],
             };
             self.assign(dest, Rvalue::Variant(ty, variant, ops), span);
+            return;
+        }
+        if let Some(&id) = self.t.fn_values.get(&e) {
+            let value = Rvalue::FnValue {
+                func: id.0 as usize,
+                args: self.type_args(e),
+                ty: self.t.ty(e),
+            };
+            self.assign(dest, value, span);
             return;
         }
         match &self.m.expr(e).kind {
@@ -710,7 +759,7 @@ impl<'a> FnLowerer<'a> {
                 let ops = ordered.into_iter().map(|(_, op)| op).collect();
                 self.assign(dest, Rvalue::Aggregate(ty, ops), span);
             }
-            ExprKind::MethodCall(recv, _, args) => match self.t.method[&e] {
+            ExprKind::MethodCall(recv, name, args) => match self.t.method[&e] {
                 MethodRes::Cast(ty) => {
                     let op = self.operand(*recv);
                     self.assign(dest, Rvalue::Cast(op, ty), span);
@@ -744,7 +793,15 @@ impl<'a> FnLowerer<'a> {
                         self.temp_of(args[0]);
                         return;
                     }
-                    let op = self.operand(args[0]);
+                    let mut op = self.operand(args[0]);
+                    // A `fn` in a `Box[mut fn(..)]` is one before it is
+                    // boxed: the box has the type of its contents.
+                    let inner = self.tcx.box_inner(self.t.ty(e)).expect("a box");
+                    if self.t.ty(args[0]) != inner {
+                        let tmp = self.temp(inner);
+                        self.assign(&tmp, Rvalue::Use(op), span);
+                        op = self.read(tmp, inner);
+                    }
                     self.assign(dest, Rvalue::BoxNew(op), span);
                 }
                 MethodRes::MemSwap => self.call_mem(dest, Callee::MemSwap, args, span),
@@ -768,6 +825,14 @@ impl<'a> FnLowerer<'a> {
                 MethodRes::Unwrap => self.lower_unwrap(dest, e, *recv),
                 MethodRes::UnwrapOr => self.lower_unwrap_or(dest, *recv, args[0], span),
                 MethodRes::VariantToOption(vi) => self.lower_variant_to_option(dest, e, *recv, vi),
+                MethodRes::EnumFn(m) => self.lower_enum_fn(dest, m, e, *recv, args[0]),
+                MethodRes::VecFn(m) => self.lower_vec_fn(dest, m, *recv, args, span),
+                MethodRes::Field { index, .. } => {
+                    let args = self.stable_operands(args);
+                    let function = self.deref_place_of(*recv).project(Proj::Field(index));
+                    let at = self.m.expr(*recv).span.to(name.span);
+                    self.call_value(dest, function, at, args, span);
+                }
             },
             ExprKind::Binary(ast::BinOp::And, a, b) => self.short_circuit(dest, *a, *b, true),
             ExprKind::Binary(ast::BinOp::Or, a, b) => self.short_circuit(dest, *a, *b, false),
@@ -923,6 +988,7 @@ impl<'a> FnLowerer<'a> {
                 self.diverge(Terminator::Return);
             }
             ExprKind::Str(text) => self.assign(dest, Rvalue::Str(text.clone()), span),
+            ExprKind::Closure(_) => self.lower_closure(dest, e, span),
             ExprKind::TypeArgs(..) | ExprKind::Type(_) | ExprKind::Error => {
                 panic!(
                     "unexpected expression in lowering at {span:?}; type checking should have rejected it"
@@ -1045,9 +1111,59 @@ impl<'a> FnLowerer<'a> {
         self.switch_to(next);
     }
 
+    /// Like `operands`, but all are stable: for arguments with something
+    /// left to evaluate after them.
+    fn stable_operands(&mut self, es: &[ExprId]) -> Vec<Operand> {
+        es.iter()
+            .map(|&e| match self.t.coercions.get(&e) {
+                Some(&c) => self.reborrow(e, c),
+                None => self.stable_operand(e),
+            })
+            .collect()
+    }
+
+    /// Calls the function value at `function`, which the source names at
+    /// `at`, looking through references and boxes. It is borrowed for the
+    /// call, after the arguments are evaluated, by a statement of its own:
+    /// so a moved function and a bad index are reported at `at`, not at
+    /// the whole call.
+    fn call_value(
+        &mut self,
+        dest: &Place,
+        function: Place,
+        at: Span,
+        args: Vec<Operand>,
+        span: Span,
+    ) {
+        let (mut place, mut ty) = (function.clone(), self.place_ty(&function));
+        while let Some(inner) = self.tcx.deref_target(ty) {
+            place = place.project(Proj::Deref);
+            ty = inner;
+        }
+        let mut f = self.tcx.fn_ty(ty).expect("a function");
+        let callee = if f.borrowed {
+            place
+        } else {
+            let mutable = f.mutable;
+            f.borrowed = true;
+            let borrowed = self.tcx.intern_fn(f);
+            let tmp = self.temp(borrowed);
+            self.assign(&tmp, Rvalue::FnRef(mutable, place), at);
+            tmp
+        };
+        self.emit_call(dest, Callee::Value(callee), args, span);
+    }
+
     fn call(&mut self, dest: &Place, call: ExprId, callee: ExprId, args: &[ExprId]) {
         let span = self.m.expr(call).span;
         let (callee, args) = match self.t.call_res(self.m, call, callee) {
+            CallRes::Expr(f) => {
+                let args = self.stable_operands(args);
+                let function = self.place_of(f);
+                let at = self.m.expr(f).span;
+                self.call_value(dest, function, at, args, span);
+                return;
+            }
             CallRes::Fn(id) => {
                 let callee = Callee::Fn(id.0 as usize, self.type_args(call));
                 (callee, self.operands(args))
@@ -1087,7 +1203,7 @@ impl<'a> FnLowerer<'a> {
                 )
             }
             CallRes::Variant(..) => unreachable!("`lower_into` builds variants"),
-            CallRes::Unresolved | CallRes::Expr(_) => {
+            CallRes::Unresolved => {
                 unreachable!("only functions can be called after type checking")
             }
         };

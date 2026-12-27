@@ -8,11 +8,13 @@ use ferro_fir::*;
 
 mod ops;
 mod types;
+mod vec_fns;
 
 use ferro_sema::BuiltinEnum;
 use types::{
-    GenTypes, box_inner_fn, box_new_fn, c_type, clone_value, drop_fn, empty_value, empty_vec,
-    field_name, int_c_type, op_value, user_string, variant_field_name, vec_fn, write_value,
+    GenTypes, box_inner_fn, box_new_fn, c_type, clone_value, closure_value, drop_fn, empty_value,
+    empty_vec, field_name, fn_value, int_c_type, op_value, user_string, variant_field_name, vec_fn,
+    write_value,
 };
 
 pub struct CodegenOptions {
@@ -38,6 +40,9 @@ pub fn generate(m: &FirModule, file: &SourceFile, opts: &CodegenOptions) -> Stri
     types::emit_helper_prototypes(m, &types, &mut out);
     out.push('\n');
     types::emit_helpers(m, &types, &mut out);
+    types::emit_env_fns(m, &mut out);
+    types::emit_value_fns(m, &mut out);
+    vec_fns::emit(m, &mut out);
     for f in &m.fns {
         FnGen {
             m,
@@ -128,9 +133,15 @@ fn float_const(ft: FloatTy, v: f64) -> String {
     }
 }
 
+/// The body of a closure takes its environment as a `void *`, as whoever
+/// calls it through a function value passes it. C doesn't allow calling it
+/// as if it took one, if it had another type.
 fn signature(m: &FirModule, f: &FirFn) -> String {
     let params: Vec<String> = (1..=f.param_count)
-        .map(|i| format!("{} _{i}", c_type(m, f.locals[i].ty)))
+        .map(|i| match i {
+            1 if f.takes_env(&m.tcx) => "void *env".to_string(),
+            _ => format!("{} _{i}", c_type(m, f.locals[i].ty)),
+        })
         .collect();
     let params = if params.is_empty() {
         "void".to_string()
@@ -184,6 +195,10 @@ impl FnGen<'_> {
             let _ = writeln!(self.out, "/* {name} */");
         }
         let _ = writeln!(self.out, "{} {{", signature(self.m, self.f));
+        if self.f.takes_env(&self.m.tcx) {
+            let ty = c_type(self.m, self.f.locals[1].ty);
+            let _ = writeln!(self.out, "    {ty} _1 = env;");
+        }
         for (i, l) in self.f.locals.iter().enumerate() {
             if i >= 1 && i <= self.f.param_count {
                 continue;
@@ -320,11 +335,23 @@ impl FnGen<'_> {
         }
     }
 
-    fn rvalue(&self, rv: &Rvalue, span: Span) -> String {
+    /// The C expression for `rv`, which is assigned to `dest`.
+    fn rvalue(&self, rv: &Rvalue, dest: &Place, span: Span) -> String {
         match rv {
             Rvalue::Use(op) => self.operand(op),
             Rvalue::Cast(op, ty) => self.cast(op, *ty),
             Rvalue::Ref(_, place) => format!("(&{})", self.place(place)),
+            // Both are the C function and the environment.
+            Rvalue::FnRef(_, place) => {
+                let ty = self.f.place_ty(&self.m.tcx, dest);
+                let f = self.place(place);
+                format!("(({}){{ {f}.call, {f}.env }})", c_type(self.m, ty))
+            }
+            Rvalue::FnValue { func, ty, .. } => fn_value(self.m, &self.m.fns[*func], *ty),
+            Rvalue::Closure { func, env, ty, .. } => {
+                let f = &self.m.fns[*func];
+                closure_value(self.m, f, &self.operand(env), self.ty(env), *ty)
+            }
             Rvalue::Aggregate(ty, ops) => {
                 // A compound literal evaluates every operand before the
                 // assignment, so `t = (t.1, t.0)` works.
@@ -416,6 +443,9 @@ impl FnGen<'_> {
                     | TyKind::Unit
                     | TyKind::Param(_)
                     | TyKind::Ref(..)
+                    | TyKind::Fn { .. }
+                    | TyKind::FnRef { .. }
+                    | TyKind::Env(_)
                     | TyKind::Never
                     | TyKind::Error => false,
                 };
@@ -464,7 +494,7 @@ impl FnGen<'_> {
         self.mark_line(s.span);
         match &s.kind {
             StatementKind::Assign(place, rv) => {
-                let rhs = self.rvalue(rv, s.span);
+                let rhs = self.rvalue(rv, place, s.span);
                 let _ = writeln!(self.out, "    {} = {rhs};", self.place(place));
             }
             // Only the borrow checker cares about consumed values.
@@ -774,6 +804,17 @@ impl FnGen<'_> {
                             args.join(", ")
                         );
                     }
+                    Callee::Value(f) => {
+                        let f = self.place(f);
+                        let mut c_args = vec![format!("{f}.env")];
+                        c_args.extend(args.iter().map(|a| self.operand(a)));
+                        let _ = writeln!(
+                            self.out,
+                            "    {} = {f}.call({});",
+                            self.place(dest),
+                            c_args.join(", ")
+                        );
+                    }
                     Callee::Op(Op::Display, ty) => {
                         let value = (format!("(*{})", self.operand(&args[0])), *ty);
                         self.format(&[FmtPiece::Arg { debug: false }], &[value], dest);
@@ -834,6 +875,19 @@ impl FnGen<'_> {
                     }
                     Callee::String(sm) => self.string_call(*sm, args, dest),
                     Callee::Vec(vm) => self.vec_call(*vm, args, dest),
+                    Callee::VecFn(vm) => {
+                        let (recv, f) = (self.ty(&args[0]), self.ty(&args[1]));
+                        let name = vec_fns::name(self.m, *vm, recv, f);
+                        let (recv, f) = (self.operand(&args[0]), self.operand(&args[1]));
+                        let dest = self.place(dest);
+                        let line = match vm {
+                            VecFn::Map | VecFn::Filter => format!("{dest} = {name}({recv}, {f});"),
+                            VecFn::Retain | VecFn::SortBy => {
+                                format!("{name}({recv}, {f}); {dest} = 0;")
+                            }
+                        };
+                        let _ = writeln!(self.out, "    {line}");
+                    }
                     Callee::Rc(f) => self.rc_call(*f, args, dest),
                     Callee::ReadLine | Callee::ReadFile => self.io_call(callee, args, dest),
                 }

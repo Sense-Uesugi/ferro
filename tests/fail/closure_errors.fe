@@ -1,0 +1,70 @@
+// Closures whose type doesn't follow, or that don't fit.
+type Holder struct { f: fn() -> int }
+fn map(v: &Vec[int], f: &fn(int) -> int) {}
+fn count(f: &mut fn()) {}
+fn each[T](v: &Vec[T], f: &fn(&T)) {}
+fn conv[T, U](v: &Vec[T], f: fn(&T) -> U) -> Vec[U] { Vec.new() }
+fn new[T]() -> Vec[T] { Vec.new() }
+fn main() {}
+
+// Parameters.
+fn a1() { let f = fn(x) => 1 } // error: E0237 @ 11
+fn a2() { let f = fn(_) => 1 } // error: E0237 @ 12
+fn a3(v: Vec[int]) { map(&v, fn(x, y) => x) } // error: E0202 @ 13
+fn a4(v: Vec[int]) { map(&v, fn() => 1) } // error: E0202 @ 14
+fn a5(v: Vec[int]) { map(&v, fn(x: bool) => 1) } // error: E0202 @ 15
+fn a6() { let f = fn(x: int, x: int) => x } // error: E0206 @ 16
+fn a7(v: Vec[int]) { each(&new(), fn(x) {}) } // error: E0237 @ 17
+fn a8(v: Vec[int]) { map(&v, fn(x) { x = 1 // error: E0208 @ 18
+  x }) }
+
+// Results.
+fn b1(v: Vec[int]) { map(&v, fn(x) => true) } // error: E0202 @ 22
+fn b2(v: Vec[int]) { map(&v, fn(x) { return "s".len() == x }) } // error: E0202 @ 23
+fn b3() { let f = fn(c: bool) { if c { return 1 }
+  "x" } } // error: E0202 @ 25
+fn b5(v: Vec[int]) { let u: Vec[bool] = conv(&v, fn(x) => *x) } // error: E0202 @ 26
+fn b6(v: Vec[int]) { let u = conv(&v, fn(x) => x) } // error: E0310 @ 27
+fn b7() { let f = fn(o: Option[int]) { let n = o? // error: E0237 @ 28
+  n } }
+fn b8() -> int { let f = fn() -> bool { return 1 } // error: E0202 @ 30
+  2 }
+
+// A closure is a function of its own.
+fn c1() { while true { let f = fn() { break } } } // error: E0209 @ 34
+fn c2() { while true { let f = fn() { continue } } } // error: E0209 @ 35
+
+// Kinds.
+fn d1(v: Vec[int]) { var n = 0
+  map(&v, fn(x) { n += x // error: E0302 @ 39
+    n }) }
+fn d2() { var n = 0
+  let f: fn() = fn() { n += 1 } } // error: E0302 @ 42
+fn d3() { var n = 0
+  let f = fn() { n += 1 }
+  f() } // error: E0302 @ 45
+fn d4() { let n = 0
+  count(fn() { n += 1 }) } // error: E0208 @ 47
+
+// Borrowed values.
+fn e1(v: &Vec[int]) -> fn() -> int { fn() => v.len() } // error: E0310 @ 50
+fn e2(v: &Vec[int]) { let h = Holder { f: fn() => v.len() } } // error: E0310 @ 51
+fn e3(f: &fn()) { let g = fn() => f() } // error: E0310 @ 52
+fn e4(v: &Vec[int]) { let g = fn() => fn() => v.len() } // error: E0310 @ 53
+fn e5(v: &mut Vec[int], c: bool) { count(if c { fn() => v.clear() } else { fn() {} }) } // error: E0310 @ 54:49
+// error: E0310 @ 54:76
+fn e6(v: Vec[int]) { let g = fn() => &v } // error: E0310 @ 56
+// error: E0310 @ 56
+fn e7(v: Vec[int]) { let g = fn(x: &int) -> &int { x } } // error: E0310 @ 58
+
+// Other errors in the body are reported once.
+fn g1(v: Vec[int]) { map(&v, fn(x) => y) } // error: E0201 @ 61
+fn g2(v: Vec[int]) { conv(&v, fn(x) => y); } // error: E0201 @ 62
+fn g3() { let f = fn(x: Nope) => x } // error: E0204 @ 63
+fn g4() { (fn(x: int) => x)(true); } // error: E0202 @ 64
+fn g5(v: Vec[int]) { conv(&v, fn(x: &int) => x.nope()); } // error: E0225 @ 65
+
+// `?` leaves the closure, not the function around it.
+fn h1(s: &String) -> Option[int] {
+    Some(1).and_then(fn(n) { let m = s.parse_int()? // error: E0238 @ 69
+        Some(m) }) }

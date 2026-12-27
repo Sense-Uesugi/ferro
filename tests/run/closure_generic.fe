@@ -1,0 +1,122 @@
+// Closures in generic code: the types of what they capture, take and
+// return depend on type parameters.
+type Cache[K, V] struct { keys: Vec[K], values: Vec[V], make: fn(&K) -> V }
+type Lazy[T] enum { Later(f: mut fn() -> T), Done(value: T) }
+
+fn map[T, U](v: &Vec[T], f: &mut fn(&T) -> U) -> Vec[U] {
+    var out: Vec[U] = Vec.new()
+    for x in v { out.push(f(x)) }
+    out
+}
+fn fold[T, A](v: &Vec[T], start: A, f: &mut fn(A, &T) -> A) -> A {
+    var acc = start
+    for x in v { acc = f(acc, x) }
+    acc
+}
+fn filter[T: Clone](v: &Vec[T], keep: &mut fn(&T) -> bool) -> Vec[T] {
+    var out: Vec[T] = Vec.new()
+    fold(v, 0, fn(n, x) {
+        if keep(x) { out.push(x.clone()) }
+        n + 1
+    })
+    out
+}
+fn constant[T: Clone](x: T) -> fn() -> T { fn() => x.clone() }
+fn number[T: Copy](x: T) -> fn() -> T { fn() => x }
+fn last[T](first: T) -> mut fn(T) -> T {
+    var held = first
+    fn(x) => std.mem.replace(&mut held, x)
+}
+fn compose[A, B, C](f: fn(A) -> B, g: fn(B) -> C) -> fn(A) -> C { fn(x) => g(f(x)) }
+fn repeat[T](n: int, f: &mut fn(int) -> T) -> Vec[T] {
+    var out: Vec[T] = Vec.new()
+    for i in 0..n { out.push(f(i)) }
+    out
+}
+fn sort[T](v: &mut Vec[T], before: &fn(&T, &T) -> bool) {
+    for i in 1..v.len() {
+        var j = i
+        while j > 0 && before(&v[j], &v[j - 1]) {
+            v.swap(j, j - 1)
+            j -= 1
+        }
+    }
+}
+fn keep[T](x: T) -> T { x }
+// An instance for each depth, from inside of a closure.
+fn depth[T](x: &T, n: int) -> int {
+    var d = 0
+    repeat(1, fn(_) { if n > 0 { d = 1 + depth(x, n - 1) } })
+    d
+}
+
+impl[K: Eq + Clone, V: Clone] Cache[K, V] {
+    fn get(&mut self, key: K) -> V {
+        var at = -1
+        repeat(self.keys.len(), fn(i) { if self.keys[i] == key { at = i } })
+        if at >= 0 { return self.values[at].clone() }
+        let value = self.make(&key)
+        self.keys.push(key)
+        self.values.push(value.clone())
+        value
+    }
+}
+
+impl[T: Clone] Lazy[T] {
+    fn get(&mut self) -> T {
+        let value = match self { Later(f) => f(), Done(value) => return value.clone() }
+        *self = Lazy.Done(value.clone())
+        value
+    }
+}
+
+fn main() {
+    let v = vec[3, 1, 2]
+    let words = map(&v, fn(x) { var s = ""
+        for _ in 0..*x { s.push('x') }
+        s })
+    println("{:?}", words)
+    println("{} {}", fold(&v, 0, fn(a, x) => a + *x), fold(&words, "", fn(a, w) => a + *w + "."))
+    let least = 2
+    println("{:?} {:?}", filter(&v, fn(x) => *x >= least), filter(&words, fn(w) => w.len() < 3))
+    println("{} {} {}", constant("c")(), constant(1)(), number(2.5)())
+    println("{:?}", constant(vec["v"])())
+    var held = last("one")
+    println("{} {}", held("two"), held("three"))
+    var pairs = last((1, vec["a"]))
+    println("{:?} {:?}", pairs((2, vec[])), pairs((3, vec["b", "c"])))
+    let len = compose(fn(n: int) => words[n].clone(), fn(s) => s.len())
+    println("{}", len(0))
+    println("{:?}", repeat(3, fn(i) => (i, constant(i)())))
+    var sorted = vec["pear", "fig", "banana"]
+    sort(&mut sorted, fn(a, b) => a.len() < b.len())
+    println("{:?}", sorted)
+    let k = 4
+    println("{} {}", keep(fn() => k)(), keep(fn(x: int) => x + k)(1))
+    println("{} {}", depth(&"s", 3), depth(&1, 5))
+
+    var made = 0
+    var cache: Cache[String, int] = Cache { keys: vec[], values: vec[], make: fn(s) => s.len() }
+    println("{} {} {}", cache.get("abc"), cache.get("de"), cache.get("abc"))
+    println("{:?}", cache.keys)
+    var lazy = Lazy.Later(fn() { made += 1
+        "made " + constant("once")() })
+    println("{} {}", lazy.get(), lazy.get())
+}
+
+// expect:
+// ["xxx", "x", "xx"]
+// 6 xxx.x.xx.
+// [3, 2] ["x", "xx"]
+// c 1 2.5
+// ["v"]
+// one two
+// (1, ["a"]) (2, [])
+// 3
+// [(0, 0), (1, 1), (2, 2)]
+// ["fig", "pear", "banana"]
+// 4 5
+// 3 5
+// 3 2 3
+// ["abc", "de"]
+// made once made once

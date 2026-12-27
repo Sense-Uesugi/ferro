@@ -222,7 +222,16 @@ impl Checker<'_> {
     fn impl_target(&mut self, imp: &ImplDecl, bound: Option<Bound>, params: &[ParamId]) -> Ty {
         let span = imp.ty.span;
         let not_allowed = |msg: &str| Diagnostic::error("E0266", msg).primary(span, "not allowed");
+        let fn_type = |error: &dyn Fn(&str) -> Diagnostic| {
+            error("a trait can't be implemented for a function type")
+                .hint("put the function in a struct, and implement it for that")
+        };
+        let is_fn = |t: &TypeExpr| matches!(t.kind, TypeExprKind::Fn { .. });
         match &imp.ty.kind {
+            TypeExprKind::Ref(_, inner) if is_fn(inner) => {
+                self.err(fn_type(&not_allowed));
+                return Ty::ERROR;
+            }
             TypeExprKind::Ref(..) => {
                 let msg = "a trait can't be implemented for a reference";
                 self.err(not_allowed(msg).hint(
@@ -234,6 +243,10 @@ impl Checker<'_> {
                 self.err(not_allowed("a trait can't be implemented for a `dyn` type"));
                 return Ty::ERROR;
             }
+            TypeExprKind::Fn { .. } => {
+                self.err(fn_type(&not_allowed));
+                return Ty::ERROR;
+            }
             TypeExprKind::Named(_)
             | TypeExprKind::Unit
             | TypeExprKind::Tuple(_)
@@ -241,7 +254,7 @@ impl Checker<'_> {
         }
         let ty = self.resolve_type(&imp.ty);
         let bad_params = params.iter().any(|p| self.bad_params.contains(p));
-        if bad_params || self.has_error(ty) {
+        if bad_params || self.t.tcx.has_error(ty) {
             return Ty::ERROR;
         }
         if let TyKind::Param(_) = self.t.tcx.kind(ty) {
@@ -556,7 +569,7 @@ impl Checker<'_> {
         };
         let (a, b) = (types(&found), types(wanted));
         // Reported where the type is written.
-        if wanted.generic || a.iter().chain(&b).any(|ty| self.has_error(*ty)) {
+        if wanted.generic || a.iter().chain(&b).any(|ty| self.t.tcx.has_error(*ty)) {
             return false;
         }
         if !generic && found.receiver == wanted.receiver && a == b {

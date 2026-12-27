@@ -1,0 +1,71 @@
+// Function values that are kept, taken out, replaced and dropped along with
+// strings, boxes and vectors.
+type W struct { f: fn(&W) -> int, s: String, more: Vec[fn(String) -> String] }
+type T struct { a: (fn(int) -> int, Box[W]) }
+fn len(w: &W) -> int { w.s.len() }
+fn up(s: String) -> String { s.to_upper() }
+fn twice(s: String) -> String { s + s }
+fn dbl(x: int) -> int { x * 2 }
+fn mk(s: String) -> W { W { f: len, s: s, more: vec[up, twice] } }
+fn run(w: &W) -> String {
+    var s = w.s.clone()
+    for f in &w.more { s = f(s) }
+    s
+}
+fn maybe(b: bool, f: fn(String) -> String) -> Option[fn(String) -> String] {
+    if b { return Some(f) }
+    None
+}
+fn try_it(b: bool) -> Option[String] {
+    let f = maybe(b, up)?
+    Some(f("q"))
+}
+fn res(n: int) -> Result[fn(int) -> int, String] {
+    if n == 0 { Err("none") } else { Ok(dbl) }
+}
+fn deep(f: &fn(&fn(int) -> int) -> int) -> int { f(dbl) }
+fn ap3(g: &fn(int) -> int) -> int { g(3) }
+fn takes_mut(v: &mut Vec[fn(String) -> String], f: fn(String) -> String) { v.push(f) }
+fn main() {
+    let t = T { a: (dbl, Box.new(mk("abc"))) }
+    println("{} {}", t.a.1.f(&t.a.1), (t.a.0)(2))
+    println("{}", run(&t.a.1))
+    println("{:?} {:?}", try_it(true), try_it(false))
+    println("{:?} {:?}", res(0), res(1))
+    match res(2) { Ok(f) => println("{}", f(8)), Err(e) => println("{}", e) }
+    println("{}", deep(ap3))
+    var w = mk("x")
+    takes_mut(&mut w.more, up)
+    w.more[0] = twice
+    println("{} {}", run(&w), w.f(&w))
+    w.f = other
+    println("{}", w.f(&w))
+    let old = std.mem.replace(&mut w, mk("y"))
+    println("{:?}", old)
+    var o = Some(up)
+    let f = std.mem.take(&mut o)
+    println("{:?} {:?}", o, f)
+    let m = match f { Some(g) => g("in"), None => "no" }
+    println("{}", m)
+    let r = res(1).unwrap()
+    let q = if r(1) == 2 { r } else { dbl }
+    println("{}", q(4))
+    let h = loop { break dbl }
+    println("{}", h(1))
+}
+fn other(w: &W) -> int { -1 }
+
+// expect:
+// 3 4
+// ABCABC
+// Some("Q") None
+// Err("none") Ok(<fn>)
+// 16
+// 6
+// XXXX 1
+// -1
+// W { f: <fn>, s: "x", more: [<fn>, <fn>, <fn>] }
+// None Some(<fn>)
+// IN
+// 8
+// 2

@@ -7,14 +7,15 @@ use ferro_diag::{Diagnostic, Diagnostics, Span};
 use ferro_syntax::ast::*;
 use ferro_syntax::{Interner, Symbol};
 
+use crate::closure::ClosureCx;
 use crate::endless::{EndlessField, MAX_FROM_ONE};
 use crate::generics::{TypeRef, impl_type};
 use crate::impls::TraitImpl;
 use crate::infer::RefArg;
 use crate::own::TypePos;
 use crate::{
-    AdtDef, AdtKind, AdtTemplate, FieldDef, FnId, FnInfo, FnSig, FnSource, LocalId, LocalInfo,
-    ParamId, Tables, TemplateId, TraitId, Ty, TyKind, VariantDef,
+    AdtDef, AdtKind, AdtTemplate, FieldDef, FnId, FnInfo, FnSig, FnSource, FnTy, LocalId,
+    LocalInfo, ParamId, Tables, TemplateId, TraitId, Ty, TyKind, VariantDef,
 };
 
 pub fn check(module: &Module, interner: &Interner, diags: &mut Diagnostics) -> Tables {
@@ -58,6 +59,10 @@ pub fn check_with(
         ret_ty: Ty::UNIT,
         ret_span: Span::default(),
         loops: vec![],
+        closures: vec![],
+        closure_params: HashSet::new(),
+        called_once: None,
+        open_types: false,
     };
     cx.collect_types();
     cx.collect_fns();
@@ -152,10 +157,22 @@ pub(crate) struct Checker<'a> {
     /// them, because an error inside the expression may cover it.
     pub(crate) ref_args: HashMap<ExprId, RefArg>,
     pub(crate) scopes: Vec<HashMap<Symbol, LocalId>>,
+    /// What `return` and `?` return. In a closure whose result isn't known
+    /// yet, the `ret` of its `ClosureCx` counts instead.
     pub(crate) ret_ty: Ty,
     /// The return type as written, or the function's name if it has none.
     pub(crate) ret_span: Span,
     pub(crate) loops: Vec<LoopCx>,
+    /// The closures around the expression being checked, outermost first.
+    pub(crate) closures: Vec<ClosureCx>,
+    /// The parameters of every closure so far, for hints.
+    pub(crate) closure_params: HashSet<LocalId>,
+    /// The argument that is being checked, for a method that calls it at most
+    /// once: a closure written there may move out what it captures.
+    pub(crate) called_once: Option<ExprId>,
+    /// Whether the callback of a method is being checked. Then `Ty::ERROR`
+    /// in an expected type can be a part that isn't known yet.
+    pub(crate) open_types: bool,
 }
 
 impl Checker<'_> {
@@ -186,11 +203,32 @@ impl Checker<'_> {
                 self.t.tcx.intern(TyKind::Tuple(elems))
             }
             TypeExprKind::Ref(mutable, inner) => {
+                let is_fn = matches!(inner.kind, TypeExprKind::Fn { .. });
                 let inner = self.resolve_type(inner);
                 if inner == Ty::ERROR {
                     return Ty::ERROR;
                 }
+                if is_fn && let Some(f) = self.t.tcx.fn_ty(inner) {
+                    return self.t.tcx.intern_fn(FnTy {
+                        mutable: *mutable,
+                        borrowed: true,
+                        ..f
+                    });
+                }
                 self.t.tcx.intern(TyKind::Ref(*mutable, inner))
+            }
+            TypeExprKind::Fn {
+                mutable,
+                params,
+                ret,
+            } => {
+                let mut sig: Vec<Ty> = params.iter().map(|p| self.resolve_type(p)).collect();
+                sig.push(ret.as_ref().map_or(Ty::UNIT, |t| self.resolve_type(t)));
+                if sig.contains(&Ty::ERROR) {
+                    return Ty::ERROR;
+                }
+                let mutable = *mutable;
+                self.t.tcx.intern(TyKind::Fn { mutable, sig })
             }
             &TypeExprKind::Named(sym) if self.name(sym) == "Self" => match self.self_ty {
                 Some(ty) => ty,
@@ -379,6 +417,7 @@ impl Checker<'_> {
             ty,
             mutable,
             span: name.span,
+            depth: self.closures.len() as u32,
         });
         id
     }
@@ -676,12 +715,39 @@ impl Checker<'_> {
                         .secondary(prev_span, "first defined here"),
                 );
             } else {
+                if f.receiver.is_some() {
+                    self.check_fn_field(owner, f.name);
+                }
                 let decl = self.decl_of(owner).expect("a struct or enum");
                 self.methods.insert((decl, f.name.sym), id);
             }
         }
         self.self_ty = None;
         self.type_params.clear();
+    }
+
+    /// E0212 if the method `name` of `owner` has the name of a field that
+    /// holds a function: `x.name()` could mean either.
+    fn check_fn_field(&mut self, owner: Ty, name: Ident) {
+        let tcx = &self.t.tcx;
+        let (_, def) = tcx.adt_of(owner).expect("a struct or enum");
+        let Some(i) = def.field_index(name.sym) else {
+            return;
+        };
+        if tcx.fn_ty(tcx.auto_deref(def.fields()[i].ty)).is_none() {
+            return;
+        }
+        let (text, type_span) = (self.name(name.sym).to_string(), def.span);
+        let msg = format!(
+            "`{}` has both a method and a function in a field called `{text}`",
+            def.name
+        );
+        self.err(
+            Diagnostic::error("E0212", msg)
+                .primary(name.span, format!("`x.{text}(..)` could call either"))
+                .secondary(type_span, format!("this type has the field `{text}`"))
+                .hint("choose another name for the method or the field"),
+        );
     }
 
     fn register_free_fn(&mut self, f: &FnDecl, id: FnId) {
@@ -831,17 +897,27 @@ impl Checker<'_> {
     /// Checks that a value of type `found` can be used where `expected` is
     /// required, reporting E0202 if not. `Never` and `Error` fit anywhere.
     pub(crate) fn coerce(&mut self, found: Ty, expected: Ty, span: Span) -> bool {
-        if fits(found, expected) {
+        if self.fits(found, expected) {
             return true;
         }
         self.mismatch(found, expected, span, None);
         false
     }
 
+    /// Whether a value of type `found` can be used where `expected` is
+    /// required: `Never` and `Error` fit anywhere, and a `fn` is also a
+    /// `mut fn`.
+    fn fits(&self, found: Ty, expected: Ty) -> bool {
+        found == expected
+            || matches!(found, Ty::NEVER | Ty::ERROR)
+            || expected == Ty::ERROR
+            || self.t.tcx.same_fn(found, expected)
+    }
+
     /// `coerce` for the expression `e`, with a hint when there is a
     /// mechanical fix (see `mismatch_hint`).
     pub(crate) fn coerce_expr(&mut self, e: ExprId, found: Ty, expected: Ty) -> bool {
-        if fits(found, expected) {
+        if self.fits(found, expected) {
             return true;
         }
         let hint = self.mismatch_hint(e, found, expected);
@@ -850,7 +926,11 @@ impl Checker<'_> {
     }
 
     pub(crate) fn mismatch(&mut self, found: Ty, expected: Ty, span: Span, hint: Option<String>) {
-        if self.has_error(found) || self.has_error(expected) {
+        // An error in a type is reported already. But in the type that a
+        // method wants from its callback, it stands for a part that isn't
+        // known yet.
+        let reported = self.t.tcx.has_error(expected) && !self.open_types;
+        if reported || self.t.tcx.has_error(found) {
             return;
         }
         let msg = format!(
@@ -867,11 +947,14 @@ impl Checker<'_> {
 
     /// Joins two branch/break types. `Never` and `Error` are absorbed by the
     /// other side; two concrete types must agree (E0202 at `span` otherwise).
+    /// A `fn` and a `mut fn` make a `mut fn`.
     pub(crate) fn join(&mut self, cur: Ty, new: Ty, span: Span) -> Ty {
         if matches!(cur, Ty::NEVER | Ty::ERROR) {
             new
         } else if matches!(new, Ty::NEVER | Ty::ERROR) {
             cur
+        } else if self.t.tcx.same_fn(cur, new) {
+            new
         } else {
             self.coerce(new, cur, span);
             cur
@@ -935,12 +1018,6 @@ impl Checker<'_> {
         self.scopes.pop();
         ty
     }
-}
-
-/// Whether a value of type `found` can be used where `expected` is
-/// required: `Never` and `Error` fit anywhere.
-fn fits(found: Ty, expected: Ty) -> bool {
-    found == expected || matches!(found, Ty::NEVER | Ty::ERROR) || expected == Ty::ERROR
 }
 
 /// True for the names of built-in types: the scalars, `String`, `Box`,
@@ -1149,7 +1226,7 @@ mod tests {
                 "variant",
                 "variant",
                 "unresolved",
-                "unresolved",
+                "expr",
                 "expr",
                 "unresolved"
             ]
@@ -1158,15 +1235,15 @@ mod tests {
 
     #[test]
     fn callees_that_are_not_names_report_once() {
-        // Errors in the callee, which isn't checked, aren't reported; those
-        // in the arguments are.
+        // A callee with an error of its own isn't reported again.
         for (call, expected) in [
             ("{ let r = &p; r }(1)", vec!["E0214"]),
             ("(&p)(1)", vec!["E0214"]),
-            ("nope()(1)", vec!["E0214"]),
-            ("p.name(1)(2)", vec!["E0214"]),
-            ("{ take }(v[0])", vec!["E0214", "E0306"]),
-            ("{ take }(&p)", vec!["E0214", "E0310"]),
+            ("nope()(1)", vec!["E0201"]),
+            ("p.name(1)(2)", vec!["E0225"]),
+            ("p.x(v[0])", vec!["E0225", "E0306"]),
+            ("{ take }(v[0])", vec!["E0306"]),
+            ("{ take }(&p)", vec!["E0202"]),
         ] {
             let src = format!(
                 "type P struct {{ x: int }}\nfn take(p: P) {{}}\nfn main() {{ let p = P {{ x: 1 }}\n let v = vec[P {{ x: 2 }}]\n {call} }}"
@@ -1257,7 +1334,7 @@ mod tests {
         assert_eq!(codes("fn main() { x }"), ["E0201"]);
         assert_eq!(codes("fn main() { foo() }"), ["E0201"]);
         assert_eq!(codes("fn f(x: Foo) {}\nfn main() {}"), ["E0204"]);
-        assert_eq!(codes("fn f() {}\nfn main() { let g = f }"), ["E0207"]);
+        assert_eq!(codes("fn main() { let g = println }"), ["E0207"]);
         assert_eq!(codes("fn main() { let x = 1\n x() }"), ["E0214"]);
     }
 

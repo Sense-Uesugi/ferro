@@ -55,6 +55,7 @@ It adds no newline. A function of your own called `format` takes its place, as w
 | special floats | `inf`, `-inf`, `NaN`, `-0` | `inf`, `-inf`, `NaN`, `-0.0` |
 | `String` | the text: `hi` | quoted, with escapes: `"hi\n"`; see [Strings](13-strings.md#printing) |
 | `()` | (not allowed) | `()` |
+| [functions](21-closures.md) | (not allowed) | `<fn>` |
 | your own types | what their [`to_string`](20-traits.md#printing-your-own-types) returns | the fields: `Point { x: 1, y: 2 }`; see [structs](07-structs-and-methods.md#printing) and [enums](08-enums.md#printing) |
 
 The built-in formats match what Rust prints for the same values.

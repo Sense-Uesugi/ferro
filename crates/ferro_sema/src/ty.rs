@@ -130,11 +130,40 @@ pub enum TyKind {
     /// `Vec[T]`: a growable list of `T`s on the heap, owned by the vector.
     /// Its elements are dropped, in order, when it is dropped.
     Vec(Ty),
+    /// `fn(A) -> B`, or `mut fn(A) -> B` for one that may change what it
+    /// holds: a function, owned like a box, with what it captured. `sig`
+    /// is the types of the parameters, then the result.
+    Fn {
+        mutable: bool,
+        sig: Vec<Ty>,
+    },
+    /// `&fn(A) -> B` or `&mut fn(A) -> B`: a function, lent for one call.
+    /// It may hold references, so like a reference it can only be a
+    /// parameter. It isn't a `Ref`: there is no function behind it to name,
+    /// so it can't be dereferenced, assigned through or swapped.
+    FnRef {
+        mutable: bool,
+        sig: Vec<Ty>,
+    },
     /// `Rc[T]`: a handle to a `T` on the heap that other handles may
     /// share. The `T` can't change, and is dropped with the last handle.
     Rc(Ty),
+    /// What a closure captures, in the order of `ClosureInfo::captures`: a
+    /// reference for a variable that it borrows. Only lowering makes these.
+    Env(Vec<Ty>),
     Never,
     Error,
+}
+
+/// What a function type says: see `TyCtx::fn_ty`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FnTy {
+    /// A `mut fn` or `&mut fn`: calling it needs unshared access.
+    pub mutable: bool,
+    /// A `&fn` or `&mut fn`.
+    pub borrowed: bool,
+    pub params: Vec<Ty>,
+    pub ret: Ty,
 }
 
 impl Ty {
@@ -369,6 +398,7 @@ impl AdtDef {
 struct TyInfo {
     kind: TyKind,
     has_param: bool,
+    has_error: bool,
     contains_ref: bool,
     /// The answer of `needs_drop`, once it has been asked.
     needs_drop: Cell<Option<bool>>,
@@ -403,6 +433,9 @@ pub struct TyCtx {
     too_many: bool,
     /// Whether some type has a cached `needs_drop`.
     drops_cached: Cell<bool>,
+    /// Whether there is any function type, so that a program without one
+    /// never looks for them.
+    has_fn: bool,
     // For `traits`.
     pub(crate) traits: Vec<TraitDef>,
     pub(crate) impls: Vec<ImplDef>,
@@ -429,6 +462,7 @@ impl TyCtx {
             defer: false,
             too_many: false,
             drops_cached: Cell::new(false),
+            has_fn: false,
             traits: vec![],
             impls: vec![],
             impl_by_ctor: HashMap::new(),
@@ -522,13 +556,35 @@ impl TyCtx {
         }
         let ty = Ty(self.types.len() as u32);
         let parts = self.parts(&kind);
+        let contains_ref = match kind {
+            TyKind::Ref(..) | TyKind::FnRef { .. } => true,
+            // A function that takes a reference doesn't hold one, and one
+            // that would can't be made (E0310).
+            TyKind::Fn { .. } => false,
+            TyKind::Tuple(_)
+            | TyKind::Env(_)
+            | TyKind::Adt(_)
+            | TyKind::Box(_)
+            | TyKind::Vec(_)
+            | TyKind::Rc(_)
+            | TyKind::Int(_)
+            | TyKind::Float(_)
+            | TyKind::Bool
+            | TyKind::Char
+            | TyKind::Unit
+            | TyKind::Param(_)
+            | TyKind::String
+            | TyKind::Never
+            | TyKind::Error => parts.iter().any(|t| self.contains_ref(*t)),
+        };
         let info = TyInfo {
             has_param: matches!(kind, TyKind::Param(_)) || parts.iter().any(|t| self.has_param(*t)),
-            contains_ref: matches!(kind, TyKind::Ref(..))
-                || parts.iter().any(|t| self.contains_ref(*t)),
+            has_error: matches!(kind, TyKind::Error) || parts.iter().any(|t| self.has_error(*t)),
+            contains_ref,
             needs_drop: Cell::new(None),
             kind: kind.clone(),
         };
+        self.has_fn |= matches!(kind, TyKind::Fn { .. } | TyKind::FnRef { .. });
         self.types.push(info);
         self.map.insert(kind, ty);
         ty
@@ -540,10 +596,12 @@ impl TyCtx {
 
     /// The types that a type of structure `kind` is written with: `A` and
     /// `B` for `(A, B)`, `T` for `Vec[T]`, the type arguments of an
-    /// instance.
+    /// instance, the parameters and the result of a function. A value of
+    /// the type holds values of its parts, except for functions.
     pub fn parts<'a>(&'a self, kind: &'a TyKind) -> &'a [Ty] {
         match kind {
-            TyKind::Tuple(elems) => elems,
+            TyKind::Tuple(elems) | TyKind::Env(elems) => elems,
+            TyKind::Fn { sig, .. } | TyKind::FnRef { sig, .. } => sig,
             TyKind::Ref(_, inner) | TyKind::Box(inner) | TyKind::Vec(inner) | TyKind::Rc(inner) => {
                 std::slice::from_ref(inner)
             }
@@ -813,10 +871,28 @@ impl TyCtx {
                 done.insert(ty, new);
                 new
             }
+            TyKind::Env(captures) => {
+                let captures = self.subst_all(captures, map, done);
+                let new = self.intern(TyKind::Env(captures));
+                done.insert(ty, new);
+                new
+            }
             TyKind::Adt(id) => {
                 let (t, args) = self.adt(id).generic.clone().expect("an instance");
                 let args = self.subst_all(args, map, done);
                 let new = self.instance(t, args);
+                done.insert(ty, new);
+                new
+            }
+            TyKind::Fn { mutable, sig } => {
+                let sig = self.subst_all(sig, map, done);
+                let new = self.intern(TyKind::Fn { mutable, sig });
+                done.insert(ty, new);
+                new
+            }
+            TyKind::FnRef { mutable, sig } => {
+                let sig = self.subst_all(sig, map, done);
+                let new = self.intern(TyKind::FnRef { mutable, sig });
                 done.insert(ty, new);
                 new
             }
@@ -847,6 +923,12 @@ impl TyCtx {
         self.info(ty).has_param
     }
 
+    /// Whether `ty` is or mentions `Ty::ERROR`. In a hint that is a part
+    /// which isn't known, and no value has such a type.
+    pub fn has_error(&self, ty: Ty) -> bool {
+        self.info(ty).has_error
+    }
+
     /// Every type inside `ty`, itself included, that mentions a parameter.
     /// Each is listed once.
     pub(crate) fn parts_with_params(&self, ty: Ty) -> Vec<Ty> {
@@ -862,9 +944,53 @@ impl TyCtx {
         found
     }
 
+    /// Whether every type but a type parameter can be cloned: the program
+    /// has no impls and no functions as values.
+    pub fn all_clone(&self) -> bool {
+        self.impls.is_empty() && !self.has_fn
+    }
+
+    /// True if the compiler's clone of a `ty` would have to clone a
+    /// function, which may have captured things that can't be cloned. A
+    /// clone of a reference or an `Rc` leaves alone what it points to. For
+    /// messages: `find_impl` decides whether a type is `Clone`.
+    pub fn holds_fn(&self, ty: Ty) -> bool {
+        if !self.has_fn {
+            return false;
+        }
+        let mut seen = HashSet::new();
+        let mut todo = vec![ty];
+        while let Some(ty) = todo.pop() {
+            if !seen.insert(ty) {
+                continue;
+            }
+            match self.kind(ty) {
+                // A function's captures are cloned as little as itself.
+                TyKind::Fn { .. } | TyKind::FnRef { .. } | TyKind::Env(_) => return true,
+                TyKind::Tuple(elems) => todo.extend(elems),
+                TyKind::Adt(_) if self.impl_of(Bound::Clone, ty).is_some() => {}
+                TyKind::Adt(id) => todo.extend(self.adt(*id).all_field_tys()),
+                TyKind::Box(inner) | TyKind::Vec(inner) => todo.push(*inner),
+                TyKind::Ref(..)
+                | TyKind::Rc(_)
+                | TyKind::Param(_)
+                | TyKind::Int(_)
+                | TyKind::Float(_)
+                | TyKind::Bool
+                | TyKind::Char
+                | TyKind::Unit
+                | TyKind::String
+                | TyKind::Never
+                | TyKind::Error => {}
+            }
+        }
+        false
+    }
+
     /// The type parameters in `ty` whose values a clone of a `ty` copies.
-    /// A copy of a reference or an `Rc` leaves alone what it points to, and
-    /// an impl of `Clone` has bounds of its own.
+    /// A copy of a reference or an `Rc` leaves alone what it points to, a
+    /// function can't be cloned, and an impl of `Clone` has bounds of its
+    /// own.
     pub(crate) fn clone_params(&self, ty: Ty) -> Vec<Ty> {
         let mut params = vec![];
         let mut seen = HashSet::new();
@@ -875,7 +1001,11 @@ impl TyCtx {
             }
             match self.kind(ty) {
                 TyKind::Param(_) => params.push(ty),
-                TyKind::Ref(..) | TyKind::Rc(_) => {}
+                TyKind::Ref(..)
+                | TyKind::Rc(_)
+                | TyKind::Fn { .. }
+                | TyKind::FnRef { .. }
+                | TyKind::Env(_) => {}
                 TyKind::Adt(_) if self.impl_of(Bound::Clone, ty).is_some() => {}
                 kind @ (TyKind::Tuple(_) | TyKind::Adt(_) | TyKind::Box(_) | TyKind::Vec(_)) => {
                     todo.extend(self.parts(kind))
@@ -966,6 +1096,31 @@ impl TyCtx {
         }
     }
 
+    /// For a value that is itself a borrow (a `&T` or a `&fn(..)`), whether
+    /// it is a `&mut` one; otherwise `None`. Passing such a value on lends
+    /// what it borrows.
+    pub fn borrow_mutability(&self, ty: Ty) -> Option<bool> {
+        match self.kind(ty) {
+            TyKind::Ref(mutable, _) | TyKind::FnRef { mutable, .. } => Some(*mutable),
+            TyKind::Int(_)
+            | TyKind::Float(_)
+            | TyKind::Bool
+            | TyKind::Char
+            | TyKind::Unit
+            | TyKind::Tuple(_)
+            | TyKind::Adt(_)
+            | TyKind::Param(_)
+            | TyKind::Box(_)
+            | TyKind::String
+            | TyKind::Vec(_)
+            | TyKind::Rc(_)
+            | TyKind::Fn { .. }
+            | TyKind::Env(_)
+            | TyKind::Never
+            | TyKind::Error => None,
+        }
+    }
+
     /// For `Vec[T]`, the element type `T`; otherwise `None`.
     pub fn vec_elem(&self, ty: Ty) -> Option<Ty> {
         match self.kind(ty) {
@@ -979,6 +1134,55 @@ impl TyCtx {
         match self.kind(ty) {
             TyKind::Box(inner) => Some(*inner),
             _ => None,
+        }
+    }
+
+    /// What the function type `ty`, owned or borrowed, says; `None` for
+    /// any other type, a reference to a function included.
+    pub fn fn_ty(&self, ty: Ty) -> Option<FnTy> {
+        let (mutable, borrowed, sig) = match self.kind(ty) {
+            TyKind::Fn { mutable, sig } => (*mutable, false, sig),
+            TyKind::FnRef { mutable, sig } => (*mutable, true, sig),
+            _ => return None,
+        };
+        let (ret, params) = sig.split_last().expect("a result");
+        Some(FnTy {
+            mutable,
+            borrowed,
+            params: params.to_vec(),
+            ret: *ret,
+        })
+    }
+
+    /// The type that `f` describes.
+    pub fn intern_fn(&mut self, f: FnTy) -> Ty {
+        let mut sig = f.params;
+        sig.push(f.ret);
+        let mutable = f.mutable;
+        self.intern(if f.borrowed {
+            TyKind::FnRef { mutable, sig }
+        } else {
+            TyKind::Fn { mutable, sig }
+        })
+    }
+
+    /// True if a function of type `from` can be used as a `to` as it is: a
+    /// `fn` as a `mut fn`, a `&fn` as a `&mut fn`, or the same type. Never
+    /// the other way round: a `&fn` can be called while it is running, and
+    /// a function that changes something must not be.
+    pub fn same_fn(&self, from: Ty, to: Ty) -> bool {
+        if from == to {
+            return self.fn_ty(from).is_some();
+        }
+        match (self.fn_ty(from), self.fn_ty(to)) {
+            (Some(from), Some(to)) => {
+                !from.mutable
+                    && to.mutable
+                    && from.borrowed == to.borrowed
+                    && from.params == to.params
+                    && from.ret == to.ret
+            }
+            _ => false,
         }
     }
 
@@ -1048,15 +1252,17 @@ impl TyCtx {
     /// True if a value of type `ty` can hold a reference anywhere. Fields
     /// can't be references (E0310), so only a type argument puts one into
     /// a struct or enum: `Some(r)` would make an `Option[&T]`. A parameter
-    /// holds none, because no type argument may.
+    /// holds none, because no type argument may. A borrowed function is a
+    /// reference: what it captured may be borrowed.
     pub fn contains_ref(&self, ty: Ty) -> bool {
         self.info(ty).contains_ref
     }
 
     /// True if something has to happen when a value of type `ty` is
-    /// dropped: it is a box, a string, a vector or an `Rc`, or its type has
-    /// an impl of `Drop`, or it is a tuple, struct or enum that holds such
-    /// a value anywhere. A parameter counts too, unless it is `Copy`.
+    /// dropped: it is a box, a string, a vector, an `Rc` or a function, or
+    /// its type has an impl of `Drop`, or it is a tuple, struct or enum that
+    /// holds such a value anywhere. A parameter counts too, unless it is
+    /// `Copy`.
     pub fn needs_drop(&self, ty: Ty) -> bool {
         if let Some(known) = self.info(ty).needs_drop.get() {
             return known;
@@ -1083,13 +1289,17 @@ impl TyCtx {
             return known;
         }
         match self.kind(ty) {
-            TyKind::Box(_) | TyKind::String | TyKind::Vec(_) | TyKind::Rc(_) => true,
+            TyKind::Box(_)
+            | TyKind::String
+            | TyKind::Vec(_)
+            | TyKind::Rc(_)
+            | TyKind::Fn { .. } => true,
             TyKind::Param(_) => !self.is_copy(ty),
             // A type seen before either needs no drop (otherwise the
             // search would have stopped there) or is being looked at: a
             // type that contains itself does so through a box, a vector or
             // an `Rc`, which answers the question on its own.
-            TyKind::Tuple(elems) => {
+            TyKind::Tuple(elems) | TyKind::Env(elems) => {
                 seen.insert(ty) && elems.iter().any(|t| self.find_drop(*t, seen))
             }
             TyKind::Adt(id) => {
@@ -1103,6 +1313,7 @@ impl TyCtx {
             | TyKind::Char
             | TyKind::Unit
             | TyKind::Ref(..)
+            | TyKind::FnRef { .. }
             | TyKind::Never
             | TyKind::Error => false,
         }
@@ -1129,10 +1340,10 @@ impl TyCtx {
     }
 
     /// True for types whose values are copied rather than moved: scalars,
-    /// `()`, references, parameters bounded by `Copy`, and tuples made only
-    /// of such types. Structs, enums, boxes, strings, vectors, `Rc`s and
-    /// other parameters are moved: copying an `Rc` has to count the new
-    /// handle.
+    /// `()`, references, borrowed functions, parameters bounded by `Copy`,
+    /// and tuples made only of such types. Structs, enums, boxes, strings,
+    /// vectors, `Rc`s, functions and other parameters are moved: copying an
+    /// `Rc` has to count the new handle.
     pub fn is_copy(&self, ty: Ty) -> bool {
         match self.kind(ty) {
             TyKind::Int(_)
@@ -1142,12 +1353,17 @@ impl TyCtx {
             | TyKind::Unit
             | TyKind::Never
             | TyKind::Error
-            | TyKind::Ref(..) => true,
+            | TyKind::Ref(..)
+            | TyKind::FnRef { .. } => true,
             TyKind::Tuple(elems) => elems.iter().all(|t| self.is_copy(*t)),
             TyKind::Param(_) => self.declares(ty, Bound::Copy),
-            TyKind::Adt(_) | TyKind::Box(_) | TyKind::String | TyKind::Vec(_) | TyKind::Rc(_) => {
-                false
-            }
+            TyKind::Adt(_)
+            | TyKind::Box(_)
+            | TyKind::String
+            | TyKind::Vec(_)
+            | TyKind::Rc(_)
+            | TyKind::Fn { .. }
+            | TyKind::Env(_) => false,
         }
     }
 
@@ -1218,14 +1434,28 @@ impl TyCtx {
                 }
             }
             TyKind::Param(p) => (self.param(*p).name.as_str(), ""),
+            TyKind::Fn { mutable, sig } => {
+                out.push_str(if *mutable { "mut " } else { "" });
+                return self.write_sig(out, sig, depth, max);
+            }
+            TyKind::FnRef { mutable, sig } => {
+                out.push_str(if *mutable { "&mut " } else { "&" });
+                return self.write_sig(out, sig, depth, max);
+            }
+            // `&(fn())`, a reference to a function, isn't a `&fn()`.
+            TyKind::Ref(false, f) if self.fn_ty(*f).is_some() => ("&(", ")"),
+            TyKind::Ref(true, f) if self.fn_ty(*f).is_some() => ("&mut (", ")"),
             TyKind::Ref(false, _) => ("&", ""),
             TyKind::Ref(true, _) => ("&mut ", ""),
             TyKind::Box(_) => ("Box[", "]"),
             TyKind::String => ("String", ""),
             TyKind::Vec(_) => ("Vec[", "]"),
             TyKind::Rc(_) => ("Rc[", "]"),
+            // Never in a message: no program can name it.
+            TyKind::Env(_) => ("captures(", ")"),
             TyKind::Never => ("!", ""),
-            TyKind::Error => ("{error}", ""),
+            // In a message, a part that nothing says: `Option[_]`.
+            TyKind::Error => ("_", ""),
         };
         out.push_str(open);
         if out.len() > max {
@@ -1246,6 +1476,31 @@ impl TyCtx {
         }
         out.push_str(close);
         out.len() <= max
+    }
+
+    /// Adds `fn(A) -> B` to `out`, for `sig` as in `TyKind::Fn`. The rest
+    /// is as in `write_name`.
+    fn write_sig(&self, out: &mut String, sig: &[Ty], depth: usize, max: usize) -> bool {
+        if depth == 0 {
+            out.push_str("fn(..)");
+            return out.len() <= max;
+        }
+        out.push_str("fn(");
+        let (ret, params) = sig.split_last().expect("a result");
+        for (i, &param) in params.iter().enumerate() {
+            if i > 0 {
+                out.push_str(", ");
+            }
+            if !self.write_name(out, param, depth - 1, max) {
+                return false;
+            }
+        }
+        out.push(')');
+        if *ret == Ty::UNIT {
+            return out.len() <= max;
+        }
+        out.push_str(" -> ");
+        self.write_name(out, *ret, depth - 1, max)
     }
 }
 
@@ -1342,6 +1597,66 @@ mod tests {
 
     /// `T{n} { a: T{n-1}, b: T{n-1} }` has 2^n paths to `T0`; whether it
     /// needs a drop must not depend on that.
+    #[test]
+    fn functions() {
+        let mut tcx = TyCtx::new();
+        let kinds = [(false, false), (true, false), (false, true), (true, true)];
+        let [f, mf, rf, rmf] = kinds.map(|(mutable, borrowed)| {
+            tcx.intern_fn(FnTy {
+                mutable,
+                borrowed,
+                params: vec![Ty::I64, Ty::STRING],
+                ret: Ty::BOOL,
+            })
+        });
+        assert_eq!(tcx.display(f), "fn(i64, String) -> bool");
+        assert_eq!(tcx.display(mf), "mut fn(i64, String) -> bool");
+        assert_eq!(tcx.display(rf), "&fn(i64, String) -> bool");
+        assert_eq!(tcx.display(rmf), "&mut fn(i64, String) -> bool");
+        let unit = tcx.intern_fn(FnTy {
+            mutable: true,
+            borrowed: false,
+            params: vec![],
+            ret: Ty::UNIT,
+        });
+        assert_eq!(tcx.display(unit), "mut fn()");
+        // A reference to an owned function isn't a borrowed function.
+        let r = tcx.intern(TyKind::Ref(true, mf));
+        assert_eq!(tcx.display(r), "&mut (mut fn(i64, String) -> bool)");
+
+        for ty in [f, mf] {
+            assert!(!tcx.is_copy(ty) && tcx.needs_drop(ty) && !tcx.contains_ref(ty));
+        }
+        for ty in [rf, rmf] {
+            assert!(tcx.is_copy(ty) && !tcx.needs_drop(ty) && tcx.contains_ref(ty));
+            assert_eq!(tcx.pointee(ty), None);
+        }
+        for ty in [f, mf, rf, rmf] {
+            let boxed = tcx.intern(TyKind::Box(ty));
+            for b in [Bound::Clone, Bound::Copy, Bound::Eq, Bound::Ord] {
+                assert!(!tcx.satisfies(ty, b) || (b == Bound::Copy && tcx.is_copy(ty)));
+                assert!(!tcx.satisfies(boxed, b));
+            }
+            assert!(tcx.holds_fn(boxed));
+        }
+        assert!(!tcx.holds_fn(Ty::STRING));
+        // References inside a signature aren't held by the function.
+        let str_ref = tcx.intern(TyKind::Ref(false, Ty::STRING));
+        let takes_ref = tcx.intern(TyKind::Fn {
+            mutable: false,
+            sig: vec![str_ref, rf, Ty::UNIT],
+        });
+        assert!(!tcx.contains_ref(takes_ref));
+
+        // What a function can be used as.
+        let fits = |a| [f, mf, rf, rmf].map(|b| tcx.same_fn(a, b));
+        assert_eq!(fits(f), [true, true, false, false]);
+        assert_eq!(fits(mf), [false, true, false, false]);
+        assert_eq!(fits(rf), [false, false, true, true]);
+        assert_eq!(fits(rmf), [false, false, false, true]);
+        assert!(!tcx.same_fn(f, unit) && !tcx.same_fn(Ty::I64, Ty::I64));
+    }
+
     #[test]
     fn needs_drop_is_linear_in_nesting() {
         let mut tcx = TyCtx::new();

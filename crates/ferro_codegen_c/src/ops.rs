@@ -74,7 +74,13 @@ impl OpFns {
             TyKind::Tuple(_) | TyKind::Adt(_) | TyKind::Vec(_) | TyKind::Box(_) | TyKind::Rc(_) => {
                 m.user_op(Op::Eq, ty).is_some() || self.used.contains(&(Op::Eq, ty))
             }
-            TyKind::Param(_) | TyKind::Ref(..) | TyKind::Never | TyKind::Error => false,
+            TyKind::Param(_)
+            | TyKind::Ref(..)
+            | TyKind::Fn { .. }
+            | TyKind::FnRef { .. }
+            | TyKind::Env(_)
+            | TyKind::Never
+            | TyKind::Error => false,
         }
     }
 
@@ -126,6 +132,9 @@ fn has_op_fn(m: &FirModule, ty: Ty) -> bool {
         | TyKind::Rc(_)
         | TyKind::Param(_)
         | TyKind::Ref(..)
+        | TyKind::Fn { .. }
+        | TyKind::FnRef { .. }
+        | TyKind::Env(_)
         | TyKind::Never
         | TyKind::Error => false,
     }
@@ -175,7 +184,13 @@ pub(crate) fn eq_expr(m: &FirModule, a: &str, b: &str, ty: Ty) -> String {
         TyKind::Box(inner) | TyKind::Rc(inner) => {
             eq_expr(m, &format!("(*{a})"), &format!("(*{b})"), *inner)
         }
-        TyKind::Param(_) | TyKind::Ref(..) | TyKind::Never | TyKind::Error => {
+        TyKind::Param(_)
+        | TyKind::Ref(..)
+        | TyKind::Fn { .. }
+        | TyKind::FnRef { .. }
+        | TyKind::Env(_)
+        | TyKind::Never
+        | TyKind::Error => {
             unreachable!("`==` on `{}`", m.tcx.display(ty))
         }
     }
@@ -199,7 +214,14 @@ fn cmp_expr(m: &FirModule, a: &str, b: &str, ty: Ty) -> String {
         TyKind::Box(inner) | TyKind::Rc(inner) => {
             cmp_expr(m, &format!("(*{a})"), &format!("(*{b})"), *inner)
         }
-        TyKind::Unit | TyKind::Param(_) | TyKind::Ref(..) | TyKind::Never | TyKind::Error => {
+        TyKind::Unit
+        | TyKind::Param(_)
+        | TyKind::Ref(..)
+        | TyKind::Fn { .. }
+        | TyKind::FnRef { .. }
+        | TyKind::Env(_)
+        | TyKind::Never
+        | TyKind::Error => {
             unreachable!("`<` on `{}`", m.tcx.display(ty))
         }
     }
@@ -218,7 +240,14 @@ fn hash_expr(m: &FirModule, a: &str, ty: Ty) -> String {
             format!("ferro_hash_{}(&{a})", c_type(m, ty))
         }
         TyKind::Box(inner) | TyKind::Rc(inner) => hash_expr(m, &format!("(*{a})"), *inner),
-        TyKind::Float(_) | TyKind::Param(_) | TyKind::Ref(..) | TyKind::Never | TyKind::Error => {
+        TyKind::Float(_)
+        | TyKind::Param(_)
+        | TyKind::Ref(..)
+        | TyKind::Fn { .. }
+        | TyKind::FnRef { .. }
+        | TyKind::Env(_)
+        | TyKind::Never
+        | TyKind::Error => {
             unreachable!("`hash` on `{}`", m.tcx.display(ty))
         }
     }

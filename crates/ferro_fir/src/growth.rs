@@ -59,9 +59,11 @@ pub fn check(m: &FirModule, diags: &mut Diagnostics) {
 /// A place where the program passes a type on.
 #[derive(Clone, Copy)]
 enum Call<'a> {
-    /// A call of `callee`, whose parameter `param` is `arg`.
+    /// A call of `callee`, whose parameter `param` is `arg`, or its use as
+    /// a value. `what` says which.
     Fn {
         span: Span,
+        what: &'static str,
         callee: &'a FirFn,
         param: ParamId,
         arg: Ty,
@@ -81,7 +83,11 @@ impl Call<'_> {
         let grows = |ty| !matches!(m.tcx.kind(ty), TyKind::Param(_));
         let (msg, label) = match self {
             Call::Fn {
-                callee, param, arg, ..
+                what,
+                callee,
+                param,
+                arg,
+                ..
             } => {
                 let (name, param) = (&callee.name, &m.tcx.param(param).name);
                 let larger = match grows(arg) {
@@ -90,7 +96,7 @@ impl Call<'_> {
                     false => "a larger type each time around".to_string(),
                 };
                 (
-                    format!("this call of `{name}` needs endlessly many copies of it"),
+                    format!("this {what} of `{name}` needs endlessly many copies of it"),
                     format!("`{param}` of `{name}` is {larger}"),
                 )
             }
@@ -177,24 +183,37 @@ impl<'a> Graph<'a> {
     /// The calls and operations in the function `f`, which has index `i`.
     fn add_fn(&mut self, i: usize, f: &'a FirFn) {
         let m = self.m;
+        let mut add = |(callee, args): (usize, &[Ty]), span, what| {
+            let target = &m.fns[callee];
+            for (&param, &arg) in target.generics.iter().zip(args) {
+                let to = match target.trait_method {
+                    Some((t, n)) => Node::Method(t, n),
+                    None => Node::Param(callee, param),
+                };
+                let call = Call::Fn {
+                    span,
+                    what,
+                    callee: target,
+                    param,
+                    arg,
+                };
+                self.flow(&|p| Node::Param(i, p), arg, to, Some(call));
+            }
+        };
         for bb in &f.blocks {
-            if let Terminator::Call { callee, span, .. } = &bb.term
-                && let Some((callee, args)) = callee.function()
-            {
-                let target = &m.fns[callee];
-                for (&param, &arg) in target.generics.iter().zip(args) {
-                    let to = match target.trait_method {
-                        Some((t, n)) => Node::Method(t, n),
-                        None => Node::Param(callee, param),
-                    };
-                    let call = Call::Fn {
-                        span: *span,
-                        callee: target,
-                        param,
-                        arg,
-                    };
-                    self.flow(&|p| Node::Param(i, p), arg, to, Some(call));
+            // A function used as a value needs a copy like one that is
+            // called.
+            for s in &bb.stmts {
+                if let StatementKind::Assign(_, rv) = &s.kind
+                    && let Some(function) = rv.function()
+                {
+                    add(function, s.span, "use");
                 }
+            }
+            if let Terminator::Call { callee, span, .. } = &bb.term
+                && let Some(function) = callee.function()
+            {
+                add(function, *span, "call");
             }
         }
         for (op, ty, span) in ops_of(&m.tcx, f) {

@@ -60,7 +60,7 @@ The results are tracked over time to spot regressions. They don't fail CI, becau
 
 ## Comparing with Go and Rust
 
-`compare/` holds five programs written the same way in Ferro, Go and Rust, and a generator for one large program in each language. This needs `go` and `rustc` on `PATH`, and takes about two minutes:
+`compare/` holds six programs written the same way in Ferro, Go and Rust, and a generator for one large program in each language. This needs `go` and `rustc` on `PATH`, and takes about two minutes:
 
 ```console
 $ python3 bench/compare/run.py

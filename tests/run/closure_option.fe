@@ -1,0 +1,87 @@
+// The methods of `Option` and `Result` that take a function.
+
+type User struct { name: String, age: int }
+
+fn double(x: int) -> int { x * 2 }
+fn half(x: int) -> Option[int] { if x % 2 == 0 { Some(x / 2) } else { None } }
+fn parse(s: &String) -> Result[int, String] { s.parse_int() }
+fn shout(e: String) -> String { e.to_upper() }
+fn id[T](x: T) -> T { x }
+
+fn both[T, U](o: Option[T], f: &mut fn(T) -> U) -> Option[U] { o.map(f) }
+
+fn check(age: int) -> Result[int, String] {
+    let age: Result[int, String] = Ok(age)
+    let old = age.and_then(fn(a) -> Result[int, String] {
+        if a < 0 { return Err("negative") }
+        Ok(a)
+    }).map(fn(a) => a + 1)
+    // What it returns is known here.
+    old.and_then(fn(a) => if a > 100 { Err("too old") } else { Ok(a) })
+}
+
+fn four() -> Option[int] { Some(4) }
+fn none() -> Option[int] { None }
+
+fn main() {
+    println("{:?} {:?}", four().map(double), four().map(fn(x) => x + 0.5.as_int()))
+    println("{:?} {:?}", four().and_then(half), Some(3).and_then(half))
+    println("{:?}", four().and_then(half).and_then(half).and_then(half))
+    println("{:?}", four().map(id).map(fn(n) => (n, "n")))
+    println("{}", four().unwrap_or_else(fn() => panic("not called")))
+    println("{:?} {}", none().map(double), none().unwrap_or_else(fn() => 7))
+
+    // The closure takes what it captures, because it runs at most once.
+    let name = "Ada"
+    let u = Some(36).map(fn(age) => User { name, age })
+    println("{:?}", u)
+    let greeting = "hi"
+    let made = u.and_then(fn(u) {
+        let User { name, age } = u
+        if age < 100 { Some((greeting, name)) } else { None }
+    })
+    println("{:?}", made)
+    let fallback = User { name: "nobody", age: 0 }
+    let nobody: Option[User] = None
+    println("{}", nobody.unwrap_or_else(fn() => fallback).name)
+    let spare = "spare"
+    println("{}", Some("given").unwrap_or_else(fn() => spare))
+
+    // It can change what it captures by reference.
+    var calls = 0
+    let _ = Some(1).map(fn(x) { calls += x })
+    let _ = none().map(fn(x) { calls += x })
+    println("{}", calls)
+
+    println("{:?} {:?}", parse(&"12").map(double), parse(&"x").map(double))
+    println("{:?} {:?}", parse(&"12").map_err(shout), parse(&"x").map_err(shout))
+    println("{}", parse(&"x").unwrap_or_else(fn(e) => e.len()))
+    println("{:?} {:?}", check(3), check(-3))
+    println("{:?}", both(Some("abc"), fn(s) => s.len()))
+
+    let f: fn(int) -> int = fn(x) => x + calls
+    println("{:?}", four().map(&f))
+    var n = 0
+    var g: mut fn(int) -> int = fn(x) { n += x; n }
+    println("{:?} {:?}", four().map(&mut g), four().map(&mut g))
+}
+
+// expect:
+// Some(8) Some(4)
+// Some(2) None
+// None
+// Some((4, "n"))
+// 4
+// None 7
+// Some(User { name: "Ada", age: 36 })
+// Some(("hi", "Ada"))
+// nobody
+// given
+// 1
+// Ok(24) Err("invalid digit found in string")
+// Ok(12) Err("INVALID DIGIT FOUND IN STRING")
+// 29
+// Ok(4) Err("negative")
+// Some(3)
+// Some(5)
+// Some(4) Some(8)

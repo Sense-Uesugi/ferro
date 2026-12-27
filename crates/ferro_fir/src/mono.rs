@@ -143,13 +143,21 @@ impl Specializer {
         f
     }
 
-    /// Points the calls in `f`, whose types have no parameters, at the
-    /// functions of the result, and asks for the instances among them.
+    /// Points the calls in `f`, whose types have no parameters, and the
+    /// functions it uses as values at the functions of the result, and
+    /// asks for the instances among them.
     fn queue_calls(&mut self, f: &mut FirFn) -> Result<(), Box<Diagnostic>> {
         for (op, ty, span) in ops_of(&self.tcx, f) {
             self.queue_op(op, ty, span)?;
         }
         for bb in &mut f.blocks {
+            for s in &mut bb.stmts {
+                if let StatementKind::Assign(_, rv) = &mut s.kind
+                    && let Some((func, args)) = rv.function_mut()
+                {
+                    *func = self.target(*func, std::mem::take(args), s.span)?;
+                }
+            }
             let Terminator::Call { callee, span, .. } = &mut bb.term else {
                 continue;
             };
@@ -160,7 +168,8 @@ impl Specializer {
                         *callee = Callee::Fn(i, vec![]);
                     }
                 }
-                Callee::Print { .. }
+                Callee::Value(_)
+                | Callee::Print { .. }
                 | Callee::Format { .. }
                 | Callee::Panic { .. }
                 | Callee::MemSwap
@@ -168,6 +177,7 @@ impl Specializer {
                 | Callee::MemTake
                 | Callee::String(_)
                 | Callee::Vec(_)
+                | Callee::VecFn(_)
                 | Callee::Rc(_)
                 | Callee::ReadLine
                 | Callee::ReadFile => {}
@@ -311,7 +321,20 @@ fn rvalue_tys(rv: &mut Rvalue, g: &mut impl FnMut(&mut Ty)) {
                 operand_ty(a, g);
             }
         }
-        Rvalue::Ref(..) | Rvalue::Discriminant(_) | Rvalue::Clone(_) | Rvalue::Str(_) => {}
+        Rvalue::FnValue { args, ty, .. } => {
+            args.iter_mut().for_each(&mut *g);
+            g(ty);
+        }
+        Rvalue::Closure { args, env, ty, .. } => {
+            args.iter_mut().for_each(&mut *g);
+            operand_ty(env, g);
+            g(ty);
+        }
+        Rvalue::Ref(..)
+        | Rvalue::FnRef(..)
+        | Rvalue::Discriminant(_)
+        | Rvalue::Clone(_)
+        | Rvalue::Str(_) => {}
     }
 }
 
@@ -479,6 +502,55 @@ pub(crate) mod tests {
         // The same program always gives the same result.
         let again = specialize(p.m).unwrap();
         assert_eq!(format!("{:?}", again.fns), format!("{:?}", m.fns));
+    }
+
+    #[test]
+    fn functions_used_as_values_are_instances_too() {
+        // `main` uses `f[int]` as a value, and `f[T]` uses `id[Vec[T]]`.
+        let mut p = Program::new();
+        let (tp, t) = p.param("T", &[]);
+        let (up, u) = p.param("U", &[]);
+        let vec_t = p.vec(t);
+        let unit_fn = p.m.tcx.intern(TyKind::Fn {
+            mutable: false,
+            sig: vec![Ty::UNIT],
+        });
+        let id_ty = p.m.tcx.intern(TyKind::Fn {
+            mutable: false,
+            sig: vec![vec_t, vec_t],
+        });
+        let value = |func, args: &[Ty], ty| Statement {
+            kind: StatementKind::Assign(
+                Place::local(Local(1)),
+                Rvalue::FnValue {
+                    func,
+                    args: args.to_vec(),
+                    ty,
+                },
+            ),
+            span: Span::default(),
+        };
+        p.func("main", &[], &[unit_fn], &[]);
+        p.func("f", &[tp], &[id_ty], &[]);
+        p.func("id", &[up], &[u], &[]);
+        p.m.fns[2].param_count = 1;
+        p.m.fns[2].ret_ty = u;
+        p.m.fns[2].locals[0].ty = u;
+        p.m.fns[0].blocks[0].stmts = vec![value(1, &[Ty::I64], unit_fn)];
+        p.m.fns[1].blocks[0].stmts = vec![value(2, &[vec_t], id_ty)];
+        crate::validate(&p.m).unwrap();
+        let m = specialize(p.m).unwrap();
+        crate::validate(&m).unwrap();
+        let names: Vec<String> = m.fns.iter().map(|f| f.full_name(&m.tcx)).collect();
+        assert_eq!(names, ["main", "f[i64]", "id[Vec[i64]]"]);
+        let used = |f: usize| match &m.fns[f].blocks[0].stmts[0].kind {
+            StatementKind::Assign(_, rv) => rv.function().unwrap(),
+            StatementKind::Consume(_) | StatementKind::Drop { .. } => unreachable!(),
+        };
+        assert_eq!(used(0), (1, &[][..]));
+        assert_eq!(used(1), (2, &[][..]));
+        let ty = m.fns[1].local_ty(Local(1));
+        assert_eq!(m.tcx.display(ty), "fn(Vec[i64]) -> Vec[i64]");
     }
 
     #[test]

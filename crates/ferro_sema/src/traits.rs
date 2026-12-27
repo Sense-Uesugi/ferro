@@ -181,7 +181,7 @@ pub struct ImplDef {
 }
 
 /// The outermost part of a type, by which impls are found. Types without
-/// one (references, type parameters, `!`) have no impls.
+/// one (references, functions, type parameters, `!`) have no impls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TyCtor {
     /// A type without parts: a number, `bool`, `char`, `()` or `String`.
@@ -320,7 +320,13 @@ impl TyCtx {
                 Some((t, _)) => TyCtor::Template(*t),
                 None => TyCtor::Adt(*id),
             }),
-            TyKind::Param(_) | TyKind::Ref(..) | TyKind::Never | TyKind::Error => None,
+            TyKind::Param(_)
+            | TyKind::Ref(..)
+            | TyKind::Fn { .. }
+            | TyKind::FnRef { .. }
+            | TyKind::Env(_)
+            | TyKind::Never
+            | TyKind::Error => None,
         }
     }
 
@@ -471,7 +477,7 @@ impl TyCtx {
         if let Some(ty) = params.find(|t| !self.declares(*t, Bound::Clone)) {
             return missing(ty);
         }
-        if self.impls.is_empty() {
+        if self.all_clone() {
             return Ok(());
         }
         // Without recursion: types can be linked into long chains.
@@ -488,6 +494,8 @@ impl TyCtx {
             match self.kind(ty) {
                 TyKind::Adt(_) if self.has_drop_impl(ty) => return missing(ty),
                 TyKind::Param(_) if !self.declares(ty, Bound::Clone) => return missing(ty),
+                // It may have captured something that can't be cloned.
+                TyKind::Fn { .. } | TyKind::FnRef { .. } | TyKind::Env(_) => return missing(ty),
                 TyKind::Tuple(_)
                 | TyKind::Adt(_)
                 | TyKind::Box(_)
@@ -531,7 +539,12 @@ impl TyCtx {
             | TyKind::Error => Has::Yes,
             TyKind::Tuple(_) | TyKind::Box(_) | TyKind::Rc(_) | TyKind::Vec(_) => Has::IfParts,
             TyKind::Adt(id) => self.adt_has_ops(self.adt(*id)),
-            TyKind::Param(_) | TyKind::Ref(..) | TyKind::Never => Has::No,
+            TyKind::Param(_)
+            | TyKind::Ref(..)
+            | TyKind::Fn { .. }
+            | TyKind::FnRef { .. }
+            | TyKind::Env(_)
+            | TyKind::Never => Has::No,
         }
     }
 
@@ -547,7 +560,13 @@ impl TyCtx {
             | TyKind::Error => Has::Yes,
             TyKind::Tuple(_) | TyKind::Box(_) | TyKind::Rc(_) | TyKind::Vec(_) => Has::IfParts,
             TyKind::Adt(id) => self.adt_has_ops(self.adt(*id)),
-            TyKind::Unit | TyKind::Param(_) | TyKind::Ref(..) | TyKind::Never => Has::No,
+            TyKind::Unit
+            | TyKind::Param(_)
+            | TyKind::Ref(..)
+            | TyKind::Fn { .. }
+            | TyKind::FnRef { .. }
+            | TyKind::Env(_)
+            | TyKind::Never => Has::No,
         }
     }
 
@@ -563,7 +582,13 @@ impl TyCtx {
             | TyKind::Error => Has::Yes,
             TyKind::Tuple(_) | TyKind::Box(_) | TyKind::Rc(_) | TyKind::Vec(_) => Has::IfParts,
             TyKind::Adt(id) => self.adt_has_ops(self.adt(*id)),
-            TyKind::Float(_) | TyKind::Param(_) | TyKind::Ref(..) | TyKind::Never => Has::No,
+            TyKind::Float(_)
+            | TyKind::Param(_)
+            | TyKind::Ref(..)
+            | TyKind::Fn { .. }
+            | TyKind::FnRef { .. }
+            | TyKind::Env(_)
+            | TyKind::Never => Has::No,
         }
     }
 
@@ -592,6 +617,9 @@ impl TyCtx {
             | TyKind::Box(_)
             | TyKind::Rc(_)
             | TyKind::Vec(_)
+            | TyKind::Fn { .. }
+            | TyKind::FnRef { .. }
+            | TyKind::Env(_)
             | TyKind::Never
             | TyKind::Error => false,
         }
@@ -632,12 +660,15 @@ impl TyCtx {
             return self.deref_target(ty).into_iter().collect();
         }
         match self.kind(ty) {
-            TyKind::Tuple(elems) => elems.clone(),
+            TyKind::Tuple(elems) | TyKind::Env(elems) => elems.clone(),
             TyKind::Box(inner) | TyKind::Vec(inner) => vec![*inner],
             TyKind::Adt(id) => self.adt(*id).all_field_tys(),
             // The other operations work on the reference, and leave what
             // it points to alone.
             TyKind::Ref(..) => vec![],
+            // What a function captured is dropped by code that is made
+            // where the closure is, for its environment.
+            TyKind::Fn { .. } | TyKind::FnRef { .. } => vec![],
             // A clone is another handle to the same value.
             TyKind::Rc(inner) => match op {
                 Op::Clone => vec![],

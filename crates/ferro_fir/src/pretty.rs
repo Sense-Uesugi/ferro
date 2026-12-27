@@ -43,6 +43,15 @@ fn rvalue(m: &FirModule, rv: &Rvalue) -> String {
         Rvalue::Cast(op, ty) => format!("{} as {}", operand(op), m.tcx.display(*ty)),
         Rvalue::Ref(false, p) => format!("&{}", place(p)),
         Rvalue::Ref(true, p) => format!("&mut {}", place(p)),
+        Rvalue::FnRef(false, p) => format!("&fn {}", place(p)),
+        Rvalue::FnRef(true, p) => format!("&mut fn {}", place(p)),
+        Rvalue::FnValue { func, ty, .. } => {
+            format!("{} as {}", m.fns[*func].name, m.tcx.display(*ty))
+        }
+        Rvalue::Closure { func, env, ty, .. } => {
+            let (name, ty) = (&m.fns[*func].name, m.tcx.display(*ty));
+            format!("{name} with {} as {ty}", operand(env))
+        }
         Rvalue::Aggregate(ty, ops) => {
             let ops: Vec<String> = ops.iter().map(operand).collect();
             format!("{} {{ {} }}", m.tcx.display(*ty), ops.join(", "))
@@ -136,6 +145,7 @@ pub fn pretty_fn(m: &FirModule, f: &FirFn) -> String {
                 let args: Vec<String> = args.iter().map(operand).collect();
                 let name = match callee {
                     Callee::Fn(i, _) => m.fns[*i].name.clone(),
+                    Callee::Value(p) => format!("({})", place(p)),
                     Callee::Op(op, ty) => format!("{op:?}[{}]", m.tcx.display(*ty)),
                     Callee::Print {
                         pieces,
@@ -156,6 +166,7 @@ pub fn pretty_fn(m: &FirModule, f: &FirFn) -> String {
                     Callee::MemTake => "std.mem.take".to_string(),
                     Callee::String(sm) => format!("String.{}", sm.name()),
                     Callee::Vec(vm) => format!("Vec.{}", vm.name()),
+                    Callee::VecFn(vm) => format!("Vec.{}", vm.name()),
                     Callee::Rc(f) => format!("Rc.{}", f.name()),
                     Callee::ReadLine => "read_line".to_string(),
                     Callee::ReadFile => "read_file".to_string(),
@@ -217,6 +228,162 @@ fn add(_1: i64, _2: i64) -> i64 {
 }
 ";
         assert_eq!(got, expected);
+    }
+
+    /// The functions of `src` from `first` on.
+    fn all_pretty(src: &str, first: usize) -> String {
+        let m = lower(src);
+        let fns: Vec<String> = m.fns[first..].iter().map(|f| pretty_fn(&m, f)).collect();
+        fns.join("\n")
+    }
+
+    #[test]
+    fn closures_that_borrow() {
+        let got = all_pretty(
+            "fn run(f: &mut fn(int)) {}\nfn main() { var n = 1\n let k = 2\n let s = \"\"\n run(fn(x) { n += x + k + s.len() }) }",
+            1,
+        );
+        let expected = "\
+fn main() -> () {
+    let _1: i64 // n
+    let _2: i64 // k
+    let _3: String // s
+    let _4: &mut fn(i64)
+    let _5: i64
+    let _6: &String
+    let _7: &mut i64
+    let _8: captures(i64, &String, &mut i64)
+    let _9: &mut captures(i64, &String, &mut i64)
+  bb0:
+    _1 = 1
+    _2 = 2
+    _3 = \"\"
+    _5 = _2
+    _6 = &_3
+    _7 = &mut _1
+    _8 = captures(i64, &String, &mut i64) { _5, _6, _7 }
+    _9 = &mut _8
+    _4 = main.closure with _9 as &mut fn(i64)
+    _0 = run(_4) -> bb1
+  bb1:
+    drop _3
+    return
+}
+
+fn main.closure(_1: &mut captures(i64, &String, &mut i64), _2: i64) -> () {
+    let _3: i64
+    let _4: i64
+    let _5: i64
+    let _6: i64
+    let _7: &String
+  bb0:
+    _5 = _2
+    _4 = _5 + (*_1).0
+    _7 = &(*(*_1).1)
+    _6 = String.len(_7) -> bb1
+  bb1:
+    _3 = _4 + _6
+    (*(*_1).2) = (*(*_1).2) + _3
+    _0 = ()
+    return
+}
+";
+        assert_eq!(got, expected);
+    }
+
+    #[test]
+    fn closures_that_own() {
+        let got = all_pretty(
+            "fn f(s: String) -> mut fn() -> int { var n = 0\n fn() { n += s.len()\n n } }\nfn main() { let g = fn(x: int) => x }",
+            0,
+        );
+        let expected = "\
+fn f(_1: String) -> mut fn() -> i64 {
+    let _2: i64 // n
+    let _3: String
+    let _4: i64
+    let _5: captures(String, i64)
+  bb0:
+    _2 = 0
+    _3 = move _1
+    _4 = move _2
+    _5 = captures(String, i64) { move _3, _4 }
+    _0 = f.closure with move _5 as mut fn() -> i64
+    drop _5
+    drop _3
+    drop _1
+    return
+}
+
+fn main() -> () {
+    let _1: fn(i64) -> i64 // g
+  bb0:
+    _1 = main.closure as fn(i64) -> i64
+    _0 = ()
+    drop _1
+    return
+}
+
+fn f.closure(_1: &mut captures(String, i64)) -> i64 {
+    let _2: ()
+    let _3: i64
+    let _4: &String
+  bb0:
+    _4 = &(*_1).0
+    _3 = String.len(_4) -> bb1
+  bb1:
+    (*_1).1 = (*_1).1 + _3
+    _2 = ()
+    _0 = (*_1).1
+    return
+}
+
+fn main.closure(_1: i64) -> i64 {
+  bb0:
+    _0 = _1
+    return
+}
+";
+        assert_eq!(got, expected);
+    }
+
+    #[test]
+    fn function_values() {
+        let got = pretty(
+            "type H struct { cb: fn(int) -> int }\nfn f(h: &H, g: &fn(int) -> int, x: int) -> int { h.cb(g(x)) + ap(&h.cb) }\nfn ap(f: &mut fn(int) -> int) -> int { f(1) }\nfn d(x: int) -> int { x }\nfn main() { ap(d); let k = d }",
+            0,
+        );
+        // Each function is read after the arguments of its call, and an
+        // owned one is borrowed.
+        let expected = "\
+fn f(_1: &H, _2: &fn(i64) -> i64, _3: i64) -> i64 {
+    let _4: i64
+    let _5: i64
+    let _6: i64
+    let _7: &fn(i64) -> i64
+    let _8: i64
+    let _9: &mut fn(i64) -> i64
+  bb0:
+    _6 = _3
+    _5 = (_2)(_6) -> bb1
+  bb1:
+    _7 = &fn (*_1).0
+    _4 = (_7)(_5) -> bb2
+  bb2:
+    _9 = &mut fn (*_1).0
+    _8 = ap(_9) -> bb3
+  bb3:
+    _0 = _4 + _8
+    return
+}
+";
+        assert_eq!(got, expected);
+        let main = pretty(
+            "fn ap(f: &mut fn(int) -> int) -> int { f(1) }\nfn d(x: int) -> int { x }\nfn main() { ap(d); let k = d }",
+            2,
+        );
+        assert!(main.contains("= d as &mut fn(i64) -> i64\n"), "{main}");
+        assert!(main.contains("_3 = d as fn(i64) -> i64\n"), "{main}");
     }
 
     #[test]

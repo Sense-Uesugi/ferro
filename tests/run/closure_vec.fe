@@ -1,0 +1,80 @@
+// `map`, `filter`, `retain` and `sort_by` of `Vec`.
+
+type User struct { name: String, age: int }
+
+impl User {
+    fn older(&self, other: &User) -> bool { self.age > other.age }
+    fn label(&self) -> String { format("{} ({})", self.name, self.age) }
+}
+
+fn even(x: int) -> bool { x % 2 == 0 }
+fn less(a: int, b: int) -> bool { a < b }
+
+// Here an element is always passed as a reference.
+fn count[T](v: &Vec[T], f: &fn(&T) -> bool) -> int {
+    v.map(fn(x) => if f(x) { 1 } else { 0 }).filter(fn(n) => n == 1).len()
+}
+
+fn users() -> Vec[User] {
+    vec[
+        User { name: "Ada", age: 36 },
+        User { name: "Alan", age: 41 },
+        User { name: "Grace", age: 36 },
+        User { name: "Edsger", age: 41 },
+    ]
+}
+
+type Scaled struct { items: Vec[int], scale: int, seen: int }
+
+impl Scaled {
+    // Other fields than the one that is borrowed.
+    fn scaled(&mut self) -> Vec[int] {
+        self.items.map(fn(x) { self.seen += 1; x * self.scale })
+    }
+}
+
+fn main() {
+    let v = vec[5, 2, 8, 1]
+    println("{:?} {:?}", v.map(fn(x) => x * 10), v.map(even))
+    println("{:?}", v.map(fn(x) => (x, format("<{}>", x))))
+    println("{:?} {:?}", v.clone().filter(even), v)
+    let empty: Vec[int] = vec[]
+    println("{:?}", empty.map(fn(x) => x + 1))
+
+    let names = users().map(fn(u) => u.name.clone())
+    println("{:?}", names)
+    println("{:?}", users().map(User.label))
+    println("{:?}", users().filter(fn(u) => u.age == 36).map(User.label))
+
+    // Those of one age stay in order.
+    var us = users()
+    us.sort_by(User.older)
+    println("{:?}", us.map(User.label))
+    us.sort_by(fn(a, b) => a.name < b.name)
+    println("{:?}", us.map(User.label))
+    us.retain(fn(u) => u.name != "Alan")
+    println("{:?}", us.map(User.label))
+    println("{}", count(&us, fn(u) => u.age > 40))
+
+    var s = Scaled { items: vec[1, 2, 3], scale: 10, seen: 0 }
+    println("{:?} {}", s.scaled(), s.seen)
+    // An outer variable is changed, and one of the closure is.
+    var sum = 0
+    let sums = v.map(fn(x) { sum += x; sum })
+    println("{:?} {}", sums, sum)
+}
+
+// expect:
+// [50, 20, 80, 10] [false, true, true, false]
+// [(5, "<5>"), (2, "<2>"), (8, "<8>"), (1, "<1>")]
+// [2, 8] [5, 2, 8, 1]
+// []
+// ["Ada", "Alan", "Grace", "Edsger"]
+// ["Ada (36)", "Alan (41)", "Grace (36)", "Edsger (41)"]
+// ["Ada (36)", "Grace (36)"]
+// ["Alan (41)", "Edsger (41)", "Ada (36)", "Grace (36)"]
+// ["Ada (36)", "Alan (41)", "Edsger (41)", "Grace (36)"]
+// ["Ada (36)", "Edsger (41)", "Grace (36)"]
+// 1
+// [10, 20, 30] 3
+// [5, 7, 15, 16] 16

@@ -1,0 +1,19 @@
+// A function used as a value is compiled like one that is called.
+fn f[T](x: T) -> int {
+    let g: fn(Vec[T]) -> int = f // error: E0242 @ 3
+    g(vec[x])
+}
+fn wrap[T](f: fn(T) -> T) -> fn(T) -> T { f }
+fn ok[T](x: T, n: int) { let g = ok[T]
+  if n > 0 { g(x, n - 1) } }
+fn deep[T](x: Option[fn(T) -> T]) { let g = deep[fn(T) -> T] // error: E0242 @ 9
+  g(None) }
+// So is a closure, and what it calls.
+fn call(f: &mut fn() -> int) -> int { f() }
+fn grow[T: Clone](x: T, n: int) -> int {
+  call(fn() => grow(vec[x.clone()], n - 1)) } // error: E0242 @ 14
+fn closures[T](x: T, n: int) {
+  if n > 0 { closures(fn(y: T) => y, n - 1) } } // error: E0242 @ 16
+fn same[T: Clone](x: T, n: int) -> int {
+  call(fn() => if n > 0 { same(x.clone(), n - 1) } else { 0 }) }
+fn main() {}

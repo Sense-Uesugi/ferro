@@ -1,0 +1,51 @@
+// What the methods that take a function ask of it.
+type P struct { n: int }
+impl P { fn is_big(&self) -> bool { self.n > 9 }  fn grow(&mut self) -> bool { true } }
+fn takes(s: String) -> int { 1 }
+fn before(a: &P, b: &P) -> int { a.n - b.n }
+
+fn counts(o: Option[int], v: Vec[int]) {
+    o.map() // error: E0203 @ 8
+    v.map(fn(x) => x, 1) // error: E0203 @ 9
+    o.map(3) // error: E0202 @ 10
+    o.map(println); } // error: E0207 @ 11
+fn params(o: Option[int], r: Result[int, String], v: Vec[P]) { var v = v
+    o.map(takes) // error: E0202 @ 13
+    o.map(fn(x, y) => x) // error: E0202 @ 14
+    r.map_err(fn(e: int) => e) // error: E0202 @ 15
+    r.unwrap_or_else(fn() => 1) // error: E0202 @ 16
+    o.unwrap_or_else(fn(e) => 1) // error: E0202 @ 17
+    v.map(fn(p: P) => p.n) // error: E0202 @ 18
+    v.retain(P.grow) // error: E0202 @ 19
+    v.retain(P.is_big)
+    v.sort_by(P.is_big) // error: E0202 @ 21
+    v.sort_by(before); } // error: E0202 @ 22
+fn results(o: Option[int], r: Result[int, String], v: Vec[int]) { var v = v
+    o.and_then(fn(x) => x) // error: E0202 @ 24
+    r.and_then(fn(x) => Some(x)) // error: E0202 @ 25
+    r.and_then(fn(x) -> Result[int, int] { Err(x) }) // error: E0202 @ 26
+    r.unwrap_or_else(fn(e) => e) // error: E0202 @ 27
+    v.retain(fn(x) => x) // error: E0202 @ 28
+    v.sort_by(fn(a, b) => a - b) // error: E0202 @ 29
+    v.filter(fn(x) {}); } // error: E0202 @ 30
+fn unknown(o: Option[int], r: Result[int, String]) {
+    r.and_then(fn(x) => Ok(x)) // error: E0237 @ 32
+    r.and_then(fn(x) => if x > 0 { Err("no") } else { r }) // error: E0237 @ 33
+    o.and_then(fn(x) => if x > 1 { None } else { Some(x) }) // error: E0237 @ 34
+    o.and_then(fn(x) => if x > 1 { Some(x) } else { None }); }
+// The type that is expected says it.
+fn known(r: Result[int, String]) -> Result[bool, String] {
+    r.and_then(fn(x) => if x > 0 { Err("no") } else { Ok(true) }) }
+fn names(o: Option[int], v: Vec[int]) {
+    o.map_err(takes) // error: E0225 @ 40
+    o.mapp(takes) // error: E0225 @ 41
+    v.sortby(fn(a, b) => a < b) // error: E0225 @ 42
+    let _ = Vec.map // error: E0207 @ 43
+    let f = fn(x: int) => x
+    v.map(f); } // error: E0202 @ 45
+
+// The type of the element is reported already.
+fn missing() { let v: Vec[Missing] = vec[] // error: E0204 @ 48
+    v.map(fn(x) => 1); }
+
+fn main() {}

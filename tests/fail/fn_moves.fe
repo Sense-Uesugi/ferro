@@ -1,0 +1,17 @@
+// Moved functions.
+fn dbl(x: int) -> int { x * 2 }
+fn own(f: fn(int) -> int) -> int { f(1) }
+type H struct { f: fn(int) -> int }
+fn main() {}
+fn e1() { let f = dbl
+  let g = f
+  f(1); } // error: E0301 @ 8
+fn e2() { let f = dbl
+  own(f)
+  f(1); } // error: E0301 @ 11
+fn e4(h: H) { let g = h
+  h.f(1); } // error: E0301 @ 13
+fn e5(f: fn(int) -> int) { while true { own(f); } } // error: E0301 @ 14
+fn ok(f: fn(int) -> int) { f(1)
+  f(2)
+  own(f); }

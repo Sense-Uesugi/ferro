@@ -8,15 +8,19 @@
 //!   moved, so the flow-sensitive check in `ferro_borrowck` (E0301) only
 //!   has to track whole variables;
 //! - aliasing (E0303, E0304), in the `alias` submodule.
+//!
+//! A borrowed function, `&fn(..)`, counts as a reference in all of them.
 
-mod alias;
+pub(crate) mod alias;
 
 use ferro_diag::Diagnostic;
 use ferro_syntax::ast::*;
 
 use crate::check::{Checker, Generic};
 use crate::expr::PlaceMut;
-use crate::{ArgUse, BuiltinEnum, LocalId, MethodRes, RcFn, Res, Ty, TyKind};
+use crate::{
+    ArgUse, BuiltinEnum, Capture, CaptureBy, ClosureMode, LocalId, MethodRes, RcFn, Res, Ty, TyKind,
+};
 
 /// Where a type is written, for the E0310 checks.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -32,6 +36,10 @@ pub(crate) enum TypePos {
 const ESCAPE_HINT: &str =
     "references can only be parameters; return and store values, not references to them";
 
+const FN_ESCAPE_HINT: &str = "a borrowed function can only be a parameter; a function that is stored or returned is owned: `fn(..)`";
+
+const REF_TO_REF: &str = "a reference can't point to another reference";
+
 impl Checker<'_> {
     /// Resolves a type written at `pos`. A reference type is allowed only
     /// as the whole type of a parameter; anywhere else it is E0310, and the
@@ -40,7 +48,7 @@ impl Checker<'_> {
         let ty = self.resolve_type(t);
         let ok = match (&t.kind, pos) {
             (TypeExprKind::Ref(_, inner), TypePos::Param) => {
-                self.reject_ref_types(inner, "a reference can't point to another reference")
+                self.reject_ref_types(inner, REF_TO_REF)
             }
             (_, TypePos::Param) => self.reject_ref_types(t, ""),
             (_, TypePos::Return) => self.reject_ref_types(t, "a function can't return a reference"),
@@ -56,13 +64,31 @@ impl Checker<'_> {
     /// Returns true if there were none.
     fn reject_ref_types(&mut self, t: &TypeExpr, what: &str) -> bool {
         match &t.kind {
-            TypeExprKind::Ref(..) => {
+            TypeExprKind::Ref(_, inner) => {
+                let hint = match inner.kind {
+                    TypeExprKind::Fn { .. } => FN_ESCAPE_HINT,
+                    _ => ESCAPE_HINT,
+                };
                 self.err(
                     Diagnostic::error("E0310", what.to_string())
                         .primary(t.span, "reference type not allowed here")
-                        .hint(ESCAPE_HINT),
+                        .hint(hint),
                 );
                 false
+            }
+            // Its parameters are parameters, and may be references.
+            TypeExprKind::Fn { params, ret, .. } => {
+                let mut ok = true;
+                for p in params {
+                    ok &= match &p.kind {
+                        TypeExprKind::Ref(_, inner) => self.reject_ref_types(inner, REF_TO_REF),
+                        _ => self.reject_ref_types(p, ""),
+                    };
+                }
+                if let Some(ret) = ret {
+                    ok &= self.reject_ref_types(ret, "a function can't return a reference");
+                }
+                ok
             }
             TypeExprKind::Tuple(elems) => {
                 let mut ok = true;
@@ -129,7 +155,8 @@ impl Checker<'_> {
         if self.type_exprs.contains(&e) {
             return false;
         }
-        let reported = self.escapes_in_parts(e, allowed);
+        // Nor is there a value in the parts of `id[int]` or `Shape.area`.
+        let reported = !self.t.fn_values.contains_key(&e) && self.escapes_in_parts(e, allowed);
         match self.ref_args.remove(&e) {
             // An error inside `e` is about the same reference: `id(Some(r))`.
             Some(arg) if !reported => {
@@ -147,7 +174,9 @@ impl Checker<'_> {
     /// (`&mut r` is E0302: no variable that holds a reference is mutable.)
     fn mut_ref_to_ref(&mut self, a: ExprId) -> bool {
         let ty = self.t.ty(a);
-        if self.is_place_form(a) || !self.t.tcx.contains_ref(ty) {
+        // `&mut {f}` was reported when its type was found.
+        let borrowed_fn = self.t.tcx.fn_ty(ty).is_some_and(|f| f.borrowed);
+        if self.is_place_form(a) || borrowed_fn || !self.t.tcx.contains_ref(ty) {
             return false;
         }
         let label = format!("this is a `{}` already", self.ty_name(ty));
@@ -158,6 +187,18 @@ impl Checker<'_> {
                 .hint("use the reference itself, without `&mut`"),
         );
         true
+    }
+
+    /// E0310 for `&f` and `&mut f`, where `f` is a borrowed function (its
+    /// type is `ty`): it is a reference too, and through a reference to it
+    /// another function could take its place.
+    pub(crate) fn ref_to_borrowed_fn(&mut self, f: ExprId, ty: Ty) {
+        let label = format!("this is a `{}` already", self.ty_name(ty));
+        self.err(
+            Diagnostic::error("E0310", "a reference can't point to a borrowed function")
+                .primary(self.span(f), label)
+                .hint("a borrowed function is used and passed on as it is, without `&`"),
+        );
     }
 
     fn escapes_in_parts(&mut self, e: ExprId, allowed: bool) -> bool {
@@ -187,6 +228,18 @@ impl Checker<'_> {
                     );
                 }
                 self.escapes_in(*a, false) || here
+            }
+            // One that borrows is a reference to what it captured.
+            ExprKind::Closure(c) => {
+                let here = !allowed && self.t.tcx.contains_ref(self.t.ty(e));
+                if here {
+                    self.err(
+                        Diagnostic::error("E0310", "a closure that borrows can't be created here")
+                            .primary(span, "only allowed as a call argument")
+                            .hint("pass the closure straight to the function that takes a `&fn(..)` or `&mut fn(..)`"),
+                    );
+                }
+                self.escapes_in(c.body, false) || here
             }
             ExprKind::Unary(_, a)
             | ExprKind::Deref(a)
@@ -289,6 +342,7 @@ impl Checker<'_> {
             | MethodRes::Cast(_)
             | MethodRes::Method(_)
             | MethodRes::Assoc(_)
+            | MethodRes::Field { .. }
             | MethodRes::Op(..)
             | MethodRes::OpFn(..)
             | MethodRes::Clone
@@ -303,7 +357,9 @@ impl Checker<'_> {
             | MethodRes::IsVariant(_)
             | MethodRes::Unwrap
             | MethodRes::UnwrapOr
-            | MethodRes::VariantToOption(_) => None,
+            | MethodRes::VariantToOption(_)
+            | MethodRes::EnumFn(_)
+            | MethodRes::VecFn(_) => None,
         }
     }
 
@@ -383,11 +439,14 @@ impl Checker<'_> {
                     self.name(name.sym),
                     self.ty_name(ty)
                 );
-                self.err(
-                    Diagnostic::error("E0310", "a variable can't hold a reference")
-                        .primary(name.span, label)
-                        .hint("use the reference where it is, or bind it in a `match` arm"),
-                );
+                let d = Diagnostic::error("E0310", "a variable can't hold a reference")
+                    .primary(name.span, label);
+                self.err(d.hint(match self.t.tcx.kind(ty) {
+                    TyKind::FnRef { .. } => {
+                        "use the borrowed function where it is, or take an owned one, `fn(..)`"
+                    }
+                    _ => "use the reference where it is, or bind it in a `match` arm",
+                }));
                 return true;
             }
             PatKind::Tuple(elems) => elems.clone(),
@@ -410,6 +469,7 @@ impl Checker<'_> {
         MoveCheck {
             cx: self,
             guard: vec![],
+            closures: vec![],
         }
         .block(body);
     }
@@ -427,6 +487,8 @@ struct MoveCheck<'c, 'a> {
     cx: &'c mut Checker<'a>,
     /// The bindings of the arms whose guards are being checked.
     guard: Vec<LocalId>,
+    /// The closures around the code that is being checked, outermost first.
+    closures: Vec<ClosureMode>,
 }
 
 impl MoveCheck<'_, '_> {
@@ -464,7 +526,7 @@ impl MoveCheck<'_, '_> {
             .t
             .coercions
             .get(&e)
-            .is_some_and(|c| matches!(self.cx.t.tcx.kind(c.to), TyKind::Ref(false, _)));
+            .is_some_and(|c| self.cx.t.tcx.borrow_mutability(c.to) == Some(false));
         if !shared {
             self.mut_ref_out(e, None);
         }
@@ -477,7 +539,7 @@ impl MoveCheck<'_, '_> {
     /// pattern binding that gets the `&mut`.
     fn mut_ref_out(&mut self, e: ExprId, binding: Option<PatId>) {
         let ty = self.cx.t.ty(e);
-        if !matches!(self.cx.t.tcx.kind(ty), TyKind::Ref(true, _)) || !self.cx.behind_shared(e) {
+        if self.cx.t.tcx.borrow_mutability(ty) != Some(true) || !self.cx.behind_shared(e) {
             return;
         }
         let text = self.cx.place_text(e);
@@ -503,7 +565,8 @@ impl MoveCheck<'_, '_> {
         // Matching on a reference binds references, but a `let` can't
         // hold one.
         let suggest_ref_match = binding.is_some() && !is_let;
-        if self.cx.t.variant.contains_key(&e) {
+        // A variant and a named function are made here.
+        if self.cx.t.variant.contains_key(&e) || self.cx.t.fn_values.contains_key(&e) {
             return false;
         }
         let span = self.cx.span(e);
@@ -513,6 +576,21 @@ impl MoveCheck<'_, '_> {
         let ty = self.cx.ty_name(moved);
         let d = match &self.cx.m.expr(e).kind {
             ExprKind::Name(_) => match self.cx.t.res.get(&e) {
+                Some(&Res::Local(l)) if self.leaves_closure(l) => {
+                    let hint = if suggest_ref_match {
+                        borrow_hint(&text, true)
+                    } else if takes && self.cx.t.local(l).mutable {
+                        format!(
+                            "copy it with `{text}.clone()`, or {}",
+                            swap_out(&format!("&mut {text}"), true)
+                        )
+                    } else {
+                        format!("copy it with `{text}.clone()`")
+                    };
+                    moved_from_closure(&text)
+                        .primary(span, format!("moves a `{ty}` that the closure holds"))
+                        .hint(hint)
+                }
                 Some(Res::Local(l)) if self.guard.contains(l) => {
                     Diagnostic::error("E0307", format!("cannot move `{text}` in a match guard"))
                         .primary(span, format!("moves `{text}`, a `{ty}`"))
@@ -623,7 +701,21 @@ impl MoveCheck<'_, '_> {
             None => d,
         };
         // Following a hint must not lead straight into the next error.
-        let d = self.cx.with_clone_help(d, moved);
+        let d = if self.cx.t.tcx.holds_fn(moved) && d.code != "E0307" {
+            let mut d = d;
+            d.hints = vec![match self.cx.place_mutability(e) {
+                PlaceMut::BehindRef(false) => "use it where it is, or borrow it".to_string(),
+                PlaceMut::NotPlace | PlaceMut::Local(_) | PlaceMut::BehindRef(true) => {
+                    format!(
+                        "use it where it is, or {}",
+                        swap_out(&format!("&mut {text}"), takes)
+                    )
+                }
+            }];
+            d
+        } else {
+            self.cx.with_clone_help(d, moved)
+        };
         self.cx.err(d);
         true
     }
@@ -732,7 +824,7 @@ impl MoveCheck<'_, '_> {
 
     /// Checks the parts of `e`.
     fn visit(&mut self, e: ExprId) {
-        if self.cx.type_exprs.contains(&e) {
+        if self.cx.type_exprs.contains(&e) || self.cx.t.fn_values.contains_key(&e) {
             return;
         }
         match &self.cx.m.expr(e).kind {
@@ -747,6 +839,7 @@ impl MoveCheck<'_, '_> {
             | ExprKind::TypeArgs(..)
             | ExprKind::Type(_)
             | ExprKind::Error => {}
+            ExprKind::Closure(c) => self.closure(e, c.body),
             ExprKind::Ref(_, a)
             | ExprKind::Deref(a)
             | ExprKind::Field(a, _)
@@ -852,6 +945,79 @@ impl MoveCheck<'_, '_> {
         }
     }
 
+    /// Whether a move of the variable `l` is one out of a closure that can
+    /// run more than once: one that the variable is captured by.
+    fn leaves_closure(&self, l: LocalId) -> bool {
+        let depth = self.cx.t.local(l).depth as usize;
+        self.closures[depth..].iter().any(|mode| match mode {
+            ClosureMode::Borrow | ClosureMode::Own => true,
+            ClosureMode::Once => false,
+        })
+    }
+
+    /// The closure `e` with the body `body`. If it owns its captures, it
+    /// takes them where it is written, so those are moves too.
+    fn closure(&mut self, e: ExprId, body: ExprId) {
+        let Some(info) = self.cx.t.closures.get(&e) else {
+            return;
+        };
+        let mode = info.mode;
+        let mut reported = false;
+        for c in info.captures.clone() {
+            match (mode, c.by) {
+                (ClosureMode::Own, CaptureBy::Move) => reported |= self.taken(c),
+                (ClosureMode::Own | ClosureMode::Borrow | ClosureMode::Once, _) => {}
+            }
+        }
+        // What the body does with the variable is about the same mistake.
+        if reported {
+            return;
+        }
+        self.closures.push(mode);
+        self.consumed(body);
+        self.closures.pop();
+    }
+
+    /// The capture `c` is moved into a new closure: E0311 out of a closure
+    /// around it that can run again, and E0307 in a guard. Returns true if
+    /// it reported an error.
+    fn taken(&mut self, c: Capture) -> bool {
+        let local = self.cx.t.local(c.local);
+        let name = self.cx.name(local.name).to_string();
+        let ty = local.ty;
+        let copy = self.cx.t.tcx.is_copy(ty);
+        let d = if self.leaves_closure(c.local) {
+            let label = if copy {
+                format!("the inner closure changes `{name}`, so it takes it")
+            } else {
+                format!("the inner closure takes `{name}`")
+            };
+            let hint = match copy {
+                true => {
+                    format!("give the inner closure a variable of its own: `var {name} = {name}`")
+                }
+                false => format!(
+                    "give the inner closure a copy, made before it: `let {name} = {name}.clone()`"
+                ),
+            };
+            let d = moved_from_closure(&name).primary(c.span, label);
+            let d = if self.cx.t.tcx.holds_fn(ty) {
+                d
+            } else {
+                d.hint(hint)
+            };
+            self.cx.with_clone_help(d, ty)
+        } else if self.guard.contains(&c.local) {
+            Diagnostic::error("E0307", format!("cannot move `{name}` in a match guard"))
+                .primary(c.span, format!("the closure takes `{name}`"))
+                .note("if the guard fails, the value is still needed by the arms after it")
+        } else {
+            return false;
+        };
+        self.cx.err(d);
+        true
+    }
+
     /// The arguments of a call that takes them as `how` says.
     fn args(&mut self, args: &[ExprId], how: ArgUse) {
         for &a in args {
@@ -939,6 +1105,14 @@ impl MoveCheck<'_, '_> {
             self.pat_bindings(s);
         }
     }
+}
+
+/// E0311 for a move of the variable `name` out of a closure that captured
+/// it. The next run would find it gone.
+fn moved_from_closure(name: &str) -> Diagnostic {
+    let msg = format!("cannot move `{name}` out of a closure that can run more than once");
+    Diagnostic::error("E0311", msg)
+        .note("the closure keeps what it captures, and needs it when it runs again")
 }
 
 /// The hint for a move out of `text`, which is behind a `&mut`

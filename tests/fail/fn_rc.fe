@@ -1,0 +1,21 @@
+// Functions in an `Rc`. One that may change what it holds can't be called
+// there, as another owner could be calling it already.
+type Counter struct { step: mut fn(int) -> int, name: String }
+
+fn double(x: int) -> int { x * 2 }
+fn run(f: &fn(int) -> int) -> int { f(1) }
+fn run_mut(f: &mut fn(int) -> int) -> int { f(1) }
+
+fn stored(f: &fn(int) -> int) { let r = Rc.new(f) } // error: E0310 @ 9
+fn stored_mut(f: &mut fn(int) -> int) { let r = Rc.new(f) } // error: E0310 @ 10
+fn called(r: Rc[mut fn(int) -> int]) { r(1); } // error: E0302 @ 11
+fn deref_called(r: &Rc[mut fn(int) -> int]) { (*r)(1); } // error: E0302 @ 12
+fn field(r: Rc[Counter]) { r.step(1); } // error: E0302 @ 13
+fn passed(r: Rc[mut fn(int) -> int]) { run(&r); } // error: E0202 @ 14
+fn passed_mut(r: Rc[mut fn(int) -> int]) { run_mut(&r); } // error: E0202 @ 15
+fn as_mut(r: Rc[mut fn(int) -> int]) { var r = r; run_mut(&mut r); } // error: E0202 @ 16
+fn moved(r: Rc[fn(int) -> int]) { let f = *r } // error: E0305 @ 17
+fn moved_field(r: Rc[Counter]) { let f = r.step } // error: E0305 @ 18
+fn copied(r: Rc[Counter]) { let c = (*r).clone() } // error: E0241 @ 19
+
+fn main() {}

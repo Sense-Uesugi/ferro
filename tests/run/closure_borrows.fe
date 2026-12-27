@@ -1,0 +1,124 @@
+// Closures that are passed straight to a call and borrow what they use:
+// they read and change the variables around them.
+type Buffer struct { items: Vec[int], total: int, scale: int }
+type Point struct { x: int, name: String }
+
+fn each[T](v: &Vec[T], f: &mut fn(&T)) { for x in v { f(x) } }
+fn map[T, U](v: &Vec[T], f: &mut fn(&T) -> U) -> Vec[U] {
+    var out: Vec[U] = Vec.new()
+    for x in v { out.push(f(x)) }
+    out
+}
+fn any(v: &Vec[int], f: &fn(&int) -> bool) -> bool {
+    for x in v { if f(x) { return true } }
+    false
+}
+fn update(v: &mut Vec[int], f: &mut fn(&mut int)) { for x in v { f(x) } }
+fn run(f: &mut fn()) { f() }
+fn twice(f: &fn(int) -> int, x: int) -> int { f(f(x)) }
+fn both(f: &fn() -> int, g: &fn() -> int) -> int { f() * g() }
+fn set(n: &mut int, to: int) { *n = to }
+
+impl Buffer {
+    // Different fields: `items` is read while `total` changes.
+    fn sum(&mut self) { each(&self.items, fn(x) { self.total += *x * self.scale }) }
+    fn scaled(&self) -> Vec[int] { map(&self.items, fn(x) => *x * self.scale) }
+    fn count(self) -> int {
+        var n = 0
+        run(fn() { n = self.items.len() })
+        n
+    }
+}
+
+fn param(p: &mut Point, by: &int) {
+    run(fn() {
+        p.x += *by
+        p.name.push('!')
+    })
+    run(fn() { p.x *= 2 })
+}
+
+// The functions that it is given, called in a closure of its own.
+fn passed_on(f: &mut fn(int), g: &fn(int) -> int) {
+    run(fn() { f(g(1)) })
+    let v = vec[2, 3]
+    each(&v, fn(x) => f(g(*x)))
+}
+
+fn main() {
+    var b = Buffer { items: vec[1, 2, 3], total: 0, scale: 10 }
+    b.sum()
+    println("{} {:?}", b.total, b.scaled())
+    println("{}", b.count())
+
+    // Numbers, strings, vectors, tuples and options, changed from inside.
+    var n = 1
+    var s = "a"
+    var v = vec[1]
+    var t = (1, "t")
+    var o = Some("old")
+    run(fn() {
+        n += 1
+        s = s + "b"
+        s.push('c')
+        v.push(n)
+        v[0] = 7
+        t.0 = n
+        t.1 = "u"
+        o = None
+        set(&mut n, 9)
+    })
+    println("{} {} {:?} {:?} {:?}", n, s, v, t, o)
+
+    let k = 5
+    println("{} {}", twice(fn(x) => x * k, 2), both(fn() => n, fn() => n + k))
+    println("{} {}", any(&v, fn(x) => *x == k), any(&v, fn(x) => *x == n - 2))
+    update(&mut v, fn(x) { *x += k })
+    println("{:?}", v)
+
+    var p = Point { x: 1, name: "p" }
+    param(&mut p, &3)
+    println("{:?}", p)
+    passed_on(fn(x) { n += x }, fn(x) => x * 100 + k)
+    println("{}", n)
+
+    // One closure in another, three deep.
+    let grid = vec[vec[1, 2], vec[3]]
+    var seen: Vec[int] = Vec.new()
+    each(&grid, fn(row) {
+        let base = seen.len()
+        each(row, fn(x) { run(fn() { seen.push(*x + base * 10) }) })
+    })
+    println("{:?}", seen)
+
+    // In loops, arms and conditions.
+    for i in 0..3 { run(fn() { n += i }) }
+    match &mut o { Some(s) => {}, None => run(fn() { n = 0 }) }
+    o = Some("new")
+    match &mut o { Some(s) => run(fn() { s.push_str(&" text") }), None => {} }
+    if let Some(s) = &o { run(fn() { println("{} {}", s, n) }) }
+    while any(&v, fn(x) => *x < 15) { update(&mut v, fn(x) { *x += 1 }) }
+    println("{:?}", v)
+
+    // The closure can move what is its own.
+    let words = map(&vec["x", "y"], fn(w) {
+        let mine = *w + "-"
+        let (word, n) = (mine, w.len())
+        word
+    })
+    println("{:?}", words)
+}
+
+// expect:
+// 60 [10, 20, 30]
+// 3
+// 9 abc [7, 2] (2, "u") None
+// 50 126
+// false true
+// [12, 7]
+// Point { x: 8, name: "p!" }
+// 624
+// [1, 2, 23]
+// new text 0
+// [20, 15]
+// ["x-", "y-"]

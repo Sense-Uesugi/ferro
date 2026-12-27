@@ -175,6 +175,13 @@ pub enum TypeExprKind {
     Ref(bool, Box<TypeExpr>),
     /// `Name[A, B]`: a type with type arguments, such as `Box[Node]`.
     Generic(Ident, Vec<TypeExpr>),
+    /// `fn(A) -> B`, or `mut fn(A) -> B` (`mutable`): a function. `&fn(A)`
+    /// and `&mut fn(A)` are a `Ref` of one that isn't `mutable`.
+    Fn {
+        mutable: bool,
+        params: Vec<TypeExpr>,
+        ret: Option<Box<TypeExpr>>,
+    },
     /// `dyn Trait`
     Dyn(Ident),
 }
@@ -314,8 +321,11 @@ pub enum ExprKind {
     /// expressions stay expressions: `Vec[int]` is an `Index`, `&T` a `Ref`,
     /// `(A, B)` a `Tuple` and `()` is `Unit`.
     TypeArgs(ExprId, Vec<ExprId>),
-    /// A type argument that can't be an expression, such as `dyn Shape`.
+    /// A type argument that can't be an expression, such as `dyn Shape`, or
+    /// `fn(int) -> int` in `f[fn(int) -> int]`.
     Type(TypeExpr),
+    /// `fn(x) => x + 1` or `fn(x: int) -> int { x + 1 }`
+    Closure(Closure),
     /// `vec[a, b, c]`: a new vector holding the elements.
     VecLit(Vec<ExprId>),
     /// `if cond { then } else <else>` where `else` is a `Block` or `If` expr.
@@ -336,6 +346,26 @@ pub enum ExprKind {
     Return(Option<ExprId>),
     /// Placeholder produced after a parse error.
     Error,
+}
+
+/// A function without a name. Types may be left out where the place it is
+/// used in tells them.
+#[derive(Debug)]
+pub struct Closure {
+    pub params: Vec<ClosureParam>,
+    /// Only written before a body in braces.
+    pub ret: Option<TypeExpr>,
+    /// What stands after `=>`, or a `Block`.
+    pub body: ExprId,
+}
+
+#[derive(Debug)]
+pub struct ClosureParam {
+    /// `None` for `_`.
+    pub name: Option<Ident>,
+    pub ty: Option<TypeExpr>,
+    /// The name or `_`.
+    pub span: Span,
 }
 
 /// What a `for` loop iterates over.

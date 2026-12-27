@@ -34,6 +34,7 @@ pub fn parse(file: &SourceFile, interner: &mut Interner, diags: &mut Diagnostics
         trait_sym,
         dyn_sym,
         no_struct_lit: false,
+        in_brackets: false,
     }
     .parse_module()
 }
@@ -59,6 +60,9 @@ struct Parser<'a> {
     /// Set while parsing the condition of `if`/`while`, where `x {` starts
     /// the body rather than a struct literal (as in Rust).
     no_struct_lit: bool,
+    /// Set while parsing the brackets of `f[..]`, where `fn(int)` is a type
+    /// argument.
+    in_brackets: bool,
 }
 
 impl Parser<'_> {
@@ -169,14 +173,22 @@ impl Parser<'_> {
         }
     }
 
+    /// True at the `fn` of a declaration. `fn(` starts a closure or a
+    /// function type, where recovery must not go on with an item.
+    fn at_fn_decl(&self) -> bool {
+        self.at(&TokenKind::Fn) && self.peek_at(1) != &TokenKind::LParen
+    }
+
     /// Skip to the next item keyword (`fn`, `type`, `impl`, `trait`) or end
     /// of file.
     fn recover_item(&mut self) {
         self.bump();
-        while !matches!(
-            self.peek(),
-            TokenKind::Fn | TokenKind::Type | TokenKind::Impl | TokenKind::Eof
-        ) && !self.at_name_after(self.trait_sym)
+        while !self.at_fn_decl()
+            && !matches!(
+                self.peek(),
+                TokenKind::Type | TokenKind::Impl | TokenKind::Eof
+            )
+            && !self.at_name_after(self.trait_sym)
         {
             self.bump();
         }
@@ -236,7 +248,7 @@ impl Parser<'_> {
         if self.pos < close {
             self.bump();
         }
-        while self.pos < close && !self.at(&TokenKind::Fn) {
+        while self.pos < close && !self.at_fn_decl() {
             self.bump();
         }
         if self.pos > close {
@@ -366,7 +378,7 @@ impl Parser<'_> {
                 | TokenKind::Type
                 | TokenKind::Impl
                 | TokenKind::Eof
-                    if close.is_none() =>
+                    if close.is_none() && (self.at_fn_decl() || !self.at(&TokenKind::Fn)) =>
                 {
                     // The caller's recovery skips one token first. That must
                     // not be the start of the next item.
@@ -675,14 +687,12 @@ impl Parser<'_> {
         match self.closing_bracket(start + 1) {
             Some(close) => self.pos = close + 1,
             None => {
-                while !matches!(
-                    self.peek(),
-                    TokenKind::LBrace
-                        | TokenKind::Fn
-                        | TokenKind::Type
-                        | TokenKind::Impl
-                        | TokenKind::Eof
-                ) {
+                while !self.at_fn_decl()
+                    && !matches!(
+                        self.peek(),
+                        TokenKind::LBrace | TokenKind::Type | TokenKind::Impl | TokenKind::Eof
+                    )
+                {
                     self.bump();
                 }
                 if !self.at(&TokenKind::LBrace) {
@@ -727,8 +737,8 @@ impl Parser<'_> {
         })
     }
 
-    /// `mut` is not a keyword (it only appears in `&mut`), so it lexes as
-    /// an identifier.
+    /// `mut` is not a keyword (it only appears in `&mut` and `mut fn`), so
+    /// it lexes as an identifier.
     fn is_mut(&self, tok: &TokenKind) -> bool {
         matches!(tok, TokenKind::Ident(sym) if *sym == self.mut_sym)
     }
@@ -829,6 +839,8 @@ impl Parser<'_> {
                     span,
                 })
             }
+            TokenKind::Fn => self.parse_fn_type(),
+            TokenKind::Ident(_) if self.at_mut_fn() => self.parse_fn_type(),
             TokenKind::Ident(_) if self.at_name_after(self.dyn_sym) => self.parse_dyn(),
             TokenKind::Ident(sym) => {
                 let span = self.bump().span;
@@ -862,6 +874,34 @@ impl Parser<'_> {
                 None
             }
         }
+    }
+
+    /// True at the `mut` of `mut fn(..)`.
+    fn at_mut_fn(&self) -> bool {
+        self.is_mut(self.peek()) && self.peek_at(1) == &TokenKind::Fn
+    }
+
+    /// `fn(A, B) -> C` or `mut fn(A, B) -> C`.
+    fn parse_fn_type(&mut self) -> Option<TypeExpr> {
+        let start = self.peek_span();
+        let mutable = self.eat_mut();
+        self.expect(TokenKind::Fn)?;
+        let (params, _, end) = self.parse_parenthesized(Self::parse_type)?;
+        let (ret, end) = if self.eat(&TokenKind::Arrow) {
+            let ty = self.parse_type()?;
+            let end = ty.span;
+            (Some(Box::new(ty)), end)
+        } else {
+            (None, end)
+        };
+        Some(TypeExpr {
+            kind: TypeExprKind::Fn {
+                mutable,
+                params,
+                ret,
+            },
+            span: start.to(end),
+        })
     }
 
     /// `dyn Trait`
@@ -1474,6 +1514,7 @@ impl Parser<'_> {
     /// the brackets is wrong but their end is clear.
     fn parse_brackets(&mut self, base: ExprId) -> Option<ExprId> {
         let open = self.pos;
+        let in_brackets = std::mem::replace(&mut self.in_brackets, true);
         let items = self.with_struct_lits(true, |p| {
             p.parse_delimited(
                 TokenKind::LBracket,
@@ -1481,6 +1522,7 @@ impl Parser<'_> {
                 Self::parse_bracket_item,
             )
         });
+        self.in_brackets = in_brackets;
         let Some((items, trailing_comma, end)) = items else {
             return self.skip_brackets(base, open);
         };
@@ -1615,6 +1657,17 @@ impl Parser<'_> {
                 })?;
                 return Some(self.alloc(ExprKind::VecLit(elems), span.to(end)));
             }
+            TokenKind::Fn => return self.parse_closure(),
+            TokenKind::Ident(_) if self.at_mut_fn() => return self.parse_closure(),
+            TokenKind::Pipe | TokenKind::OrOr => {
+                let found = self.peek().describe();
+                self.diags.push(
+                    Diagnostic::error("E0102", format!("expected an expression, found {found}"))
+                        .primary(span, "")
+                        .hint("closures are written `fn(x) => ...`"),
+                );
+                return None;
+            }
             TokenKind::Ident(sym) => ExprKind::Name(sym),
             TokenKind::SelfValue => ExprKind::Name(self.self_value),
             TokenKind::SelfType => ExprKind::Name(self.self_type),
@@ -1675,6 +1728,91 @@ impl Parser<'_> {
             return self.parse_struct_lit(expr);
         }
         Some(expr)
+    }
+
+    /// `fn(x) => expr` or `fn(x) -> T { ... }`: a closure. In brackets,
+    /// `fn(A) -> B` may also be a type.
+    fn parse_closure(&mut self) -> Option<ExprId> {
+        let start = self.peek_span();
+        if self.in_brackets && self.at_fn_type() {
+            let ty = self.parse_fn_type()?;
+            let span = ty.span;
+            return Some(self.alloc(ExprKind::Type(ty), span));
+        }
+        // What is wrong before the parameters, with a way to put it right.
+        let hint = if self.at(&TokenKind::Fn) {
+            match *self.peek_at(1) {
+                TokenKind::Ident(_) => Some("bind a closure instead: `let helper = fn() { ... }`"),
+                _ => None,
+            }
+        } else {
+            Some("write `fn(x) => ...`: the body tells whether a closure changes something")
+        };
+        if let Some(hint) = hint {
+            let found = self.peek().describe();
+            self.diags.push(
+                Diagnostic::error("E0102", format!("expected an expression, found {found}"))
+                    .primary(start, "")
+                    .hint(hint),
+            );
+            return None;
+        }
+        self.bump();
+        let (params, _, _) = self.parse_parenthesized(Self::parse_closure_param)?;
+        let ret = if self.eat(&TokenKind::Arrow) {
+            Some(self.parse_type()?)
+        } else {
+            None
+        };
+        let body = if ret.is_none() && self.eat(&TokenKind::FatArrow) {
+            self.skip_newlines();
+            self.parse_expr()?
+        } else if self.at(&TokenKind::LBrace) {
+            let block = self.parse_block()?;
+            let span = block.span;
+            self.alloc(ExprKind::Block(block), span)
+        } else {
+            self.error_expected(match ret {
+                // `=> expr` never needs a type: the block form has one.
+                Some(_) => "`{` after the closure's result type",
+                None => "`=>` or `{` after the closure's parameters",
+            });
+            return None;
+        };
+        let span = start.to(self.span_of(body));
+        let closure = Closure { params, ret, body };
+        Some(self.alloc(ExprKind::Closure(closure), span))
+    }
+
+    /// `x`, `x: T` or `_` in a closure's parameters.
+    fn parse_closure_param(&mut self) -> Option<ClosureParam> {
+        let name = self.expect_ident("a parameter name")?;
+        let ty = if self.eat(&TokenKind::Colon) {
+            Some(self.parse_type()?)
+        } else {
+            None
+        };
+        Some(ClosureParam {
+            name: (name.sym != self.underscore).then_some(name),
+            ty,
+            span: name.span,
+        })
+    }
+
+    /// At `fn` or `mut fn` in brackets: true for a function type, false for
+    /// a closure, which has a body.
+    fn at_fn_type(&self) -> bool {
+        let open = if self.at_mut_fn() { 2 } else { 1 };
+        let Some(close) = (self.peek_at(open) == &TokenKind::LParen)
+            .then(|| self.closing_bracket(self.pos + open))
+            .flatten()
+        else {
+            return false;
+        };
+        !matches!(
+            self.tokens[close + 1].kind,
+            TokenKind::FatArrow | TokenKind::LBrace
+        )
     }
 
     /// The optional operand of `break` / `return`. Returns `Some(None)` when
@@ -1815,6 +1953,147 @@ mod tests {
             .strip_suffix(')')
             .unwrap()
             .to_string()
+    }
+
+    #[test]
+    fn function_types() {
+        assert_eq!(
+            ok(
+                "fn f(a: fn(int, &String) -> int, b: &fn(), c: &mut fn(int), d: mut fn() -> bool) {}"
+            ),
+            "(fn f (a: fn(int, &String) -> int b: &fn() c: &mut fn(int) d: mut fn() -> bool) (block))"
+        );
+        assert_eq!(
+            ok("fn f() -> fn(int) -> fn(int) -> int { g }"),
+            "(fn f () -> fn(int) -> fn(int) -> int (block => g))"
+        );
+        assert_eq!(
+            ok("type S struct {\n  f: Option[mut fn(\n    int,\n  )]\n}"),
+            "(struct S (f: Option[mut fn(int)]))"
+        );
+        assert_eq!(
+            body("let v: Vec[fn()] = vec[]"),
+            "(block (let v: Vec[fn()] (vec)))"
+        );
+    }
+
+    #[test]
+    fn function_types_as_type_arguments() {
+        assert_eq!(
+            body("id[fn(int) -> int](x)"),
+            "(block => (call (type-args id (type fn(int) -> int)) x))"
+        );
+        assert_eq!(
+            body("pair[mut fn(), &fn(int)](x, y)"),
+            "(block => (call (type-args pair (type mut fn()) (& (type fn(int)))) x y))"
+        );
+        assert_eq!(
+            body("Vec[(fn(), int)].new()"),
+            "(block => (method (index Vec (tuple (type fn()) int)) new))"
+        );
+        // A closure has a body.
+        assert_eq!(
+            body("v[fn(x) => x]"),
+            "(block => (index v (closure (x) x)))"
+        );
+        assert_eq!(
+            body("v[fn(x) { x }]"),
+            "(block => (index v (closure (x) (block => x))))"
+        );
+    }
+
+    #[test]
+    fn closures() {
+        assert_eq!(body("fn(x) => x + n"), "(block => (closure (x) (+ x n)))");
+        assert_eq!(body("fn() => n += 1"), "(block => (closure () (+= n 1)))");
+        assert_eq!(
+            body("f(fn(x, _) => g(x), 1)"),
+            "(block => (call f (closure (x _) (call g x)) 1))"
+        );
+        assert_eq!(body("fn(x) =>\n  x"), "(block => (closure (x) x))");
+        assert_eq!(
+            body("let f = fn(s: &String, _: int) -> int {\n  s.len()\n}\nf(t)"),
+            "(block (let f (closure (s: &String _: int) -> int (block => (method s len)))) => (call f t))"
+        );
+        assert_eq!(
+            body("fn(x) => fn(y) => x + y"),
+            "(block => (closure (x) (closure (y) (+ x y))))"
+        );
+        // The body reaches as far as an expression does.
+        assert_eq!(
+            body("fn(x) => x == 1 && y(2)"),
+            "(block => (closure (x) (&& (== x 1) (call y 2))))"
+        );
+        assert_eq!(
+            body("fn(x) { x }(3)"),
+            "(block => (call (closure (x) (block => x)) 3))"
+        );
+        assert_eq!(
+            body("v.map(fn(x) => P { x: x }).len()"),
+            "(block => (method (method v map (closure (x) (struct-lit P (x x)))) len))"
+        );
+    }
+
+    #[test]
+    fn closure_errors() {
+        let hint = |src: &str| {
+            let file = SourceFile::new("test.fe", format!("fn f() {{\n{src}\n}}\nfn g() {{}}"));
+            let mut interner = Interner::new();
+            let mut diags = Diagnostics::new();
+            let module = parse(&file, &mut interner, &mut diags);
+            assert_eq!(module.items.len(), 2, "{src}");
+            let diags = diags.into_vec();
+            assert_eq!(diags.len(), 1, "{src}: {diags:?}");
+            (
+                diags[0].code,
+                diags[0].message.clone(),
+                diags[0].hints.join(""),
+            )
+        };
+        for src in ["let h = |x| x + 1", "g(|| 1)", "g(|x: int| {\n  x\n})"] {
+            let (code, _, hint) = hint(src);
+            assert_eq!(code, "E0102");
+            assert_eq!(hint, "closures are written `fn(x) => ...`");
+        }
+        let (code, _, h) = hint("fn helper(x: int) -> int {\n  x\n}");
+        assert_eq!(code, "E0102");
+        assert_eq!(h, "bind a closure instead: `let helper = fn() { ... }`");
+        let (code, _, h) = hint("let c = mut fn(x) => n += x");
+        assert_eq!(code, "E0102");
+        assert!(h.contains("write `fn(x) => ...`"));
+        for (src, message) in [
+            (
+                "let h = fn(x) x + 1",
+                "expected `=>` or `{` after the closure's parameters, found",
+            ),
+            (
+                "let h = fn(x) -> int => x",
+                "expected `{` after the closure's result type, found",
+            ),
+            ("let h = fn(x y) {\n  x\n}", "expected `)`, found"),
+            ("let h = fn(1) => 2", "expected a parameter name, found"),
+            (
+                "let h = fn(int)",
+                "expected `=>` or `{` after the closure's parameters, found",
+            ),
+        ] {
+            let (_, got, _) = hint(src);
+            assert!(got.starts_with(message), "{src}: {got}");
+        }
+    }
+
+    /// Recovery goes on at the next declaration, not at a `fn` in the code
+    /// that is skipped.
+    #[test]
+    fn recovery_skips_closures_and_function_types() {
+        let (dump, codes) = parse_str("fn a(x) { g(fn(y) => y) }\nfn b() {}");
+        assert_eq!((dump.as_str(), codes), ("(fn b () (block))", vec!["E0101"]));
+        let (dump, codes) = parse_str("type A strct { f: fn(int) -> int }\nfn b() {}");
+        assert_eq!((dump.as_str(), codes), ("(fn b () (block))", vec!["E0101"]));
+        let (dump, codes) =
+            parse_str("impl A {\n  fn m(&self, x) { g(fn(y) => y) }\n  fn n(&self) {}\n}");
+        assert_eq!(codes, vec!["E0101"]);
+        assert_eq!(dump, "(impl A (fn n (&self) (block)))");
     }
 
     #[test]

@@ -12,11 +12,10 @@ use ferro_diag::{Diagnostic, Span};
 use ferro_syntax::ast::*;
 
 use crate::check::Checker;
-use crate::{Bound, MethodRes, Ty, TyKind, VecMethod};
+use crate::{Bound, MethodRes, Ty, TyKind, VecFn, VecMethod};
 
 /// The methods of `Vec`, for hints.
-const VEC_METHODS: &str =
-    "`len`, `is_empty`, `push`, `pop`, `insert`, `remove`, `swap`, `clear`, `contains` and `clone`";
+const VEC_METHODS: &str = "`len`, `is_empty`, `push`, `pop`, `insert`, `remove`, `swap`, `clear`, `contains`, `map`, `filter`, `retain`, `sort_by` and `clone`";
 
 impl Checker<'_> {
     /// `vec[a, b, ...]`. The element type is the expected one, if a `Vec`
@@ -104,11 +103,18 @@ impl Checker<'_> {
 
     /// `base[index]`: an element of the vector `base`, reached through any
     /// references and boxes. The index is an `int`.
-    pub(crate) fn index_expr(&mut self, e: ExprId, base: ExprId, index: ExprId) -> Ty {
+    /// `expected` counts for `id[int]`, a function with its type arguments.
+    pub(crate) fn index_expr(
+        &mut self,
+        e: ExprId,
+        base: ExprId,
+        index: ExprId,
+        expected: Option<Ty>,
+    ) -> Ty {
         if let Some((name, items)) = self.bracketed(e)
             && items.iter().all(|&i| self.looks_like_type(i))
         {
-            return self.type_args_as_value(name, self.span(e));
+            return self.bracketed_value(e, name, &items, expected);
         }
         let base_ty = self.expr(base);
         let vec_ty = self.t.tcx.auto_deref(base_ty);
@@ -152,8 +158,12 @@ impl Checker<'_> {
         vec_ty: Ty,
         name: Ident,
         args: &[ExprId],
+        expected: Option<Ty>,
     ) -> Ty {
         let method = self.name(name.sym).to_string();
+        if let Some(m) = VecFn::named(&method) {
+            return self.vec_fn(e, recv, vec_ty, m, args, expected);
+        }
         let Some(m) = VecMethod::named(&method) else {
             self.check_args_only(args);
             let msg = format!(
@@ -161,8 +171,9 @@ impl Checker<'_> {
                 self.ty_name(vec_ty)
             );
             let d = Diagnostic::error("E0225", msg).primary(name.span, "method not found");
-            let names = VecMethod::ALL.map(|m| m.name());
-            let d = self.similar_name_hint(d, name.sym, names.into_iter().chain(["clone"]));
+            let names = VecMethod::ALL.iter().map(|m| m.name());
+            let names = names.chain(VecFn::ALL.iter().map(|m| m.name()));
+            let d = self.similar_name_hint(d, name.sym, names.chain(["clone"]));
             self.err(d.hint(format!("a `Vec` has {VEC_METHODS}")));
             return Ty::ERROR;
         };
@@ -187,6 +198,56 @@ impl Checker<'_> {
         self.check_call_args(e, &format!("method `{method}`"), &params, args);
         self.t.method.insert(e, MethodRes::Vec(m));
         ret
+    }
+
+    /// The call `e` of the method `m`, which takes a function, on the vector
+    /// type `vec_ty`. `expected` is only a hint.
+    fn vec_fn(
+        &mut self,
+        e: ExprId,
+        recv: ExprId,
+        vec_ty: Ty,
+        m: VecFn,
+        args: &[ExprId],
+        expected: Option<Ty>,
+    ) -> Ty {
+        self.t.method.insert(e, MethodRes::VecFn(m));
+        let what = format!("method `{}`", m.name());
+        // The count is all that matters of the parameters.
+        if !self.check_arg_count(e, &what, &[vec_ty], args) {
+            self.check_args_only(args);
+            return Ty::ERROR;
+        }
+        if m.receiver() == ReceiverKind::RefMut {
+            self.check_mut_borrow(recv, Some(vec_ty));
+        }
+        let tcx = &mut self.t.tcx;
+        // For lowering to find.
+        tcx.intern(TyKind::Ref(m.receiver() == ReceiverKind::RefMut, vec_ty));
+        let elem = tcx.vec_elem(vec_ty).expect("a vector type");
+        // In generic code this is decided for all types at once: the
+        // function gets a `&T`, also where `T` is an `int`.
+        let param = match tcx.is_copy(elem) {
+            true => elem,
+            false => tcx.intern(TyKind::Ref(false, elem)),
+        };
+        let ret = match m {
+            VecFn::Map => expected
+                .and_then(|ty| tcx.vec_elem(ty))
+                .unwrap_or(Ty::ERROR),
+            VecFn::Filter | VecFn::Retain | VecFn::SortBy => Ty::BOOL,
+        };
+        let Some(f) = self.callback(args[0], vec![param; m.arity()], ret, false) else {
+            return Ty::ERROR;
+        };
+        if self.t.ty(args[0]) == Ty::NEVER {
+            return Ty::NEVER;
+        }
+        match m {
+            VecFn::Map => self.t.tcx.intern(TyKind::Vec(f.ret)),
+            VecFn::Filter => vec_ty,
+            VecFn::Retain | VecFn::SortBy => Ty::UNIT,
+        }
     }
 
     /// The parameter types of method `m` of `vec_ty` after the receiver,

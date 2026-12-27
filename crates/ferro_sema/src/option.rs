@@ -13,7 +13,7 @@ use ferro_syntax::ast::*;
 
 use crate::check::{Checker, Generic};
 use crate::generics::TypeRef;
-use crate::{BuiltinEnum, MethodRes, Ty};
+use crate::{BuiltinEnum, EnumFn, FnTy, MethodRes, Ty, TyCtx};
 
 impl Checker<'_> {
     /// `Some`, `None`, `Ok` or `Err` (called with `args`, or bare), where
@@ -87,6 +87,11 @@ impl Checker<'_> {
                 let d = Diagnostic::error("E0237", "type annotations needed")
                     .primary(span, format!("can't tell which `{}` this is", which.name()))
                     .hint(format!("give the value a type, e.g. {example}"));
+                let d = match (self.returns_open(), which) {
+                    (false, _) => d,
+                    (true, BuiltinEnum::Option) => d.hint("if the closure returns it, write its result type, e.g. `fn(..) -> Option[int] { ... }`"),
+                    (true, BuiltinEnum::Result) => d.hint("if the closure returns it, write its result type, e.g. `fn(..) -> Result[int, String] { ... }`"),
+                };
                 let d = self.variant_hint(d, sym);
                 self.err(d);
             }
@@ -127,30 +132,38 @@ impl Checker<'_> {
             .tcx
             .builtin_payload(ty, which.success())
             .expect("`Some` and `Ok` hold a value");
+        if self.returns_open() {
+            self.unknown_try_result(span, which, ty);
+            return value;
+        }
         let ret = self.ret_ty;
         if ret == Ty::ERROR {
             return value;
         }
-        let returns = format!("this function returns `{}`", self.ty_name(ret));
+        let closure = !self.closures.is_empty();
+        let function = if closure { "closure" } else { "function" };
+        let returns = format!("this {function} returns `{}`", self.ty_name(ret));
         if self.t.tcx.builtin_enum_of(ret) != Some(which) {
             let (exits, hint) = match which {
                 BuiltinEnum::Option => (
                     "`None`".to_string(),
-                    "make the function return an `Option`, or handle `None` here with `match` or `unwrap_or`".to_string(),
+                    format!(
+                        "make the {function} return an `Option`, or handle `None` here with `match` or `unwrap_or`"
+                    ),
                 ),
                 BuiltinEnum::Result => {
                     let err = self.t.tcx.builtin_payload(ty, BuiltinEnum::ERR).unwrap();
                     (
                         "the `Err`".to_string(),
                         format!(
-                            "make the function return a `Result[_, {}]`, or handle the error here with `match`",
+                            "make the {function} return a `Result[_, {}]`, or handle the error here with `match`",
                             self.ty_name(err)
                         ),
                     )
                 }
             };
             let msg = format!(
-                "the `?` operator on {} can only be used in a function that returns {}",
+                "the `?` operator on {} can only be used in a {function} that returns {}",
                 Generic::of(which).a_value(),
                 Generic::of(which).a_value()
             );
@@ -168,7 +181,7 @@ impl Checker<'_> {
             let ret_err = self.t.tcx.builtin_payload(ret, BuiltinEnum::ERR).unwrap();
             if err != ret_err {
                 let msg = format!(
-                    "`?` can't return an error of type `{}` from a function whose errors are `{}`",
+                    "`?` can't return an error of type `{}` from a {function} whose errors are `{}`",
                     self.ty_name(err),
                     self.ty_name(ret_err)
                 );
@@ -197,8 +210,12 @@ impl Checker<'_> {
         which: BuiltinEnum,
         name: Ident,
         args: &[ExprId],
+        expected: Option<Ty>,
     ) -> Ty {
         let method = self.name(name.sym).to_string();
+        if let Some(m) = EnumFn::named(which, &method) {
+            return self.enum_fn(e, ty, which, m, args, expected);
+        }
         let value = self
             .t
             .tcx
@@ -236,17 +253,12 @@ impl Checker<'_> {
                     self.ty_name(ty)
                 );
                 let names: &[&str] = match which {
-                    BuiltinEnum::Option => &["is_some", "is_none", "unwrap", "unwrap_or", "clone"],
-                    BuiltinEnum::Result => &[
-                        "is_ok",
-                        "is_err",
-                        "unwrap",
-                        "unwrap_or",
-                        "ok",
-                        "err",
-                        "clone",
-                    ],
+                    BuiltinEnum::Option => &["is_some", "is_none", "unwrap", "unwrap_or"],
+                    BuiltinEnum::Result => &["is_ok", "is_err", "unwrap", "unwrap_or", "ok", "err"],
                 };
+                let with_fns = EnumFn::of(which).iter().map(|m| m.name());
+                let names: Vec<&str> = names.iter().copied().chain(with_fns).collect();
+                let names = [&names[..], &["clone"]].concat();
                 let quoted: Vec<String> = names.iter().map(|n| format!("`{n}`")).collect();
                 let (last, rest) = quoted.split_last().unwrap();
                 let methods = format!("{} and {last}", rest.join(", "));
@@ -259,5 +271,90 @@ impl Checker<'_> {
         self.check_call_args(e, &format!("method `{method}`"), &params, args);
         self.t.method.insert(e, res);
         ret
+    }
+
+    /// The call `e` of the method `m`, which takes a function, on a value of
+    /// the built-in enum `ty`. `expected` is only a hint.
+    fn enum_fn(
+        &mut self,
+        e: ExprId,
+        ty: Ty,
+        which: BuiltinEnum,
+        m: EnumFn,
+        args: &[ExprId],
+        expected: Option<Ty>,
+    ) -> Ty {
+        self.t.method.insert(e, MethodRes::EnumFn(m));
+        let what = format!("method `{}`", m.name());
+        // The count is all that matters of the parameters.
+        if !self.check_arg_count(e, &what, &[ty], args) {
+            self.check_args_only(args);
+            return Ty::ERROR;
+        }
+        let tcx = &mut self.t.tcx;
+        let payload = |tcx: &TyCtx, ty, vi| tcx.builtin_payload(ty, vi);
+        let value = payload(tcx, ty, which.success()).expect("`Some` and `Ok` hold a value");
+        let error = |tcx: &TyCtx, ty| match which {
+            BuiltinEnum::Option => None,
+            BuiltinEnum::Result => payload(tcx, ty, BuiltinEnum::ERR),
+        };
+        let err = error(tcx, ty);
+        let params = payload(tcx, ty, m.called_on(which)).into_iter().collect();
+        // The same enum with other contents.
+        let with = |tcx: &mut TyCtx, value, err: Option<Ty>| match err {
+            Some(err) => tcx.result(value, err),
+            None => tcx.option(value),
+        };
+        let expected = expected.filter(|&ty| tcx.builtin_enum_of(ty) == Some(which));
+        let wanted = |tcx: &TyCtx, vi| expected.and_then(|ty| payload(tcx, ty, vi));
+        let ret = match m {
+            EnumFn::Map => wanted(tcx, which.success()).unwrap_or(Ty::ERROR),
+            EnumFn::MapErr => wanted(tcx, BuiltinEnum::ERR).unwrap_or(Ty::ERROR),
+            EnumFn::AndThen => {
+                let value = wanted(tcx, which.success()).unwrap_or(Ty::ERROR);
+                with(tcx, value, err)
+            }
+            EnumFn::UnwrapOrElse => value,
+        };
+        let Some(f) = self.callback(args[0], params, ret, true) else {
+            return Ty::ERROR;
+        };
+        if self.t.ty(args[0]) == Ty::NEVER {
+            return Ty::NEVER;
+        }
+        let tcx = &mut self.t.tcx;
+        match m {
+            EnumFn::Map => with(tcx, f.ret, err),
+            EnumFn::MapErr => with(tcx, value, Some(f.ret)),
+            EnumFn::UnwrapOrElse => value,
+            EnumFn::AndThen => {
+                let new = payload(tcx, f.ret, which.success());
+                let same = tcx.builtin_enum_of(f.ret) == Some(which) && error(tcx, f.ret) == err;
+                if !same {
+                    self.not_and_then(args[0], which, f, ret);
+                    return Ty::ERROR;
+                }
+                with(tcx, new.expect("`Some` and `Ok` hold a value"), err)
+            }
+        }
+    }
+
+    /// E0202 for the argument `a` of `and_then`: it is a function like `f`,
+    /// and its result isn't a `ret`.
+    fn not_and_then(&mut self, a: ExprId, which: BuiltinEnum, f: FnTy, ret: Ty) {
+        let wanted = self.t.tcx.intern_fn(FnTy { ret, ..f.clone() });
+        let hint = match self.t.tcx.builtin_enum_of(f.ret) {
+            None => format!(
+                "`map` takes a function that returns the value itself; `and_then` takes one that returns {}",
+                Generic::of(which).a_value()
+            ),
+            Some(found) if found == which => {
+                "`and_then` returns an error as it is: error types are never converted".to_string()
+            }
+            Some(_) => format!("the function must return {}", Generic::of(which).a_value()),
+        };
+        let outer = std::mem::replace(&mut self.open_types, true);
+        self.mismatch(self.t.ty(a), wanted, self.span(a), Some(hint));
+        self.open_types = outer;
     }
 }

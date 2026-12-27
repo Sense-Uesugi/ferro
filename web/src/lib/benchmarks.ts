@@ -19,6 +19,7 @@ const PROGRAMS: Record<string, { title: string; about: string }> = {
   matmul: { title: 'Matrix multiply', about: 'Vectors of vectors of floats' },
   fannkuch: { title: 'Fannkuch', about: 'Integers and vector indexing' },
   trees: { title: 'Binary trees', about: 'Allocating and freeing small nodes' },
+  sort: { title: 'Sorting', about: 'Numbers and records, with a comparison function' },
   text: { title: 'Text parsing', about: 'Splitting lines and reading numbers' },
 };
 

@@ -1,0 +1,67 @@
+// Closures that try to reach something while it is in use, or to
+// outlive what they borrow.
+type R struct { n: int, go: mut fn(&R) }
+type Bus struct { items: Vec[int], hs: Vec[mut fn(&mut Bus)] }
+type Holder struct { f: mut fn() -> int }
+
+fn call(f: &mut fn() -> int) -> int { f() }
+fn with(v: &mut Vec[int], f: &mut fn(&mut Vec[int])) { f(v) }
+fn each(v: &Vec[int], f: &mut fn(&int)) {}
+fn map[T, U](v: &Vec[T], f: &mut fn(&T) -> U) -> Vec[U] { Vec.new() }
+fn exchange[T](a: &mut T, b: &mut T) { std.mem.swap(a, b) }
+
+// A function that is running is called, replaced or dropped.
+fn calls_itself() -> R { R { n: 1, go: fn(r) { r.go(r) } } } // error: E0302 @ 14:48
+// error: E0303 @ 14:48
+fn changes_itself(r: R) { var r = r
+    r.go(&r) } // error: E0303 @ 17
+fn bus(b: Bus) { var b = b
+    for h in &mut b.hs { h(&mut b) } } // error: E0304 @ 19
+// Fine: one call of `g` is over when the other starts, and only the closure
+// uses `h`.
+fn one_at_a_time(h: Holder, g: mut fn(int) -> int) { var h = h
+    var g = g
+    g(call(fn() { g(1) }))
+    call(fn() { h = Holder { f: fn() => 1 }
+        h.f() }); }
+fn replaced_while_running(f: mut fn(&mut fn() -> int) -> int) { var f = f
+    f(fn() { f = fn(_) => 1 // error: E0303 @ 28
+        2 }); }
+
+
+// The operands around the call that the closure is passed to.
+fn joined(w: String) { var s = w
+    let t = s + { call(fn() { s = "" // error: E0303 @ 34
+        1 })
+        "" } }
+fn appended(w: String) { var s = w
+    s += { call(fn() { s.push('a') // error: E0303 @ 38
+        1 })
+        "" } }
+fn pushed(w: Vec[int]) { var v = w
+    v.push(call(fn() { v.clear() // error: E0303 @ 42
+        1 })) }
+fn own_argument(w: Vec[int]) { var v = w
+    with(&mut v, fn(x) { x.push(v.len()) }) } // error: E0303 @ 45
+fn swapped(a: String) { var a = a
+    call(fn() { exchange(&mut a, &mut a) // error: E0303 @ 47
+        1 }); }
+
+// References that would live too long.
+fn stores_param(f: &mut fn(&mut fn(&Vec[int]))) {
+    f(fn(v) { let g = fn() => v.len() }) } // error: E0310 @ 52
+fn stores_loop(v: Vec[int]) { var fs: Vec[fn() -> int] = Vec.new()
+    for x in &v { fs.push(fn() => *x) } } // error: E0310 @ 54
+fn stores_binding(o: Option[String]) -> fn() -> int {
+    match &o { Some(s) => fn() => s.len(), None => fn() => 0 } } // error: E0310 @ 56
+fn returns_param(v: Vec[String]) { let w = map(&v, fn(s) => s) } // error: E0310 @ 57
+fn returns_function(f: &fn()) { let g = fn() => f } // error: E0310 @ 58
+// error: E0310 @ 58
+fn pushes_param(v: Vec[String]) { var kept: Vec[&String] = Vec.new() // error: E0310 @ 60
+    each(&vec[1], fn(x) { kept.push(x) }) }
+
+// Behind a `&`.
+fn shared(v: &Vec[int]) { each(&vec[1], fn(x) { v.push(*x) }) } // error: E0302 @ 64
+fn not_var(n: int) { each(&vec[1], fn(x) { n += *x }) } // error: E0208 @ 65
+
+fn main() {}

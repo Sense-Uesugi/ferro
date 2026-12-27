@@ -1,0 +1,96 @@
+// What a closure does with the variables around it counts as done by the
+// argument that it is, for as long as the call lasts (E0303), and in the
+// arms and loops around it as done where it is written (E0304, E0308).
+type Total struct { items: Vec[int], total: int, scale: int }
+type Pair struct { a: Vec[int], b: Vec[int] }
+
+fn each(v: &Vec[String], f: &mut fn(&String)) { for s in v { f(s) } }
+fn map(v: &Vec[int], f: &mut fn(&int) -> int) -> Vec[int] { Vec.new() }
+fn retain(v: &mut Vec[int], f: &fn(&int) -> bool) {}
+fn run(f: &mut fn()) { f() }
+fn both(f: &mut fn(), g: &mut fn()) { f()
+    g() }
+fn look(f: &fn() -> int, n: int) -> int { f() + n }
+fn put(n: &mut int, f: &fn() -> int) { *n = f() }
+fn own(f: fn() -> int, v: Vec[int]) {}
+fn own_two(f: mut fn(), n: &mut int) {}
+
+impl Total {
+    fn next(&mut self, x: int) -> int { self.total += x
+        self.total }
+    fn each_item(&self, f: &mut fn(&int)) {}
+    fn all(&mut self) { map(&self.items, fn(x) => self.next(*x)); } // error: E0303 @ 22
+    fn own_method(&mut self) { self.each_item(fn(x) { self.total += *x }) } // error: E0303 @ 23
+    fn grow(&mut self) { map(&self.items, fn(x) { self.items.push(*x) // error: E0303 @ 24
+        1 }); }
+    // Only different fields: accepted.
+    fn fine(&mut self) { map(&self.items, fn(x) { self.total += *x * self.scale
+        1 }); }
+}
+
+// The function would add to the vector while the call reads it.
+fn grows(w: Vec[int]) { var v = w
+    map(&v, fn(x) { v.push(*x) // error: E0303 @ 33
+        *x }); }
+fn reads(w: Vec[int]) { var v = w
+    retain(&mut v, fn(x) => v.len() > *x) } // error: E0303 @ 36
+fn clears(w: Vec[String]) { var v = w
+    each(&v, fn(s) { v.clear() // error: E0303 @ 38
+        println("{}", s) }) }
+
+// A closure that runs while it is running.
+fn outer(f: &mut fn(&mut fn())) { helper(f, fn() => f(fn() {})) } // error: E0303 @ 42
+fn helper(a: &mut fn(&mut fn()), b: &mut fn()) { a(b) }
+fn itself(f: &mut fn(&mut fn())) { f(fn() { f(fn() {}) }) } // error: E0303 @ 44
+
+fn two(w: String) { var s = w
+    both(fn() { s = "a" }, fn() { println("{}", s) }) } // error: E0303 @ 47
+fn two_reads(s: String) { both(fn() { println("{}", s) }, fn() { println("{}", s) }) }
+fn numbers() { var n = 1
+    both(fn() { n += 1 }, fn() { n = n + 1 }) // error: E0303 @ 50
+    look(fn() => n, { n = 2 // error: E0303 @ 51
+        n });
+    put(&mut n, fn() => n) // error: E0303 @ 53
+    look(fn() => n, n); }
+fn number_after() { var n = 1
+    both(fn() { n += 1 }, { println("{}", n) // error: E0303 @ 56
+        fn() {} }) } // error: E0310 @ 57
+fn moved(v: Vec[int]) { own(fn() => v.len(), v) }
+fn moved_later(v: Vec[int]) { own({ v
+        fn() => 1 }, v) }
+fn moved_first(v: Vec[int], f: &fn(Vec[int], &fn() -> int)) { f(v, fn() => v.len()) } // error: E0303 @ 61
+fn taken() { var n = 1
+    own_two(fn() { n += 1 }, &mut n) } // error: E0303 @ 63
+fn whole(p: Pair) { var p = p
+    map(&p.a, fn(x) { p = Pair { a: Vec.new(), b: Vec.new() } // error: E0303 @ 65
+        *x });
+    map(&p.a, fn(x) { p.b.push(*x)
+        *x }); }
+
+// A closure in a closure.
+fn nested(x: Vec[int], y: Vec[int]) { var a = x
+    map(&a, fn(x) { map(&y, fn(z) { a.push(1) // error: E0303 @ 72
+            1 });
+        1 }); }
+fn nested_owner(x: Vec[int]) { var a = x
+    map(&a, fn(x) { let f = fn() => a.len() // error: E0303 @ 76:37
+// error: E0311 @ 76:37
+        f() }); }
+
+// In arms, loops and guards.
+fn arm(x: Option[String]) { var o = x
+    match &mut o { Some(s) => run(fn() { o = None // error: E0304 @ 82
+        println("{}", s) }), None => {} } }
+fn arm_take(x: Option[Vec[int]]) { let o = x
+    match &o { Some(s) => { let f = fn() => o.is_some() }, None => {} } } // error: E0304 @ 85
+fn if_let(x: Option[String]) { var o = x
+    if let Some(s) = &o { run(fn() { o = None }) } } // error: E0304 @ 87
+fn in_loop(w: Vec[int]) { var v = w
+    for x in &v { run(fn() { v.push(*x) }) } } // error: E0304 @ 89
+fn counted(n: Option[int]) { var n = n
+    match &mut n { Some(x) => { let f = fn() { n = None } }, None => {} } }
+fn guard(b: Option[Box[int]]) { var b = b
+    match b { Some(x) if map(&vec[1], fn(n) { b = None // error: E0308 @ 93
+        1 }).len() == 1 => {}, _ => {} } }
+
+fn main() {}

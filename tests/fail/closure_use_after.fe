@@ -1,0 +1,64 @@
+// A closure that is stored takes what it captures: using that later is
+// E0301. Also a number, if the closure changes it.
+type P struct { n: int, s: String }
+
+fn run(f: &fn()) { f() }
+fn own(f: fn() -> int, v: Vec[int]) {}
+fn keep(f: fn() -> int) {}
+
+fn attack(w: Vec[int]) { var v = w
+    let f = fn() => v.len()
+    v.push(1) // error: E0301 @ 11
+    f(); }
+fn field(p: P) { let f = fn() => p.n
+    println("{}", p.s) } // error: E0301 @ 14
+fn number() { var total = 0
+    var add = fn(x: int) { total += x }
+    add(5)
+    println("{}", total) } // error: E0301 @ 18
+fn read_number() { let n = 1
+    let f = fn() => n
+    println("{} {}", n, f()) }
+fn arguments(v: Vec[int]) { own(fn() => v.len(), v) } // error: E0301 @ 22
+fn earlier(v: Vec[int]) { own({ keep(fn() => v.len())
+        fn() => 1 }, v) } // error: E0301 @ 24
+fn in_loop(s: String) { for i in 0..3 { keep(fn() => s.len()) } } // error: E0301 @ 25
+fn in_loop_number() { var n = 0
+    while n < 3 { let f = fn() { n += 1 } } } // error: E0301 @ 27
+fn borrowed_later(s: String) { keep(fn() => s.len())
+    run(fn() { println("{}", s) }) } // error: E0301 @ 29
+fn moved_before(s: String) { let t = s
+    run(fn() { println("{}", s) }) } // error: E0301 @ 31
+fn taken_later(s: String) { let t = s
+    keep(fn() => s.len()) } // error: E0301 @ 33
+fn on_one_path(s: String, b: bool) { if b { keep(fn() => s.len()) }
+    println("{}", s) } // error: E0301 @ 35
+fn twice(s: String) { let f = fn() => s.len()
+    let g = fn() => s.len() } // error: E0301 @ 37
+fn in_a_body() { let f = fn(s: String) { let t = s
+        println("{}", s) } } // error: E0301 @ 39
+fn function(f: fn() -> int) { let g = fn() => f() + 1
+    f(); } // error: E0301 @ 41
+fn own_copy(n: int) { var m = n
+    let f = fn() { m = 2 }
+    println("{}", n) }
+fn again(s: String) { var s = s
+    keep(fn() => s.len())
+    s = "new"
+    println("{}", s) }
+
+// A closure that is called at most once takes what it gives away, whether
+// or not it is called. What it only uses it borrows.
+fn given_away(o: Option[String]) { let name = "x"
+    let t = o.unwrap_or_else(fn() => name)
+    println("{} {}", t, name) } // error: E0301 @ 54
+fn passed_on(o: Option[int], v: Vec[int]) { o.map(fn(x) { let w = v; x })
+    v.len(); } // error: E0301 @ 56
+fn twice_inside(o: Option[int], s: String) {
+    o.map(fn(_) { let t = s; let u = s }); } // error: E0301 @ 58
+fn used_only(o: Option[int], s: String) { o.map(fn(x) => s.len() + x)
+    println("{}", s) }
+fn receiver_moved(o: Option[int]) { o.map(fn(x) => x)
+    o.is_some(); } // error: E0301 @ 62
+
+fn main() {}

@@ -1,0 +1,91 @@
+// `return` and `?` in a closure leave the closure, and drop what is its
+// own there. What it captured stays.
+type Bad enum { Empty, Long(len: int) }
+
+fn all(v: &Vec[String], f: &mut fn(&String) -> Result[int, String]) -> Result[int, String] {
+    var sum = 0
+    for s in v { sum += f(s)? }
+    Ok(sum)
+}
+fn first(v: &Vec[String], f: &fn(&String) -> bool) -> Option[String] {
+    for s in v { if f(s) { return Some(s.clone()) } }
+    None
+}
+fn run(f: &mut fn()) { f() }
+
+fn check(word: &String, seen: &mut Vec[String], limit: int) -> Result[int, Bad] {
+    var result: Result[int, Bad] = Ok(0)
+    run(fn() {
+        let copy = word.clone()
+        if copy.is_empty() {
+            result = Err(Bad.Empty)
+            return
+        }
+        seen.push(copy)
+        if word.len() > limit {
+            result = Err(Bad.Long(word.len()))
+            return
+        }
+        result = Ok(word.len())
+    })
+    result
+}
+
+// The closure is dropped on each way out, called or not.
+fn ways_out(n: int, s: String) -> Option[int] {
+    let t = s + "!"
+    let f = fn() => t.len()
+    if n == 0 { return None }
+    let g = fn(o: Option[int]) -> Option[int] {
+        let held = vec[f(), n]
+        let x = o?
+        Some(x + held[0])
+    }
+    let r = g(if n == 1 { None } else { Some(n) })?
+    for i in 0..3 {
+        let label = s + "?"
+        let h = fn(x: int) -> Option[int] { if x > label.len() { None } else { Some(x) } }
+        if i == 1 { break }
+        h(n + i)?;
+    }
+    Some(r)
+}
+
+fn main() {
+    let words = vec["ab", "cde", "", "f"]
+    var log: Vec[String] = Vec.new()
+    let r = all(&words, fn(s) {
+        let note = "saw " + *s
+        log.push(note)
+        if s.is_empty() { return Err("empty after " + log[log.len() - 2]) }
+        Ok(s.len())
+    })
+    println("{:?} {:?}", r, log)
+    println("{:?} {:?}", first(&words, fn(s) => s.len() == 3), first(&words, fn(s) {
+        for c in &s.chars() { if *c == 'z' { return true } }
+        false
+    }))
+    var seen: Vec[String] = Vec.new()
+    for w in &words { println("{:?}", check(w, &mut seen, 2)) }
+    println("{:?}", seen)
+    for n in 0..3 { println("{:?}", ways_out(n, "s")) }
+    let table = vec[1, 2, 3]
+    let at = fn(i: int) => table[i]
+    println("{}", at(2))
+    println("{}", at(3))
+}
+
+// expect:
+// Err("empty after saw cde") ["saw ab", "saw cde", "saw "]
+// Some("cde") None
+// Ok(2)
+// Err(Long(3))
+// Err(Empty)
+// Ok(1)
+// ["ab", "cde", "f"]
+// None
+// None
+// Some(4)
+// 3
+// expect-exit: 101
+// expect-stderr: panic at closure_exits.fe:73:28: index out of bounds: the len is 3 but the index is 3
