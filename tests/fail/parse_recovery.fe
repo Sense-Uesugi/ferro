@@ -1,0 +1,45 @@
+// One mistake in the syntax is one error: what comes after it is still read
+// as it was meant.
+type Point struct {
+    x: int
+    y: int
+}
+
+type Test struct { p: Point, n: int }
+
+impl Test {
+    fn new() -> Test {
+        Test {
+            p: Point { x: 1
+                y: 2 }
+            n: 3,
+        }
+    }
+
+    fn last(&self) -> Option[int] {
+        vec[(1, 2)].pop().map(fn((_, b)) => b)
+    }
+
+    fn drain(v: Vec[Vec[int]]) -> int {
+        var v = v
+        while let Some(var inner) = v.pop() { inner.clear() }
+        0
+    }
+
+    fn total(&self) -> int { self.n + self.p.x + self.p.y }
+}
+
+fn main() {
+    let p = Point { x: 1, y: }
+    let n: int = 1 2
+    let t = Test.new()
+    println("{} {:?}", t.total(), t.last())
+    println("{}", p.x + n)
+}
+
+// error: E0101 @ 13:28
+// error: E0101 @ 14:23
+// error: E0101 @ 20:34
+// error: E0101 @ 25:24
+// error: E0102 @ 33:30
+// error: E0101 @ 34:20

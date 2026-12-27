@@ -2,9 +2,8 @@
 // used, and prints the most common words.
 //
 // Shows `read_file` and its errors, `split_whitespace` and `chars`, a
-// `Vec` of `(String, int)` pairs searched one by one, `for` loops over
-// ranges and vectors, changing vector elements through `&mut`, and
-// `Option`.
+// generic hash map with closures that change its values in place, sorting
+// with `sort_by`, `for` loops over ranges and vectors, and `Option`.
 //
 // Run it from the repository root. It asks on standard error which file
 // to count: press Enter (or give no input) for the sample text in
@@ -25,15 +24,105 @@ fn normalize(word: &String) -> String {
     out
 }
 
-// Counts one use of `word`: adds 1 to its entry, or adds an entry.
-fn count(counts: &mut Vec[(String, int)], word: String) {
-    for entry in counts {
-        if entry.0 == word {
-            entry.1 += 1
-            return
+// The hash map of `examples/hashmap.fe`, with the methods that this program
+// needs. Packages will make the copy unnecessary.
+
+type Entry[K, V] struct {
+    hash: uint
+    key: K
+    value: V
+}
+
+// The entries are spread over buckets by the hashes of their keys. There
+// are at least as many buckets as entries, so a bucket holds one or two,
+// and looking up a key compares it with those only.
+type HashMap[K: Hash + Eq, V] struct {
+    buckets: Vec[Vec[Entry[K, V]]]
+    count: int
+}
+
+impl[K: Hash + Eq, V] HashMap[K, V] {
+    fn new() -> Self {
+        Self { buckets: vec[], count: 0 }
+    }
+
+    fn len(&self) -> int {
+        self.count
+    }
+
+    // The bucket for keys with this hash. The number of buckets is a power
+    // of two, so this takes the lowest bits of the hash.
+    fn bucket(&self, hash: uint) -> int {
+        (hash & (self.buckets.len() - 1).as_uint()).as_int()
+    }
+
+    // Where `key` is: its bucket, and its place in there. The hashes are
+    // compared first, because that is quick and most keys differ in them.
+    fn find(&self, hash: uint, key: &K) -> Option[(int, int)] {
+        if self.count == 0 {
+            return None
+        }
+        let b = self.bucket(hash)
+        for i in 0..self.buckets[b].len() {
+            if self.buckets[b][i].hash == hash && self.buckets[b][i].key == *key {
+                return Some((b, i))
+            }
+        }
+        None
+    }
+
+    // Adds an entry whose key isn't in the map yet.
+    fn add(&mut self, hash: uint, key: K, value: V) {
+        if self.count == self.buckets.len() {
+            self.grow()
+        }
+        let b = self.bucket(hash)
+        self.buckets[b].push(Entry { hash, key, value })
+        self.count += 1
+    }
+
+    // Doubles the number of buckets and moves every entry to its new one.
+    fn grow(&mut self) {
+        var old = std.mem.take(&mut self.buckets)
+        let size = if old.is_empty() { 8 } else { old.len() * 2 }
+        for _ in 0..size {
+            self.buckets.push(vec[])
+        }
+        while let Some(bucket) = old.pop() {
+            var bucket = bucket
+            while let Some(entry) = bucket.pop() {
+                let b = self.bucket(entry.hash)
+                self.buckets[b].push(entry)
+            }
         }
     }
-    counts.push((word, 1))
+
+    // Changes the value of `key` in place with `f`. A key that isn't there
+    // is added first, with the value `default`.
+    fn update(&mut self, key: K, default: V, f: &mut fn(&mut V)) {
+        let hash = key.hash()
+        match self.find(hash, &key) {
+            Some((b, i)) => f(&mut self.buckets[b][i].value)
+            None => {
+                var value = default
+                f(&mut value)
+                self.add(hash, key, value)
+            }
+        }
+    }
+
+    // Moves all keys and values out, in no particular order.
+    fn into_entries(self) -> Vec[(K, V)] {
+        var HashMap { buckets, .. } = self
+        var entries: Vec[(K, V)] = vec[]
+        while let Some(bucket) = buckets.pop() {
+            var bucket = bucket
+            while let Some(Entry { key, value, .. }) = bucket.pop() {
+                entries.push((key, value))
+            }
+        }
+        entries
+    }
 }
 
 // The position of `word` in `counts`, if it is there.
@@ -46,37 +135,12 @@ fn find(counts: &Vec[(String, int)], word: &String) -> Option[int] {
     None
 }
 
-// Whether `a` sorts before `b` by characters (`String` has no `<`).
-fn less(a: &String, b: &String) -> bool {
-    let x = a.chars()
-    let y = b.chars()
-    var i = 0
-    while i < x.len() && i < y.len() {
-        if x[i] != y[i] {
-            return x[i] < y[i]
-        }
-        i += 1
-    }
-    x.len() < y.len()
-}
-
 // Whether entry `a` comes first: more uses first, then alphabetical.
 fn before(a: &(String, int), b: &(String, int)) -> bool {
     if a.1 != b.1 {
         return a.1 > b.1
     }
-    less(&a.0, &b.0)
-}
-
-// Insertion sort, moving each entry down with `swap`.
-fn sort(counts: &mut Vec[(String, int)]) {
-    for i in 1..counts.len() {
-        var j = i
-        while j > 0 && before(&counts[j], &counts[j - 1]) {
-            counts.swap(j, j - 1)
-            j -= 1
-        }
-    }
+    a.0 < b.0
 }
 
 fn bar(n: int) -> String {
@@ -116,16 +180,17 @@ fn main() {
         }
     }
 
-    var counts: Vec[(String, int)] = Vec.new()
+    var uses: HashMap[String, int] = HashMap.new()
     var words = 0
     for w in &text.split_whitespace() {
         let word = normalize(w)
         if !word.is_empty() {
             words += 1
-            count(&mut counts, word)
+            uses.update(word, 0, fn(n) { *n += 1 })
         }
     }
-    sort(&mut counts)
+    var counts = uses.into_entries()
+    counts.sort_by(before)
     println("{} lines, {} words, {} distinct", count_lines(&text), words, counts.len())
 
     let top = 5

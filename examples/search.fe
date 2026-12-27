@@ -1,0 +1,249 @@
+// Finds the cheapest way from a start to a goal, for any kind of puzzle:
+// the caller says with two closures what the goal is and which steps are
+// possible. Used on a map with walls and on the riddle of the two jugs.
+//
+// Shows generic functions that take closures, `Eq`, `Hash` and `Display` for
+// types of its own, and paths that share their beginnings through `Rc`.
+//
+// Run it from the repository root:
+//
+//     ferro run examples/search.fe
+
+// A step of a path, linked to the one before. Paths that begin the same way
+// share those steps.
+type Step[S] struct {
+    state: S
+    cost: int
+    before: Option[Rc[Step[S]]]
+}
+
+// The steps from the start, in order.
+fn path[S: Clone](last: &Rc[Step[S]]) -> Vec[S] {
+    var states = match &last.before {
+        Some(before) => path(before)
+        None => vec[]
+    }
+    states.push(last.state.clone())
+    states
+}
+
+// A priority queue: `pop` returns the item with the lowest cost.
+type Queue[T] struct {
+    heap: Vec[(int, T)]
+}
+
+impl[T] Queue[T] {
+    fn new() -> Self {
+        Self { heap: vec[] }
+    }
+
+    fn push(&mut self, cost: int, item: T) {
+        self.heap.push((cost, item))
+        var i = self.heap.len() - 1
+        while i > 0 && self.heap[i].0 < self.heap[(i - 1) / 2].0 {
+            self.heap.swap(i, (i - 1) / 2)
+            i = (i - 1) / 2
+        }
+    }
+
+    fn pop(&mut self) -> Option[T] {
+        if self.heap.is_empty() {
+            return None
+        }
+        let last = self.heap.len() - 1
+        self.heap.swap(0, last)
+        let top = self.heap.pop()
+        var i = 0
+        loop {
+            var least = i
+            for child in 2 * i + 1..2 * i + 3 {
+                if child < self.heap.len() && self.heap[child].0 < self.heap[least].0 {
+                    least = child
+                }
+            }
+            if least == i {
+                break
+            }
+            self.heap.swap(i, least)
+            i = least
+        }
+        top.map(fn(pair) {
+            let (_, item) = pair
+            item
+        })
+    }
+}
+
+// A set of states in buckets by hash.
+type Set[S: Hash + Eq] struct {
+    buckets: Vec[Vec[S]]
+}
+
+impl[S: Hash + Eq] Set[S] {
+    fn new() -> Self {
+        var buckets: Vec[Vec[S]] = vec[]
+        for _ in 0..64 {
+            buckets.push(vec[])
+        }
+        Self { buckets }
+    }
+
+    // Whether `s` is new.
+    fn add(&mut self, s: S) -> bool {
+        let b = (s.hash() % 64).as_int()
+        if self.buckets[b].contains(&s) {
+            return false
+        }
+        self.buckets[b].push(s)
+        true
+    }
+}
+
+type Found[S] struct {
+    path: Vec[S]
+    cost: int
+    visited: int
+}
+
+fn search[S: Hash + Eq + Clone](
+    start: S,
+    is_goal: &fn(&S) -> bool,
+    steps: &fn(&S) -> Vec[(S, int)],
+) -> Option[Found[S]] {
+    var queue: Queue[Rc[Step[S]]] = Queue.new()
+    var seen: Set[S] = Set.new()
+    var visited = 0
+    queue.push(0, Rc.new(Step { state: start, cost: 0, before: None }))
+    while let Some(step) = queue.pop() {
+        if !seen.add(step.state.clone()) {
+            continue
+        }
+        visited += 1
+        if is_goal(&step.state) {
+            return Some(Found { path: path(&step), cost: step.cost, visited })
+        }
+        for (state, cost) in &steps(&step.state) {
+            let cost = step.cost + cost
+            queue.push(cost, Rc.new(Step { state: state.clone(), cost, before: Some(step.clone()) }))
+        }
+    }
+    None
+}
+
+fn report[S: Display](what: String, found: &Option[Found[S]]) {
+    match found {
+        Some(f) => {
+            var line = ""
+            for state in &f.path {
+                if !line.is_empty() {
+                    line += " "
+                }
+                line += state.to_string()
+            }
+            println("{}: cost {}, {} states visited", what, f.cost, f.visited)
+            println("  {}", line)
+        }
+        None => println("{}: no way", what)
+    }
+}
+
+// A place on the map.
+type Place struct {
+    row: int
+    col: int
+}
+
+impl Eq for Place {}
+impl Hash for Place {}
+
+impl Display for Place {
+    fn to_string(&self) -> String {
+        format("{},{}", self.row, self.col)
+    }
+}
+
+// The places next to `p`. Going to a `~`, which is water, costs 5; nothing
+// goes through a `#`.
+fn neighbours(map: &Vec[Vec[char]], p: &Place) -> Vec[(Place, int)] {
+    var next: Vec[(Place, int)] = vec[]
+    for (row, col) in &vec[(-1, 0), (0, 1), (1, 0), (0, -1)] {
+        let place = Place { row: p.row + row, col: p.col + col }
+        if place.row < 0 || place.row >= map.len() {
+            continue
+        }
+        if place.col < 0 || place.col >= map[place.row].len() {
+            continue
+        }
+        match map[place.row][place.col] {
+            '#' => {}
+            '~' => next.push((place, 5))
+            _ => next.push((place, 1))
+        }
+    }
+    next
+}
+
+// How much water is in each jug.
+type Jugs struct {
+    a: int
+    b: int
+}
+
+impl Eq for Jugs {}
+impl Hash for Jugs {}
+
+impl Display for Jugs {
+    fn to_string(&self) -> String {
+        format("{}/{}", self.a, self.b)
+    }
+}
+
+// Fill a jug, empty it, or pour one into the other until that is full or
+// this is empty.
+fn pour(jugs: &Jugs, size_a: int, size_b: int) -> Vec[(Jugs, int)] {
+    let Jugs { a, b } = jugs
+    let to_b = if a < size_b - b { a } else { size_b - b }
+    let to_a = if b < size_a - a { b } else { size_a - a }
+    vec[
+        (size_a, b), (a, size_b), (0, b), (a, 0),
+        (a - to_b, b + to_b), (a + to_a, b - to_a),
+    ].map(fn(p) => (Jugs { a: p.0, b: p.1 }, 1))
+}
+
+fn main() {
+    let map = vec[
+        "..#.....",
+        ".##.###.",
+        "..~.#...",
+        ".##.#.#.",
+        "......#.",
+    ].map(fn(line) => line.chars())
+    for corner in &vec[Place { row: 4, col: 7 }, Place { row: 0, col: 7 }] {
+        let found = search(
+            Place { row: 0, col: 0 },
+            fn(p) => *p == *corner,
+            fn(p) => neighbours(&map, p),
+        )
+        report(format("to {}", corner), &found)
+    }
+
+    // Four litres with a jug of three and one of five; and five litres with
+    // jugs of six and nine, which can't be done.
+    for (a, b, wanted) in &vec[(3, 5, 4), (6, 9, 5)] {
+        let found = search(
+            Jugs { a: 0, b: 0 },
+            fn(jugs) => jugs.a == wanted || jugs.b == wanted,
+            fn(jugs) => pour(jugs, a, b),
+        )
+        report(format("{} litres with {} and {}", wanted, a, b), &found)
+    }
+}
+
+// expect:
+// to 4,7: cost 15, 27 states visited
+//   0,0 1,0 2,0 3,0 4,0 4,1 4,2 4,3 4,4 4,5 3,5 2,5 2,6 2,7 3,7 4,7
+// to 0,7: cost 15, 28 states visited
+//   0,0 1,0 2,0 2,1 2,2 2,3 1,3 0,3 0,4 0,5 0,6 0,7
+// 4 litres with 3 and 5: cost 6, 14 states visited
+//   0/0 0/5 3/2 0/2 2/0 2/5 3/4
+// 5 litres with 6 and 9: no way

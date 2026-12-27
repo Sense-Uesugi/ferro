@@ -1,0 +1,240 @@
+// A hash map written in Ferro: it finds the value that belongs to a key
+// without searching through all of them.
+//
+// Shows a generic struct with bounds on its parameters, `impl` blocks with
+// different bounds, `Hash` and `Eq` for a type of your own, methods
+// that take a closure, and `std.mem.take` and `std.mem.replace`.
+//
+// Run it from the repository root:
+//
+//     ferro run examples/hashmap.fe
+
+type Entry[K, V] struct {
+    hash: uint
+    key: K
+    value: V
+}
+
+// The entries are spread over buckets by the hashes of their keys. There
+// are at least as many buckets as entries, so a bucket holds one or two,
+// and looking up a key compares it with those only.
+type HashMap[K: Hash + Eq, V] struct {
+    buckets: Vec[Vec[Entry[K, V]]]
+    count: int
+}
+
+impl[K: Hash + Eq, V] HashMap[K, V] {
+    fn new() -> Self {
+        Self { buckets: vec[], count: 0 }
+    }
+
+    fn len(&self) -> int {
+        self.count
+    }
+
+    fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    // The bucket for keys with this hash. The number of buckets is a power
+    // of two, so this takes the lowest bits of the hash.
+    fn bucket(&self, hash: uint) -> int {
+        (hash & (self.buckets.len() - 1).as_uint()).as_int()
+    }
+
+    // Where `key` is: its bucket, and its place in there. The hashes are
+    // compared first, because that is quick and most keys differ in them.
+    fn find(&self, hash: uint, key: &K) -> Option[(int, int)] {
+        if self.is_empty() {
+            return None
+        }
+        let b = self.bucket(hash)
+        for i in 0..self.buckets[b].len() {
+            if self.buckets[b][i].hash == hash && self.buckets[b][i].key == *key {
+                return Some((b, i))
+            }
+        }
+        None
+    }
+
+    // Adds an entry whose key isn't in the map yet.
+    fn add(&mut self, hash: uint, key: K, value: V) {
+        if self.count == self.buckets.len() {
+            self.grow()
+        }
+        let b = self.bucket(hash)
+        self.buckets[b].push(Entry { hash, key, value })
+        self.count += 1
+    }
+
+    // Doubles the number of buckets and moves every entry to its new one.
+    fn grow(&mut self) {
+        var old = std.mem.take(&mut self.buckets)
+        let size = if old.is_empty() { 8 } else { old.len() * 2 }
+        for _ in 0..size {
+            self.buckets.push(vec[])
+        }
+        while let Some(bucket) = old.pop() {
+            var bucket = bucket
+            while let Some(entry) = bucket.pop() {
+                let b = self.bucket(entry.hash)
+                self.buckets[b].push(entry)
+            }
+        }
+    }
+
+    // Sets the value of `key`, and returns the one it had before.
+    fn insert(&mut self, key: K, value: V) -> Option[V] {
+        let hash = key.hash()
+        match self.find(hash, &key) {
+            Some((b, i)) => Some(std.mem.replace(&mut self.buckets[b][i].value, value))
+            None => {
+                self.add(hash, key, value)
+                None
+            }
+        }
+    }
+
+    // Changes the value of `key` in place with `f`. A key that isn't there
+    // is added first, with the value `default`.
+    fn update(&mut self, key: K, default: V, f: &mut fn(&mut V)) {
+        let hash = key.hash()
+        match self.find(hash, &key) {
+            Some((b, i)) => f(&mut self.buckets[b][i].value)
+            None => {
+                var value = default
+                f(&mut value)
+                self.add(hash, key, value)
+            }
+        }
+    }
+
+    fn contains_key(&self, key: &K) -> bool {
+        self.find(key.hash(), key).is_some()
+    }
+
+    // Takes `key` out of the map and returns its value. The last entry of
+    // the bucket fills the gap, so no others have to move.
+    fn remove(&mut self, key: &K) -> Option[V] {
+        let (b, i) = self.find(key.hash(), key)?
+        let last = self.buckets[b].len() - 1
+        self.buckets[b].swap(i, last)
+        self.count -= 1
+        let Entry { value, .. } = self.buckets[b].remove(last)
+        Some(value)
+    }
+
+    // Calls `f` with every key and its value. The order is that of the
+    // buckets, which means nothing, but it is the same in every run.
+    fn each(&self, f: &mut fn(&K, &V)) {
+        for bucket in &self.buckets {
+            for entry in bucket {
+                f(&entry.key, &entry.value)
+            }
+        }
+    }
+
+    // Moves all keys and values out, in no particular order either.
+    fn into_entries(self) -> Vec[(K, V)] {
+        var HashMap { buckets, .. } = self
+        var entries: Vec[(K, V)] = vec[]
+        while let Some(bucket) = buckets.pop() {
+            var bucket = bucket
+            while let Some(Entry { key, value, .. }) = bucket.pop() {
+                entries.push((key, value))
+            }
+        }
+        entries
+    }
+}
+
+// A reference can't be returned, so `get` returns a copy of the value. That
+// takes values that can be copied; the methods above don't ask for that.
+impl[K: Hash + Eq, V: Clone] HashMap[K, V] {
+    fn get(&self, key: &K) -> Option[V] {
+        let (b, i) = self.find(key.hash(), key)?
+        Some(self.buckets[b][i].value.clone())
+    }
+}
+
+// A square of a chess board. An empty `impl` takes the compiler's version,
+// which goes field by field.
+type Square struct {
+    file: char
+    rank: int
+}
+
+impl Eq for Square {}
+impl Hash for Square {}
+
+// A name that is the same in capitals or not. The hash has to agree with
+// `eq`: two equal names must have the same one.
+type Name struct {
+    text: String
+}
+
+impl Eq for Name {
+    fn eq(&self, other: &Self) -> bool {
+        self.text.to_lower() == other.text.to_lower()
+    }
+}
+
+impl Hash for Name {
+    fn hash(&self) -> uint {
+        self.text.to_lower().hash()
+    }
+}
+
+fn main() {
+    // Strings as keys.
+    var stock: HashMap[String, int] = HashMap.new()
+    stock.insert("tea", 12);
+    stock.insert("coffee", 3);
+    println("{:?}", stock.insert("tea", 9))
+    println("{:?} {:?}", stock.get(&"tea"), stock.get(&"cocoa"))
+    println("{:?} {:?}", stock.remove(&"coffee"), stock.remove(&"coffee"))
+    println("{} {}", stock.len(), stock.contains_key(&"coffee"))
+
+    // Numbers as keys, and enough of them to grow the map a few times.
+    var squares: HashMap[int, int] = HashMap.new()
+    for n in 1..1001 {
+        squares.insert(n, n * n);
+    }
+    var sum = 0
+    squares.each(fn(_, square) { sum += *square })
+    println("{} {:?} {}", squares.len(), squares.get(&31), sum)
+
+    // A struct as key.
+    var board: HashMap[Square, String] = HashMap.new()
+    board.insert(Square { file: 'e', rank: 1 }, "king");
+    board.insert(Square { file: 'd', rank: 1 }, "queen");
+    if let Some(piece) = board.remove(&Square { file: 'e', rank: 1 }) {
+        board.insert(Square { file: 'g', rank: 1 }, piece);
+    }
+    println("{:?}", board.get(&Square { file: 'g', rank: 1 }))
+    println("{:?}", board.get(&Square { file: 'e', rank: 1 }))
+
+    // Keys with their own idea of what is equal, and values that grow in
+    // place.
+    let visits = vec[("Ada", 9), ("grace", 10), ("ADA", 14), ("Grace", 15), ("ada", 17)]
+    var hours: HashMap[Name, Vec[int]] = HashMap.new()
+    for (name, hour) in &visits {
+        hours.update(Name { text: name.clone() }, vec[], fn(list) { list.push(hour) })
+    }
+    var entries = hours.into_entries()
+    entries.sort_by(fn(a, b) => a.0.text < b.0.text)
+    for (name, list) in &entries {
+        println("{} {:?}", name.text, list)
+    }
+}
+
+// expect:
+// Some(12)
+// Some(9) None
+// Some(3) None
+// 1 false
+// 1000 Some(961) 333833500
+// Some("king")
+// None
+// Ada [9, 14, 17]
+// grace [10, 15]
