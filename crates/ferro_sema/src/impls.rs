@@ -207,6 +207,7 @@ impl Checker<'_> {
         match self.t.tcx.kind(ty) {
             TyKind::Vec(_) => "Vec".to_string(),
             TyKind::Box(_) => "Box".to_string(),
+            TyKind::Rc(_) => "Rc".to_string(),
             _ => match self.decl_of(ty) {
                 Some(decl) => self.decl_name(decl),
                 None => self.ty_name(ty),

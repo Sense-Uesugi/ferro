@@ -11,7 +11,6 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::Hash;
 
-use ferro_sema::ParamId;
 use ferro_sema::endless::{ParamEdge, endless_edges};
 
 /// What happens to the type on the way.
@@ -53,8 +52,8 @@ where
         .collect();
     all.extend(shortcuts(edges));
     let nodes = |e: &Edge<S, C>| ParamEdge {
-        from: ParamId(e.from as u32),
-        to: ParamId(e.to as u32),
+        from: e.from as u32,
+        to: e.to as u32,
         grows: matches!(e.step, Step::Wrap { grows: true, .. }),
     };
     let graph: Vec<ParamEdge> = all.iter().map(nodes).collect();

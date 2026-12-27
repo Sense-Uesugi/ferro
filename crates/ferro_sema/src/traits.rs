@@ -202,6 +202,7 @@ pub enum TyCtor {
     /// A tuple of this many elements.
     Tuple(usize),
     Box,
+    Rc,
     Vec,
     /// A struct or enum without type parameters.
     Adt(AdtId),
@@ -316,6 +317,7 @@ impl TyCtx {
             | TyKind::String => Some(TyCtor::Plain(ty)),
             TyKind::Tuple(elems) => Some(TyCtor::Tuple(elems.len())),
             TyKind::Box(_) => Some(TyCtor::Box),
+            TyKind::Rc(_) => Some(TyCtor::Rc),
             TyKind::Vec(_) => Some(TyCtor::Vec),
             TyKind::Adt(id) => Some(match &self.adt(*id).generic {
                 Some((t, _)) => TyCtor::Template(*t),
@@ -424,17 +426,10 @@ impl TyCtx {
     // What the compiler's own versions cover: types without an impl of the
     // program, and not type parameters.
 
-    /// The part of `ty` that can't be cloned, if there is one. A copy of a
-    /// reference needs nothing from what it points to.
+    /// The part of `ty` that can't be cloned, if there is one.
     fn not_clone(&self, ty: Ty) -> Option<Ty> {
-        if self.pointee(ty).is_some() {
-            return None;
-        }
-        let is_param = |t: &Ty| matches!(self.kind(*t), TyKind::Param(_));
-        let parts = self.parts_with_params(ty).into_iter();
-        parts
-            .filter(is_param)
-            .find(|t| !self.declares(*t, Bound::Clone))
+        let mut params = self.clone_params(ty).into_iter();
+        params.find(|t| !self.declares(*t, Bound::Clone))
     }
 
     /// The types that `==` compares.
@@ -451,6 +446,7 @@ impl TyCtx {
             | TyKind::Adt(_)
             | TyKind::Ref(..)
             | TyKind::Box(_)
+            | TyKind::Rc(_)
             | TyKind::Vec(_)
             | TyKind::Never
             | TyKind::Error => false,
@@ -468,6 +464,7 @@ impl TyCtx {
             | TyKind::Adt(_)
             | TyKind::Ref(..)
             | TyKind::Box(_)
+            | TyKind::Rc(_)
             | TyKind::Vec(_)
             | TyKind::Never
             | TyKind::Error => false,
@@ -485,6 +482,7 @@ impl TyCtx {
             | TyKind::Adt(_)
             | TyKind::Ref(..)
             | TyKind::Box(_)
+            | TyKind::Rc(_)
             | TyKind::Vec(_)
             | TyKind::Never
             | TyKind::Error => false,
@@ -503,6 +501,7 @@ impl TyCtx {
             | TyKind::Adt(_)
             | TyKind::Ref(..)
             | TyKind::Box(_)
+            | TyKind::Rc(_)
             | TyKind::Vec(_)
             | TyKind::Never
             | TyKind::Error => false,
@@ -549,6 +548,11 @@ impl TyCtx {
                 // The others work on the reference, and leave what it
                 // points to alone.
                 Op::Clone | Op::Eq | Op::Ord | Op::Hash | Op::Drop => vec![],
+            },
+            // A clone is another handle to the same value.
+            TyKind::Rc(inner) => match op {
+                Op::Clone => vec![],
+                Op::Eq | Op::Ord | Op::Hash | Op::Display | Op::Drop => vec![*inner],
             },
             TyKind::Int(_)
             | TyKind::Float(_)

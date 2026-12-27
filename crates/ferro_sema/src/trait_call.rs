@@ -7,7 +7,7 @@
 //! type parameter is no special case.
 //!
 //! A method is looked for in the type of the receiver without references,
-//! and then in what each box holds. In each type, its own methods come
+//! and then in what each box and `Rc` holds. In each type, its own methods come
 //! first. The first type with a match decides, whether or not the bounds of
 //! the impl hold.
 
@@ -103,9 +103,10 @@ impl Checker<'_> {
                 _ => true,
             },
             Op::Eq | Op::Ord | Op::Hash | Op::Display => {
-                // A box does what its contents do. So look at those, which
-                // may have a method of their own with this name.
-                self.t.tcx.box_inner(ty).is_none()
+                // A box or an `Rc` does what its contents do. So look at
+                // those, which may have a method of their own with this
+                // name.
+                self.t.tcx.deref_target(ty).is_none()
                     && !op.pending()
                     && (self.may_have(ty, op.bound()) || self.t.tcx.satisfies(ty, op.bound()))
             }
@@ -132,7 +133,7 @@ impl Checker<'_> {
             if !found.is_empty() {
                 return Some((ty, found));
             }
-            ty = self.t.tcx.box_inner(ty)?;
+            ty = self.t.tcx.deref_target(ty)?;
         }
     }
 
@@ -187,7 +188,7 @@ impl Checker<'_> {
             return Ty::ERROR;
         }
         if self.t.fn_info(func).receiver == Some(ReceiverKind::RefMut) {
-            self.check_mut_borrow(recv, true);
+            self.check_mut_borrow(recv, Some(self_ty));
         }
         let what = format!("method `{}`", self.name(site.name.sym));
         let CallSite {

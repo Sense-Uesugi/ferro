@@ -11,9 +11,27 @@ use ferro_diag::{Diagnostic, Span};
 use ferro_syntax::Symbol;
 use ferro_syntax::ast::*;
 
-use crate::check::{Checker, is_builtin_type_name};
+use crate::check::{Checker, is_builtin_type_name, is_reserved_type_name};
 use crate::own::TypePos;
 use crate::{Bound, ParamDef, ParamId, TemplateId, Ty, TyKind};
+
+/// The name of the type that the `impl` block `imp` is for, and the type
+/// arguments after it.
+pub(crate) fn impl_type(imp: &ImplDecl) -> (Ident, &[TypeExpr]) {
+    match &imp.ty.kind {
+        TypeExprKind::Named(sym) => {
+            let span = imp.ty.span;
+            (Ident { sym: *sym, span }, &[])
+        }
+        TypeExprKind::Generic(name, args) => (*name, args),
+        TypeExprKind::Unit
+        | TypeExprKind::Tuple(_)
+        | TypeExprKind::Ref(..)
+        | TypeExprKind::Dyn(_) => {
+            unreachable!("the parser only allows named types")
+        }
+    }
+}
 
 /// What the name of a user-defined type stands for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -59,6 +77,16 @@ impl Checker<'_> {
     pub(crate) fn method_of(&self, ty: Ty, sym: Symbol) -> Option<crate::FnId> {
         let decl = self.decl_of(ty)?;
         self.methods.get(&(decl, sym)).copied()
+    }
+
+    /// Whether `sym` is only missing from the methods of `ty` because of an
+    /// error in the header of an `impl` block. Not finding it isn't another
+    /// error.
+    pub(crate) fn is_lost_method(&self, ty: Ty, sym: Symbol) -> bool {
+        let decl = self.decl_of(ty);
+        decl.is_some_and(|d| {
+            self.lost_methods.contains(&(d, sym)) && !self.methods.contains_key(&(d, sym))
+        })
     }
 
     /// `decl` as a type. A template is applied to its own parameters, so
@@ -137,7 +165,7 @@ impl Checker<'_> {
     /// type parameter: it is a type's, a trait's or another parameter's.
     fn param_name_taken(&mut self, name: Ident) -> bool {
         let text = self.name(name.sym).to_string();
-        let d = if is_builtin_type_name(&text) {
+        let d = if is_reserved_type_name(&text) {
             Diagnostic::error("E0212", format!("the name `{text}` is a built-in type"))
                 .primary(name.span, "can't be used as a type parameter")
         } else if let Some(&span) = self.type_spans.get(&name.sym) {
@@ -169,19 +197,7 @@ impl Checker<'_> {
     /// parameters, each once and in order (E0243), so that a method belongs
     /// to every instance.
     pub(crate) fn impl_owner(&mut self, imp: &ImplDecl, params: &[ParamId]) -> Ty {
-        let (name, args) = match &imp.ty.kind {
-            TypeExprKind::Named(sym) => {
-                let span = imp.ty.span;
-                (Ident { sym: *sym, span }, &[][..])
-            }
-            TypeExprKind::Generic(name, args) => (*name, &args[..]),
-            TypeExprKind::Unit
-            | TypeExprKind::Tuple(_)
-            | TypeExprKind::Ref(..)
-            | TypeExprKind::Dyn(_) => {
-                unreachable!("the parser only allows named types")
-            }
-        };
+        let (name, args) = impl_type(imp);
         let text = self.name(name.sym).to_string();
         let bad_params = params.iter().any(|p| self.bad_params.contains(p));
         if self.type_param(name.sym).is_some() {
@@ -397,7 +413,11 @@ impl Checker<'_> {
                 TyKind::Param(_) => {}
                 // Fields can't hold references (E0310), so only the type
                 // arguments of a struct or enum matter.
-                TyKind::Tuple(_) | TyKind::Adt(_) | TyKind::Box(_) | TyKind::Vec(_) => {}
+                TyKind::Tuple(_)
+                | TyKind::Adt(_)
+                | TyKind::Box(_)
+                | TyKind::Vec(_)
+                | TyKind::Rc(_) => {}
             }
             todo.extend(self.t.tcx.parts(kind));
         }
@@ -799,6 +819,23 @@ impl[T: Ord] Cell[T] { fn less(&self, o: &T) -> bool { self.v < *o } }
                 assert!(text.contains(part), "no {part:?} in:\n{text}");
             }
         }
+    }
+
+    /// The types of one long chain: none needs many others, all together
+    /// do. The error is about the program, and reported once.
+    #[test]
+    fn too_many_types_in_all() {
+        let n = 300;
+        let mut src = String::new();
+        for i in 0..n {
+            src += &format!("type C{i}[X] struct {{ x: Vec[C{}[Vec[X]]] }}\n", i + 1);
+        }
+        src += &format!("type C{n}[X] struct {{ x: X }}\n");
+        src += "fn f(c: C0[int]) -> int { c.x[0].x.len() }";
+        let (codes, text) = errors(&src);
+        assert_eq!(codes, ["E0242"], "{text}");
+        assert!(text.contains("more than 20000 types"), "{text}");
+        assert!(text.contains(&format!("made from `C{n}`")), "{text}");
     }
 
     #[test]

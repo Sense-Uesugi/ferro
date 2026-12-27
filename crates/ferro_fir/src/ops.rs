@@ -108,13 +108,16 @@ fn callee_ops(tcx: &TyCtx, f: &FirFn, callee: &Callee, args: &[Operand]) -> Vec<
             let elem = vec.and_then(|v| tcx.vec_elem(v));
             vec![(op, elem.expect("the receiver is a reference to a vector"))]
         }
-        // What `std.mem` does to the value moves it.
+        // What `std.mem` does to the value moves it. The functions of `Rc`
+        // move the value or leave it alone; dropping a handle is a
+        // statement like any other drop.
         Callee::Fn(..)
         | Callee::Panic { .. }
         | Callee::MemSwap
         | Callee::MemReplace
         | Callee::MemTake
         | Callee::String(_)
+        | Callee::Rc(_)
         | Callee::ReadLine
         | Callee::ReadFile => vec![],
     }

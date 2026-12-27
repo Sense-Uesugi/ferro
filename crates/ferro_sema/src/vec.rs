@@ -189,7 +189,7 @@ impl Checker<'_> {
             return Ty::BOOL;
         }
         if m.receiver() == ReceiverKind::RefMut {
-            self.check_mut_borrow(recv, true);
+            self.check_mut_borrow(recv, Some(vec_ty));
         }
         self.check_call_args(e, &format!("method `{method}`"), &params, args);
         self.t.method.insert(e, MethodRes::Vec(m));

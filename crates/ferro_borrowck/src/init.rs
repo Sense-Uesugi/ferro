@@ -63,6 +63,7 @@ pub fn terminator_effects(t: &Terminator) -> Vec<Effect> {
                 | Callee::MemTake
                 | Callee::String(_)
                 | Callee::Vec(_)
+                | Callee::Rc(_)
                 | Callee::ReadLine
                 | Callee::ReadFile => {}
             }
