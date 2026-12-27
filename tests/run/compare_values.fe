@@ -1,0 +1,186 @@
+// `==`, `<` and the other comparisons on built-in types, and the traits'
+// methods: tuples, `Option`, `Result`, vectors, boxes, `Rc`s, strings.
+type Point struct { x: int, y: int }
+impl Eq for Point {}
+impl Ord for Point {}
+
+type Shape enum { Empty, Circle(r: f64), Rect(w: int, h: int), Named(name: String, at: Box[Point]) }
+impl Eq for Shape {}
+impl Ord for Shape {}
+
+type Unit struct {}
+impl Eq for Unit {}
+impl Ord for Unit {}
+
+type Wide struct {
+    a: i8, b: i16, c: i32, d: u8, e: u16, f: u32, g: uint, h: f32,
+    i: bool, j: char, k: String, m: (int, bool), n: Rc[Point]
+}
+impl Eq for Wide {}
+impl Ord for Wide {}
+
+fn wide() -> Wide {
+    Wide {
+        a: -1, b: 2, c: 3, d: 200, e: 5, f: 6, g: 18446744073709551615, h: 1.5,
+        i: true, j: 'x', k: "k", m: (1, false), n: Rc.new(Point { x: 1, y: 2 })
+    }
+}
+
+fn point(x: int, y: int) -> Point { Point { x, y } }
+
+// All six operators, and `cmp`.
+fn all[T: Eq + Ord](what: &String, a: T, b: T) {
+    println("{}: {} {} {} {} {} {} {:?}", what, a == b, a != b, a < b, a <= b, a > b, a >= b, a.cmp(&b))
+}
+
+fn main() {
+    println("-- plain")
+    all(&"int", -1, 1)
+    all(&"uint", (-1).as_uint(), 1)
+    all(&"char", 'b', 'a')
+    all(&"bool", false, true)
+    all(&"f32", 1.5.as_f32(), 1.5)
+    all(&"zeros", 0.0, -0.0)
+    println("{} {}", () == (), () != ())
+
+    println("-- strings")
+    all(&"prefix", "ab", "abc")
+    all(&"same", "abc", "abc")
+    all(&"empty", "", "a")
+    all(&"both empty", "", String.new())
+    all(&"later", "b", "abc")
+    all(&"unicode", "é", "z")
+    all(&"nul", "a\0", "a")
+    let s = "pear"
+    println("{} {} {}", s < "plum", s >= "peach", "a" + "b" <= "ab")
+
+    println("-- parts")
+    all(&"tuple", (1, "b"), (1, "a"))
+    all(&"one", (1,), (2,))
+    all(&"nested", ((1, 2), 3), ((1, 2), 3))
+    all(&"struct", point(1, 9), point(2, 0))
+    all(&"no fields", Unit {}, Unit {})
+    all(&"variant", Shape.Circle(9.0), Shape.Rect(1, 1))
+    all(&"field", Shape.Rect(1, 2), Shape.Rect(1, 1))
+    all(&"boxed", Shape.Named("n", Box.new(point(1, 1))), Shape.Named("n", Box.new(point(1, 2))))
+    all(&"empty variant", Shape.Empty, Shape.Empty)
+    all(&"wide", wide(), wide())
+    var w = wide()
+    w.n = Rc.new(point(1, 3))
+    all(&"last field", wide(), w)
+
+    println("-- built-in types")
+    all(&"None", None, Some(-1))
+    all(&"Some", Some("b"), Some("a"))
+    let ok: Result[int, String] = Ok(1)
+    all(&"Result", ok, Err("e"))
+    all(&"Box", Box.new(2), Box.new(1))
+    all(&"Rc", Rc.new("a"), Rc.new("a"))
+    all(&"Vec", vec[1, 2], vec[1, 2, 0])
+    all(&"longer", vec[2], vec[1, 9, 9])
+    all(&"no elements", Vec[String].new(), vec[])
+    all(&"Vec[()]", vec[Unit {}, Unit {}], vec[Unit {}])
+    println("{} {}", vec[(), ()] == vec[(), ()], vec[()] == vec[])
+    all(&"mixed", Some(vec[Box.new((1, Rc.new('a')))]), Some(vec[Box.new((1, Rc.new('b')))]))
+    all(&"Ordering", 1.cmp(&2), 2.cmp(&1))
+
+    println("-- NaN")
+    let nan = 0.0 / 0.0
+    println("{} {} {} {}", nan == nan, nan != nan, nan < 1.0, nan >= 1.0)
+    println("{:?} {:?} {:?}", nan.cmp(&nan), nan.cmp(&-1.0), 1.0.cmp(&nan))
+    println("{} {}", vec[nan] == vec[nan], (nan, 1) < (1.0, 0))
+    println("{:?} {:?}", 0.0.cmp(&-0.0), nan.as_f32().cmp(&1.0))
+
+    println("-- calls")
+    let (p, q) = (point(1, 2), point(1, 3))
+    println("{} {:?}", p.eq(&q), p.cmp(&q))
+    println("{} {:?}", Eq.eq(&p, &p), Ord.cmp(&q, &p))
+    let (b, r) = (Box.new(point(1, 2)), Rc.new(point(1, 2)))
+    println("{} {} {}", b.eq(&p), r.eq(&b), Box.new(r.clone()).eq(&p))
+    println("{} {} {}", *b == p, *r < q, b == Box.new(point(1, 2)))
+    match "a".cmp(&"b") {
+        Less => println("less")
+        Equal => println("equal")
+        Greater => println("greater")
+    }
+    println("{} {}", 1.cmp(&1) == Equal, Ordering.Less < Ordering.Greater)
+
+    println("-- contains")
+    println("{} {}", vec[p.clone(), q.clone()].contains(&q), vec[p].contains(&q))
+    println("{} {}", vec[Some(1), None].contains(&None), vec[vec[1], vec[]].contains(&vec[2]))
+    println("{} {}", vec[Box.new(1)].contains(&Box.new(1)), vec[Rc.new("a")].contains(&Rc.new("b")))
+    println("{} {}", vec[(1, "a")].contains(&(1, "a")), vec["a", "b"].contains(&"b"))
+
+    println("-- elements and temporaries")
+    let v = vec[(1, 2), (1, 3)]
+    let names = vec[vec["a"], vec["b"]]
+    println("{} {} {}", v[0] < v[1], names[0] == names[1], names[1] == vec["b"])
+    println("{}", if (if v.len() > 1 { names } else { vec[] }) == vec[] { "none" } else { "some" })
+    var x = (1, 1)
+    println("{} {:?}", x == { x = (2, 2); x }, x)
+}
+
+// expect:
+// -- plain
+// int: false true true true false false Less
+// uint: false true false false true true Greater
+// char: false true false false true true Greater
+// bool: false true true true false false Less
+// f32: true false false true false true Equal
+// zeros: true false false true false true Equal
+// true false
+// -- strings
+// prefix: false true true true false false Less
+// same: true false false true false true Equal
+// empty: false true true true false false Less
+// both empty: true false false true false true Equal
+// later: false true false false true true Greater
+// unicode: false true false false true true Greater
+// nul: false true false false true true Greater
+// true true true
+// -- parts
+// tuple: false true false false true true Greater
+// one: false true true true false false Less
+// nested: true false false true false true Equal
+// struct: false true true true false false Less
+// no fields: true false false true false true Equal
+// variant: false true true true false false Less
+// field: false true false false true true Greater
+// boxed: false true true true false false Less
+// empty variant: true false false true false true Equal
+// wide: true false false true false true Equal
+// last field: false true true true false false Less
+// -- built-in types
+// None: false true true true false false Less
+// Some: false true false false true true Greater
+// Result: false true true true false false Less
+// Box: false true false false true true Greater
+// Rc: true false false true false true Equal
+// Vec: false true true true false false Less
+// longer: false true false false true true Greater
+// no elements: true false false true false true Equal
+// Vec[()]: false true false false true true Greater
+// true false
+// mixed: false true true true false false Less
+// Ordering: false true true true false false Less
+// -- NaN
+// false true false false
+// Equal Less Greater
+// false true
+// Equal Less
+// -- calls
+// false Less
+// true Greater
+// true true true
+// true true true
+// less
+// true true
+// -- contains
+// true false
+// true false
+// true false
+// true true
+// -- elements and temporaries
+// true false true
+// some
+// false (2, 2)

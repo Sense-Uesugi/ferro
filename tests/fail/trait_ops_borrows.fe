@@ -1,0 +1,52 @@
+// The operands of a comparison are borrowed, and those of a guard too.
+type Q struct { name: String }
+impl Eq for Q {}
+impl Ord for Q {}
+impl Hash for Q {}
+type W enum { One(q: Q), Two }
+fn q() -> Q { Q { name: "q" } }
+
+fn guard(b: Q, p: Q) {
+    var b = b
+    match b {
+        x if p == { b = q() // error: E0308 @ 12
+            q() } => {}
+        _ => {}
+    }
+}
+fn changed(a: Q, b: Q) {
+    var a = a
+    let _ = a == { a = q() // error: E0303 @ 19
+        q() }
+    let _ = a < { let c = a // error: E0303 @ 21
+        c }
+    let _ = a.eq(&{ a = q() // error: E0303 @ 23
+        q() })
+    let _ = a.cmp(&b)
+}
+fn walked(v: Vec[Q]) {
+    var v = v
+    let _ = v.contains(&{ v.clear() // error: E0303 @ 29
+        q() })
+    for x in &v {
+        if *x == { v.push(q()) // error: E0304 @ 32
+            q() } {}
+    }
+    let taken = v[0] == { let y = v // error: E0303 @ 35
+        q() }
+}
+fn matched(w: W) {
+    var w = w
+    match &w {
+        One(x) if *x == q() => { w = Two // error: E0304 @ 41
+            let _ = x.hash() }
+        _ => {}
+    }
+}
+fn generic[T: Eq + Clone](a: T, b: T) -> bool {
+    var a = a
+    a == { a = b.clone() // error: E0303 @ 48
+        b }
+}
+
+fn main() {}

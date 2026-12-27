@@ -801,10 +801,11 @@ impl[T: Ord] Cell[T] { fn less(&self, o: &T) -> bool { self.v < *o } }
                 ],
             ),
             (
-                "fn f(s: Sorted[String]) {}",
+                "fn f(s: Sorted[Pt]) {}",
                 "E0241",
                 vec![
-                    "`String` doesn't implement `Ord`",
+                    "`Pt` doesn't implement `Ord`",
+                    "add `impl Ord for Pt {}`",
                     "`T: Ord` of type `Sorted`",
                 ],
             ),

@@ -1310,8 +1310,11 @@ mod tests {
             assert_eq!(tcx.deref_mutability(ty), Some(false));
         }
         assert_eq!(tcx.strip_refs(r), rc);
-        assert!(!tcx.satisfies(rc, Bound::Copy) && !tcx.satisfies(rc, Bound::Eq));
-        assert!(!tcx.satisfies(rc, Bound::Ord));
+        assert!(!tcx.satisfies(rc, Bound::Copy));
+        // Compared by what it holds.
+        let unit = tcx.intern(TyKind::Rc(Ty::UNIT));
+        assert!(tcx.satisfies(rc, Bound::Eq) && tcx.satisfies(rc, Bound::Ord));
+        assert!(tcx.satisfies(unit, Bound::Eq) && !tcx.satisfies(unit, Bound::Ord));
         let to_ref = tcx.intern(TyKind::Ref(false, Ty::I64));
         let rc_ref = tcx.intern(TyKind::Rc(to_ref));
         assert!(tcx.contains_ref(rc_ref) && !tcx.contains_ref(rc));
@@ -1686,17 +1689,18 @@ mod tests {
         use Bound::*;
         let mut tcx = TyCtx::new();
         let holds = |tcx: &TyCtx, ty| -> Vec<Bound> {
-            let all = [Copy, Clone, Eq, Ord].into_iter();
+            let all = [Copy, Clone, Eq, Ord, Hash].into_iter();
             all.filter(|&b| tcx.satisfies(ty, b)).collect()
         };
-        for ty in [Ty::I64, Ty::U8, Ty::F64, Ty::BOOL, Ty::CHAR] {
-            assert_eq!(holds(&tcx, ty), [Copy, Clone, Eq, Ord]);
+        for ty in [Ty::I64, Ty::U8, Ty::BOOL, Ty::CHAR] {
+            assert_eq!(holds(&tcx, ty), [Copy, Clone, Eq, Ord, Hash]);
         }
-        assert_eq!(holds(&tcx, Ty::UNIT), [Copy, Clone, Eq]);
-        assert_eq!(holds(&tcx, Ty::STRING), [Clone, Eq]);
+        assert_eq!(holds(&tcx, Ty::F64), [Copy, Clone, Eq, Ord]);
+        assert_eq!(holds(&tcx, Ty::UNIT), [Copy, Clone, Eq, Hash]);
+        assert_eq!(holds(&tcx, Ty::STRING), [Clone, Eq, Ord, Hash]);
         let ints = tcx.intern(TyKind::Tuple(vec![Ty::I64, Ty::I64]));
         let int_ref = tcx.intern(TyKind::Ref(false, Ty::I64));
-        assert_eq!(holds(&tcx, ints), [Copy, Clone]);
+        assert_eq!(holds(&tcx, ints), [Copy, Clone, Eq, Ord, Hash]);
         assert_eq!(holds(&tcx, int_ref), [Copy, Clone]);
         let (b, v) = (
             tcx.intern(TyKind::Box(Ty::I64)),
@@ -1704,8 +1708,26 @@ mod tests {
         );
         let o = tcx.option(Ty::I64);
         for ty in [b, v, o] {
-            assert_eq!(holds(&tcx, ty), [Clone]);
+            assert_eq!(holds(&tcx, ty), [Clone, Eq, Ord, Hash]);
         }
+        // The part that is to blame, however deep it is. Types of the
+        // program have nothing without an impl.
+        let lone = tcx.add_adt(AdtDef {
+            name: "Lone".into(),
+            span: Span::default(),
+            kind: AdtKind::Struct(vec![]),
+            builtin: None,
+            generic: None,
+        });
+        let nested = tcx.intern(TyKind::Tuple(vec![Ty::I64, Ty::F64, lone]));
+        let nested = tcx.option(nested);
+        let nested = tcx.intern(TyKind::Vec(nested));
+        assert_eq!(holds(&tcx, nested), [Clone]);
+        for (bound, ty) in [(Eq, lone), (Ord, lone), (Hash, Ty::F64)] {
+            assert_eq!(tcx.find_impl(bound, nested), Err(crate::Missing { bound, ty }));
+        }
+        let ordering = tcx.ordering();
+        assert_eq!(holds(&tcx, ordering), [Clone, Eq, Ord, Hash]);
 
         // A parameter has the bounds it declares, and Copy implies Clone.
         let cases: [(&[Bound], &[Bound]); 6] = [

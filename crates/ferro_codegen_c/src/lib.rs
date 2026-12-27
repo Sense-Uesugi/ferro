@@ -770,6 +770,7 @@ mod tests {
         let t = ferro_sema::check(&m, &interner, &mut diags);
         assert!(!diags.has_errors(), "{:?}", diags.into_vec());
         let fir = ferro_fir::lower_module(&m, &t, &interner);
+        let fir = ferro_fir::mono::specialize(fir).expect("few copies");
         generate(&fir, file, &CodegenOptions { checked: true })
     }
 
@@ -875,6 +876,37 @@ fn main() {
             }
         }
         starts(5, "int main(void)");
+    }
+
+    /// Functions that compare and hash are made only for the types that the
+    /// program does that to, and for their parts.
+    #[test]
+    fn comparing_functions_are_made_on_demand() {
+        let types = "\
+type P struct { x: int }
+type Q struct { p: P, v: Vec[(int, P)] }
+impl Eq for P {}
+impl Eq for Q {}
+impl Ord for P { fn cmp(&self, o: &P) -> Ordering { o.x.cmp(&self.x) } }
+impl Hash for P {}
+";
+        let made = |body: &str| {
+            let c = generate_c(&SourceFile::new(
+                "t.fe",
+                format!("{types}fn main() {{ let q = Q {{ p: P {{ x: 1 }}, v: vec[] }}\n{body} }}"),
+            ));
+            ["ferro_eq_", "ferro_cmp_", "ferro_hash_"].map(|start| {
+                let made = |l: &&str| l.starts_with("static") && l.contains(start);
+                c.lines().filter(made).filter(|l| l.ends_with('{')).count()
+            })
+        };
+        assert_eq!(made("println(\"{:?} {}\", q, 1 == 2)"), [0, 0, 0]);
+        assert_eq!(made("let _ = q.p == q.p"), [1, 0, 0]);
+        // `Q`, `P`, the vector and the tuple.
+        assert_eq!(made("let _ = q == q"), [4, 0, 0]);
+        // `P` has its own `cmp`, for the tuple too.
+        assert_eq!(made("let _ = (1, q.p) < (2, P { x: 1 })"), [0, 1, 0]);
+        assert_eq!(made("let _ = Some(Box.new(q.p.hash())).hash()"), [0, 0, 2]);
     }
 
     #[test]

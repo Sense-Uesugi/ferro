@@ -1228,13 +1228,14 @@ mod tests {
         let ok = vec![
             assign(2, Rvalue::Str("hi".into())),
             assign(4, Rvalue::Binary(BinOp::Eq, s(), s())),
+            assign(4, Rvalue::Binary(BinOp::Lt, s(), s())),
             assign(2, Rvalue::Binary(BinOp::Add, s(), s())),
         ];
         assert_eq!(with(&m, ok, None), Ok(()));
-        let less = vec![assign(4, Rvalue::Binary(BinOp::Lt, s(), s()))];
+        let minus = vec![assign(2, Rvalue::Binary(BinOp::Sub, s(), s()))];
         assert_eq!(
-            with(&m, less, None),
-            Err("invalid FIR in `main`: bb0: `<` on `String`".into())
+            with(&m, minus, None),
+            Err("invalid FIR in `main`: bb0: `-` on `String`".into())
         );
         let moved = Operand::Move(Place::local(Local(2)));
         let moving = vec![assign(4, Rvalue::Binary(BinOp::Eq, s(), moved))];
@@ -1514,6 +1515,14 @@ mod tests {
         let five = Operand::Const(Const::Int(5), Ty::I64);
         assert_eq!(with_call(&m, vec![Ty::I64], five.clone()), Ok(()));
         let r = m.tcx.intern(TyKind::Ref(false, Ty::I64));
+        // A struct without an impl.
+        let lone = m.tcx.add_adt(AdtDef {
+            name: "Lone".into(),
+            span: Span::default(),
+            kind: AdtKind::Struct(vec![]),
+            builtin: None,
+            generic: None,
+        });
         for (type_args, message) in [
             (
                 vec![],
@@ -1532,8 +1541,8 @@ mod tests {
                 "bb0: type argument `&i64` of `f` holds a reference",
             ),
             (
-                vec![m.tcx.option(Ty::I64)],
-                "bb0: type argument `Option[i64]` of `f` doesn't satisfy `Eq`",
+                vec![m.tcx.option(lone)],
+                "bb0: type argument `Option[Lone]` of `f` doesn't satisfy `Eq`",
             ),
         ] {
             let got = with_call(&m, type_args, five.clone());

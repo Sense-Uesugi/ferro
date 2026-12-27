@@ -1,0 +1,90 @@
+// Comparing and hashing recursive types, types that hold each other, and
+// types nested many times.
+type List[T] enum { Nil, Cons(head: T, tail: Box[List[T]]) }
+impl[T: Eq] Eq for List[T] {}
+impl[T: Ord] Ord for List[T] {}
+impl[T: Hash] Hash for List[T] {}
+
+type Shared struct { value: int, next: Option[Rc[Shared]] }
+impl Eq for Shared {}
+impl Ord for Shared {}
+impl Hash for Shared {}
+
+type Dir struct { name: String, entries: Vec[Entry] }
+type Entry enum { File(name: String, size: int), Sub(dir: Dir) }
+impl Eq for Dir {}
+impl Eq for Entry {}
+impl Ord for Dir {}
+impl Ord for Entry {}
+impl Hash for Dir {}
+impl Hash for Entry {}
+
+type None2 struct {}
+impl Eq for None2 {}
+impl Ord for None2 {}
+impl Hash for None2 {}
+type Marked[T] struct { empty: (), none: None2, value: T }
+impl[T: Eq] Eq for Marked[T] {}
+impl[T: Hash] Hash for Marked[T] {}
+
+fn list(n: int, last: int) -> List[int] {
+    var l: List[int] = Cons(last, Box.new(List[int].Nil))
+    for i in 0..n { l = Cons(i, Box.new(l)) }
+    l
+}
+fn shared(n: int, last: int) -> Shared {
+    var s = Shared { value: last, next: None }
+    for i in 0..n { s = Shared { value: i, next: Some(Rc.new(s)) } }
+    s
+}
+fn dir(size: int) -> Dir {
+    let inner = Dir { name: "src", entries: vec[File("main.fe", size), File("lib.fe", 7)] }
+    Dir { name: "root", entries: vec[File("README", 1), Sub(inner), Sub(Dir { name: "empty", entries: vec[] })] }
+}
+fn all[T: Eq + Ord + Hash](a: T, b: T) {
+    println("{} {} {:?} {}", a == b, a < b, a.cmp(&b), a.hash() == b.hash())
+}
+
+fn main() {
+    all(list(500, 1), list(500, 1))
+    all(list(500, 1), list(500, 2))
+    all(list(3, 0), list(4, 0))
+    all(shared(500, 1), shared(500, 1))
+    all(shared(500, 2), shared(500, 1))
+    all(dir(1), dir(1))
+    all(dir(1), dir(2))
+    // The same handle twice.
+    let rest = Rc.new(shared(2, 5))
+    let one = Shared { value: 1, next: Some(rest.clone()) }
+    all(one, Shared { value: 1, next: Some(rest) })
+
+    let deep = Some(Some(Some(vec[vec[(1, ("a", (Box.new(Rc.new(Box.new(2))),)))]])))
+    all(deep.clone(), deep)
+    all(vec[Some(Some(1)), Some(None), None], vec[Some(Some(1)), None, None])
+    let result: Result[Option[String], (int, char)] = Err((1, 'x'))
+    all(result.clone(), Ok(None))
+
+    println("{}", Marked { empty: (), none: None2 {}, value: 1 } == Marked { empty: (), none: None2 {}, value: 1 })
+    println("{}", Marked { empty: (), none: None2 {}, value: () }.hash() == Marked { empty: (), none: None2 {}, value: () }.hash())
+    println("{}", vec[None2 {}, None2 {}] == vec[None2 {}, None2 {}])
+    println("{}", vec[None2 {}].hash() == vec[None2 {}, None2 {}].hash())
+    println("{}", Some(()) == None)
+}
+
+// expect:
+// true false Equal true
+// false true Less false
+// false true Less false
+// true false Equal true
+// false false Greater false
+// true false Equal true
+// false true Less false
+// true false Equal true
+// true false Equal true
+// false false Greater false
+// false false Greater false
+// true
+// true
+// true
+// false
+// false

@@ -1,0 +1,22 @@
+// `eq`, `cmp` and `hash` run while a vector is walked or a value is
+// matched. They can't change what they are looking at, and nor can the
+// other operand.
+type P struct { all: Rc[Vec[int]] }
+impl Eq for P {
+    fn eq(&self, o: &P) -> bool {
+        self.all.push(1) // error: E0302 @ 7
+        true
+    }
+}
+impl Ord for P {
+    fn cmp(&self, o: &P) -> Ordering {
+        self.all = o.all.clone() // error: E0302 @ 13
+        Less
+    }
+}
+impl Hash for P {
+    fn hash(&self) -> uint { bump(&mut *self.all) } // error: E0302 @ 18
+}
+fn bump(v: &mut Vec[int]) -> uint { 1 }
+
+fn main() {}
