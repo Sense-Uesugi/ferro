@@ -10,34 +10,22 @@
 - **A `dyn` type never stands alone.** It is only ever the direct contents of a `Box`, an `Rc` or a reference (E0269), so no value, field, type argument, `swap` or assignment can have its size. The one exception is `Self` in a call of a trait's method.
 - **A conversion keeps the pointer and adds a table.** Nothing converts back, and no container converts as a whole.
 - Tables hold small wrapper functions, never cast pointers: clang's sanitizer checks the type of every call.
-- No third-party crates and no unsafe. ISO C11 output, clean under ASan and UBSan with gcc and clang. Builds with Rust 1.88.
-- Matches on `TyKind`, `MethodRes`, `CallRes`, `Callee`, `Rvalue` and similar enums that decide whether something is safe are exhaustive.
 - New codes: E0268, E0269. E0241 widens to conversions and to `.clone()` of a `Box[dyn T]`.
 
 ## Shared names
 
 ```rust
-// ferro_sema::ty
-TyKind::Dyn(Bound)          // `dyn Shape`, `dyn Display`, `dyn Hash`: not Copy, needs dropping, no parts, no clone.
-                            // Its own trait is an impl of the compiler's (`Impl::Builtin`); it has no others
-TyCtx::dyn_of(&self, ty: Ty) -> Option<Bound>   // the trait, if `ty` itself is a `dyn` type
-TyCtx::dyn_inside(&self, ty: Ty) -> Option<Ty>  // the `dyn` type that a `Box`, an `Rc` or a reference holds directly
-
-// ferro_sema::tables
-pub struct Tables { ..
-    pub dyn_values: HashMap<ExprId, Ty>,        // a `Box[C]` or `Rc[C]` that becomes this `Box[dyn T]` or `Rc[dyn T]`.
-                                                // `expr_ty` keeps the type before: that is what is moved
-}
-Tables::value_ty(&self, e: ExprId) -> Ty        // the type after such a conversion
-Coercion.to                 // may be a `&dyn T`: then the place that `boxes` reaches can have another type,
-                            // which is converted
-
+// ferro_sema
+TyKind::Dyn(Bound)                          // `dyn Shape`, `dyn Display`, `dyn Hash`; its own trait is an `Impl::Builtin`
+TyCtx::dyn_of(ty), TyCtx::dyn_inside(ty)    // the trait of a `dyn` type; the `dyn` type that a `Box`, `Rc` or reference holds
+Tables.dyn_values: HashMap<ExprId, Ty>      // a `Box[C]` or `Rc[C]` that becomes this type; `expr_ty` keeps the type before
+Tables::value_ty(e)                         // the type after such a conversion
+Coercion.to                                 // may be a `&dyn T`, which the place that `boxes` reaches is converted to
 // ferro_fir
-Rvalue::Dyn(Operand, Ty)    // the `Box[C]`, `Rc[C]`, `&C` or `&mut C` as the `dyn` type `Ty`: the same pointer with
-                            // the table for `C`
-Callee::Dyn(TraitId, usize) // a method through the table of the first argument, a `&dyn T` or `&mut dyn T`.
-                            // `mono::specialize` makes it of a call of the trait's method with a `dyn` type as `Self`
+Rvalue::Dyn(Operand, Ty)                    // the same pointer, with the table for the type of the operand
+Callee::Dyn(TraitId, usize)                 // a method through the table; `mono` makes it of a trait call with a `dyn` `Self`
 FirModule.dyn_fns: HashMap<(TraitId, Ty), Vec<usize>>   // for each converted type, the functions in its table
+FirModule.dyn_sigs: HashMap<TraitId, Vec<DynSig>>       // the C types of the entries
 ```
 
 `Rvalue::Dyn` counts as an operation in `ops_of`: it drops the concrete value, and for `dyn Display` and `dyn Hash` prints or hashes it. In C, `Box[dyn T]`, `Rc[dyn T]` and both references are one struct, `{ void *data; const ferro_vt *vt; }`, and the "lvalue" of a `dyn` place is the struct that points to it.
@@ -60,10 +48,10 @@ Tasks 1 to 7 are one person's work, in order. Tasks 8 and 9 are done separately.
 
 ## Done when
 
-- [ ] The attack programs of the notes that use `dyn` are tests with the verdicts given there, and so are those on `Rc`.
-- [ ] E0268 and E0269 have tests for every place where a `dyn` type can be written or inferred.
-- [ ] `dyn` values in structs, enums, vectors, tuples, generic types and closures run clean under the sanitizers with gcc and clang.
-- [ ] A comparison with the previous branch shows no change for programs without `dyn`.
-- [ ] The guide explains `dyn`, and every snippet runs.
+- [x] The attack programs of the notes that use `dyn` are tests with the verdicts given there, and so are those on `Rc`.
+- [x] E0268 and E0269 have tests for every place where a `dyn` type can be written or inferred.
+- [x] `dyn` values in structs, enums, vectors, tuples, generic types and closures run clean under the sanitizers with gcc and clang.
+- [x] A comparison with the previous branch shows no change for programs without `dyn`.
+- [x] The guide explains `dyn`, and every snippet runs.
 - [ ] The hash map and wordfreq examples use a generic map, and wordfreq prints what it printed before.
 - [ ] The checks of section 9 of the spec pass.
