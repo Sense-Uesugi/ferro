@@ -205,6 +205,25 @@ bool ferro_string_eq(const ferro_string *a, const ferro_string *b) {
     return a->len == b->len && (a->len == 0 || memcmp(a->ptr, b->ptr, a->len) == 0);
 }
 
+int ferro_string_cmp(const ferro_string *a, const ferro_string *b) {
+    size_t n = a->len < b->len ? a->len : b->len;
+    int c = n == 0 ? 0 : memcmp(a->ptr, b->ptr, n);
+    return c != 0 ? (c > 0) - (c < 0) : ferro_cmp_u64(a->len, b->len);
+}
+
+uint64_t ferro_string_hash(const ferro_string *s) {
+    /* Eight bytes at a time, read so that the byte order of the machine
+     * doesn't matter. The length tells "a" and "a\0" apart. */
+    uint64_t h = s->len;
+    for (size_t i = 0; i < s->len; i += 8) {
+        size_t n = s->len - i < 8 ? s->len - i : 8;
+        uint64_t word = 0;
+        for (size_t j = 0; j < n; j++) word |= (uint64_t)(unsigned char)s->ptr[i + j] << (8 * j);
+        h = ferro_hash_add(h, word);
+    }
+    return ferro_hash_u64(h);
+}
+
 ferro_string ferro_string_concat(const ferro_string *a, const ferro_string *b) {
     ferro_string r = ferro_string_new();
     string_reserve(&r, a->len + b->len);

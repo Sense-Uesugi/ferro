@@ -1,7 +1,8 @@
 //! The operations that a function applies to values and that a type of the
 //! program can define itself (see `Op`): cloning, dropping, comparing,
 //! hashing and printing. The growth check and specialization both need to
-//! know which functions of the program those run.
+//! know which functions of the program those run, and the backends which
+//! types to generate them for.
 
 use ferro_diag::Span;
 
@@ -10,7 +11,7 @@ use crate::fir::*;
 /// Every operation that `f` does on a value, with the type of the value.
 /// What an operation does in turn to the parts of the value isn't listed
 /// (see `TyCtx::op_parts`).
-pub(crate) fn ops_of(tcx: &TyCtx, f: &FirFn) -> Vec<(Op, Ty, Span)> {
+pub fn ops_of(tcx: &TyCtx, f: &FirFn) -> Vec<(Op, Ty, Span)> {
     let mut ops = vec![];
     for bb in &f.blocks {
         for s in &bb.stmts {

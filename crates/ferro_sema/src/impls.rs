@@ -643,6 +643,38 @@ impl Checker<'_> {
         true
     }
 
+    /// The empty impl that gives `ty` the trait of `op`, for hints. `None`
+    /// if the program can't write one, or has one already.
+    pub(crate) fn empty_impl_text(&self, op: Op, ty: Ty) -> Option<String> {
+        let tcx = &self.t.tcx;
+        let (_, def) = tcx.adt_of(ty)?;
+        if !op.has_default()
+            || def.builtin.is_some()
+            || tcx.is_ordering(ty)
+            || tcx.impl_of(op.bound(), ty).is_some()
+        {
+            return None;
+        }
+        let bound = tcx.bound_name(op.bound());
+        let Some((t, _)) = def.generic else {
+            return Some(format!("impl {bound} for {} {{}}", def.name));
+        };
+        let params = tcx.template(t).params.iter().map(|&p| tcx.param(p));
+        let names: Vec<&str> = params.clone().map(|p| p.name.as_str()).collect();
+        // The fields need the trait, and the type its own bounds.
+        let bounded = params.map(|p| {
+            let own = p.bounds.iter().filter(|b| **b != op.bound());
+            let all = own.map(|b| tcx.bound_name(*b)).chain([bound]);
+            format!("{}: {}", p.name, all.collect::<Vec<_>>().join(" + "))
+        });
+        Some(format!(
+            "impl[{}] {bound} for {}[{}] {{}}",
+            bounded.collect::<Vec<_>>().join(", "),
+            def.name,
+            names.join(", ")
+        ))
+    }
+
     /// `d` with a note about the part of `ty` that is the reason why it
     /// doesn't implement a trait, unless that is `ty` itself.
     pub(crate) fn missing_note(&self, d: Diagnostic, ty: Ty, missing: Missing) -> Diagnostic {

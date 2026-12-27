@@ -13,7 +13,7 @@ use ferro_syntax::ast::*;
 
 use crate::check::{Checker, Generic, is_builtin_type_name, is_reserved_type_name};
 use crate::own::TypePos;
-use crate::{Bound, ParamDef, ParamId, TemplateId, Ty, TyKind};
+use crate::{Bound, Op, ParamDef, ParamId, TemplateId, Ty, TyKind};
 
 /// The name of the type that the `impl` block `imp` is for, and the type
 /// arguments after it.
@@ -352,8 +352,8 @@ impl Checker<'_> {
         ok
     }
 
-    /// `d` with the hint to add a bound to a type parameter, if that makes
-    /// `ty` satisfy the bound `b`.
+    /// `d` with the hint to add a bound to a type parameter, or an impl to
+    /// the program, if that is what `ty` needs to satisfy the bound `b`.
     pub(crate) fn with_bound_hint(&self, d: Diagnostic, ty: Ty, b: Bound) -> Diagnostic {
         match self.param_without(ty, b) {
             // A trait can't ask for other traits yet.
@@ -365,6 +365,31 @@ impl Checker<'_> {
                     self.t.tcx.bound_name(b)
                 ))
             }
+            None => self.with_impl_hint(d, ty, b),
+        }
+    }
+
+    /// `d` with the hint to write an impl of the built-in trait `b`, if the
+    /// type of the program that `ty` lacks it for has none.
+    fn with_impl_hint(&self, d: Diagnostic, ty: Ty, b: Bound) -> Diagnostic {
+        let Err(missing) = self.t.tcx.find_impl(b, ty) else {
+            return d;
+        };
+        let b = missing.bound;
+        let op = match b {
+            Bound::Eq => Op::Eq,
+            Bound::Ord => Op::Ord,
+            Bound::Hash => Op::Hash,
+            Bound::Copy | Bound::Clone | Bound::Display | Bound::Drop | Bound::User(_) => return d,
+        };
+        if op == Op::Hash && matches!(self.t.tcx.kind(missing.ty), TyKind::Float(_)) {
+            return d.note("floats have no `Hash`, because `NaN` isn't equal to itself");
+        }
+        match self.empty_impl_text(op, missing.ty) {
+            Some(text) => d.hint(format!(
+                "add `{text}`, which goes field by field, or write its `{}` yourself",
+                op.method()
+            )),
             None => d,
         }
     }

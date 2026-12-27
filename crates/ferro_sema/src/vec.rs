@@ -178,14 +178,7 @@ impl Checker<'_> {
             );
             let d = Diagnostic::error("E0219", msg)
                 .primary(name.span, format!("this is a `{}`", self.ty_name(vec_ty)));
-            self.err(match self.t.tcx.kind(elem) {
-                TyKind::Param(_) => self.with_bound_hint(d, elem, Bound::Eq),
-                _ => d
-                    .note("`==` works on numbers, `bool`, `char`, `()` and `String`")
-                    .hint(
-                        "look for the element with a loop that compares what matters, e.g. a field",
-                    ),
-            });
+            self.err(self.without_op(d, elem, Bound::Eq));
             return Ty::BOOL;
         }
         if m.receiver() == ReceiverKind::RefMut {
