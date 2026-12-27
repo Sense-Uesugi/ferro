@@ -1,0 +1,30 @@
+// The rules for the arguments of `format` are those of `println`.
+type P struct { s: String }
+impl Display for P { fn to_string(&self) -> String { self.s.clone() } }
+impl P { fn grow(&mut self) -> int { self.s.push('!')
+    1 } }
+fn make() -> P { P { s: "made" } }
+fn wrong() -> int { format("{}", 1) } // error: E0202 @ 7
+
+fn main() {
+    let s = "text"
+    let _ = format() // error: E0215 @ 11
+    let _ = format(s) // error: E0215 @ 12
+    let _ = format("{") // error: E0216 @ 13
+    let _ = format("{} {}", 1) // error: E0217 @ 14
+    let _: int = format("{}", 1) // error: E0202 @ 15
+    let f = format // error: E0207 @ 16
+    let _ = format[int]("{}", 1) // error: E0236 @ 17
+}
+
+// The values stay borrowed until the text is made.
+fn changed(q: P) {
+    var p = q
+    println("{} {}", p, { p = make() // error: E0303 @ 23
+        1 })
+    let _ = format("{} {}", p, { p = make() // error: E0303 @ 25
+        1 })
+    println("{} {}", p, p.grow()) // error: E0303 @ 27
+    let _ = format("{} {}", p, p.grow()) // error: E0303 @ 28
+    let _ = format("{} {}", p, p.to_string())
+}
