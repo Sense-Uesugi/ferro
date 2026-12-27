@@ -485,13 +485,8 @@ impl Checker<'_> {
         if own_version && !self.fields_have(op, &def) {
             return;
         }
-        if op == Op::Drop && !self.covers_every_instance(&def, decl) {
-            return;
-        }
-        if op.pending() {
-            let msg = format!("implementing `{trait_text}` isn't supported yet");
-            let span = decl.trait_name.map_or(def.span, |name| name.span);
-            self.err(Diagnostic::error("E0272", msg).primary(span, "not supported"));
+        if op == Op::Drop {
+            self.check_covers_every_instance(&def, decl);
         }
     }
 
@@ -678,13 +673,13 @@ impl Checker<'_> {
         ))
     }
 
-    /// Whether the impl of `Drop` that `def` and `decl` describe is for
-    /// every instance of its type (E0271). Otherwise a type argument would
+    /// The impl of `Drop` that `def` and `decl` describe must be for every
+    /// instance of its type (E0271). Otherwise a type argument would
     /// decide whether `drop` runs, and generic code couldn't tell.
-    fn covers_every_instance(&mut self, def: &ImplDef, decl: &ImplDecl) -> bool {
+    fn check_covers_every_instance(&mut self, def: &ImplDef, decl: &ImplDecl) {
         let (_, adt) = self.t.tcx.adt_of(def.ty).expect("a type of the program");
         let Some((template, args)) = adt.generic.clone() else {
-            return true;
+            return;
         };
         for (n, arg) in args.into_iter().enumerate() {
             let TyKind::Param(p) = *self.t.tcx.kind(arg) else {
@@ -716,9 +711,8 @@ impl Checker<'_> {
                     .note("whether a value is cleaned up can't depend on its type arguments")
                     .hint("remove the bound here, or add it to the type"),
             );
-            return false;
+            return;
         }
-        true
     }
 
     /// `d` with a note about the part of `ty` that is the reason why it

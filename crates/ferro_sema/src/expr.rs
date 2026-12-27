@@ -906,6 +906,7 @@ impl Checker<'_> {
             "print" => Builtin::Print,
             "println" => Builtin::Println,
             "eprintln" => Builtin::Eprintln,
+            "format" => Builtin::Format,
             "panic" => Builtin::Panic,
             "read_line" => Builtin::ReadLine,
             "read_file" => Builtin::ReadFile,
@@ -1472,6 +1473,12 @@ impl Checker<'_> {
         if matches!(b, Builtin::ReadLine | Builtin::ReadFile) {
             return self.io_call(call, b, args);
         }
+        let ret = match b {
+            Builtin::Print | Builtin::Println | Builtin::Eprintln => Ty::UNIT,
+            Builtin::Format => Ty::STRING,
+            Builtin::Panic => Ty::NEVER,
+            Builtin::ReadLine | Builtin::ReadFile => unreachable!("checked above"),
+        };
         let call_span = self.span(call);
         let fname = self.name(sym).to_string();
         let lit = args.first().and_then(|a| match &self.m.expr(*a).kind {
@@ -1489,17 +1496,16 @@ impl Checker<'_> {
                 Some(a) if self.t.ty(*a) == Ty::STRING && b == Builtin::Panic => d.hint(
                     "the message is written in place; to show a `String`, print it with `eprintln(\"{}\", s)` first",
                 ),
+                Some(a) if self.t.ty(*a) == Ty::STRING && b == Builtin::Format => d.hint(
+                    "the format string is written in place; a `String` goes in through a placeholder: `format(\"{}\", s)`",
+                ),
                 Some(a) if self.t.ty(*a) == Ty::STRING => d.hint(format!(
                     "the format string is written in place; print a `String` through a placeholder: `{fname}(\"{{}}\", s)`"
                 )),
                 _ => d,
             };
             self.err(d);
-            return if b == Builtin::Panic {
-                Ty::NEVER
-            } else {
-                Ty::UNIT
-            };
+            return ret;
         };
         self.t.expr_ty[args[0].0 as usize] = Ty::UNIT;
         let fmt_span = self.span(args[0]);
@@ -1511,7 +1517,7 @@ impl Checker<'_> {
                         .primary(call_span, ""),
                 );
             }
-            return Ty::NEVER;
+            return ret;
         }
         let pieces = match parse_format(&lit) {
             Ok(p) => p,
@@ -1521,7 +1527,7 @@ impl Checker<'_> {
                     Diagnostic::error("E0216", format!("invalid format string: {msg}"))
                         .primary(fmt_span, ""),
                 );
-                return Ty::UNIT;
+                return ret;
             }
         };
         let placeholders: Vec<bool> = pieces
@@ -1556,15 +1562,19 @@ impl Checker<'_> {
             if !debug && !self.displayable(ty) {
                 let span = self.span(*a);
                 let msg = format!("`{}` cannot be formatted with `{{}}`", self.ty_name(ty));
-                self.err(
-                    Diagnostic::error("E0218", msg)
-                        .primary(span, "")
-                        .hint("use `{:?}` for debug output"),
-                );
+                let d = Diagnostic::error("E0218", msg)
+                    .primary(span, "")
+                    .hint("use `{:?}` for debug output");
+                let d = match self.t.tcx.find_impl(Bound::Display, ty) {
+                    // Of what the value points to, only that matters.
+                    Err(missing) => self.missing_note(d, self.t.tcx.auto_deref(ty), missing),
+                    Ok(_) => d,
+                };
+                self.err(self.with_bound_hint(d, ty, Bound::Display));
             }
         }
         self.t.fmt.insert(call, pieces);
-        Ty::UNIT
+        ret
     }
 
     /// `read_line()` or `read_file(path)`, which are called like
@@ -1583,19 +1593,10 @@ impl Checker<'_> {
         ret
     }
 
-    /// Types that `{}` can print: numbers, `bool`, `char` and `String`,
-    /// and references, boxes and `Rc`s of them (which print what they
-    /// point to).
+    /// Whether `{}` can print a value of type `ty`, or needn't: it is never
+    /// made, or an error is reported already.
     fn displayable(&self, ty: Ty) -> bool {
-        matches!(
-            self.t.tcx.kind(self.t.tcx.auto_deref(ty)),
-            TyKind::Int(_)
-                | TyKind::Float(_)
-                | TyKind::Bool
-                | TyKind::Char
-                | TyKind::String
-                | TyKind::Never
-                | TyKind::Error
-        )
+        matches!(self.t.tcx.auto_deref(ty), Ty::NEVER | Ty::ERROR)
+            || self.t.tcx.satisfies(ty, Bound::Display)
     }
 }

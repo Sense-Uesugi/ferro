@@ -161,6 +161,7 @@ impl Specializer {
                     }
                 }
                 Callee::Print { .. }
+                | Callee::Format { .. }
                 | Callee::Panic { .. }
                 | Callee::MemSwap
                 | Callee::MemReplace

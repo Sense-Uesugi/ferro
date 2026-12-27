@@ -179,7 +179,7 @@ fn main() {
 }
 ```
 
-These are the bounds for copying and comparing:
+These bounds are built in:
 
 | Bound | What it lets the body do | Types that have it |
 |---|---|---|
@@ -188,8 +188,11 @@ These are the bounds for copying and comparing:
 | `Eq` | `==`, `!=`, `.eq()`, and `contains` on a vector | numbers, `bool`, `char`, `()`, `String`, types with an `impl`, and built-in types made of these |
 | `Ord` | `<`, `<=`, `>`, `>=`, `.cmp()` | as `Eq`, without `()` |
 | `Hash` | `.hash()` | as `Eq`, without floats |
+| `Display` | `{}` and `.to_string()` | numbers, `bool`, `char`, `String`, and types that [say how they print](20-traits.md#printing-your-own-types) |
 
-The last three are explained in [chapter 20](20-traits.md#comparing-and-hashing). A bound gives only what its row says. `T: Ord` doesn't allow `==`; write `T: Ord + Eq` for both.
+The [traits](20-traits.md) of your program are bounds as well: `T: Shape` allows the methods that `Shape` declares, and explain the other rows in full.
+
+A bound gives only what its row says. `T: Ord` doesn't allow `==`; write `T: Ord + Eq` for both.
 
 Without any bound, the body can still:
 
@@ -209,7 +212,7 @@ error[E0219]: cannot apply operator `==` to type `T`
   = hint: add a bound: `T: Eq`
 ```
 
-No bound allows arithmetic, `{}` or `std.mem.take`, so a function that adds up numbers of any type can't be written yet. A `T` has no fields and can't be matched on, except by a variable or `_`.
+No built-in bound allows arithmetic or `std.mem.take`. A function that adds up numbers of any type needs a [trait](20-traits.md) of your own with a method for it. A `T` has no fields and can't be matched on, except by a variable or `_`.
 
 A generic body is checked once, where it is written. Calling the function with a new type can't cause an error inside it. A type that lacks a bound is an error at the call:
 
@@ -306,7 +309,3 @@ The compiler makes a separate copy of a generic function for each combination of
 ## Example
 
 [`examples/generics.fe`](../../../../../examples/generics.fe) builds a priority queue that works for any type of item and any type of priority, and uses it to plan work and to sort a list.
-
-## Planned
-
-- Traits (v0.2): bounds of your own, and `{}` for your own types.

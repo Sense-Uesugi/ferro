@@ -102,6 +102,16 @@ bool ferro_string_parse_int(const ferro_string *s, int64_t *out, ferro_string *e
 bool ferro_string_parse_float(const ferro_string *s, double *out, ferro_string *err);
 /* Display (the text) or Debug (quoted, with escapes) of a string. */
 void ferro_write_string(FILE *f, ferro_string s, bool debug);
+/* A string that is written like a file, for `format`. `ferro_text_open`
+ * returns the stream to write to, and `ferro_text_close` closes it and
+ * returns the text. They panic when memory runs out. */
+typedef struct ferro_text {
+    FILE *file;
+    char *ptr;
+    size_t len;
+} ferro_text;
+FILE *ferro_text_open(ferro_text *t);
+ferro_string ferro_text_close(ferro_text *t);
 /* `s.chars()` and `s.split_whitespace()`: store a new buffer of chars or
  * of strings, its length and its capacity, the parts of a `Vec`. */
 void ferro_string_chars(const ferro_string *s, uint32_t **ptr, size_t *len, size_t *cap);

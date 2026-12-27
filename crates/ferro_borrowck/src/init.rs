@@ -57,6 +57,7 @@ pub fn terminator_effects(t: &Terminator) -> Vec<Effect> {
                 Callee::Fn(..)
                 | Callee::Op(..)
                 | Callee::Print { .. }
+                | Callee::Format { .. }
                 | Callee::Panic { .. }
                 | Callee::MemSwap
                 | Callee::MemReplace

@@ -1,6 +1,6 @@
 ---
 title: Printing, panics and overflow
-description: "print, println, format strings, panic and the checks made at run time."
+description: "print, println, format, format strings, panic and the checks made at run time."
 sidebar:
   label: 5. Printing, panics and overflow
 ---
@@ -26,7 +26,23 @@ println("{} + {} = {}", 2, 3, 2 + 3)    // 2 + 3 = 5
 println("{{}} {}", true)                 // {} true
 ```
 
-The format string must be written in place: a `String` variable is E0215 (print it with `println("{}", s)`). The number of placeholders must match the number of arguments (E0217). `{}` accepts numbers, `bool`, `char` and `String`; `{:?}` accepts every type. Using `{}` on any other type, such as a tuple, a struct or an `Option`, is error E0218.
+The format string must be written in place: a `String` variable is E0215 (print it with `println("{}", s)`). The number of placeholders must match the number of arguments (E0217). `{:?}` accepts every type. `{}` accepts numbers, `bool`, `char` and `String`, and your own structs and enums once they [say how they print](20-traits.md#printing-your-own-types). Using `{}` on any other type, such as a tuple, a vector or an `Option`, is error E0218.
+
+The arguments are borrowed, not moved, and evaluated from left to right before anything is printed.
+
+### `format`
+
+`format(fmt, args...)` follows the same rules, but returns the text as a [`String`](13-strings.md) instead of printing it:
+
+```ferro
+fn main() {
+    let size = format("{}x{}", 640, 480)
+    println("{} has {} characters", size, size.len())    // 640x480 has 7 characters
+    println("{:?}", format("{:?}", vec['a', 'b']))       // "['a', 'b']"
+}
+```
+
+It adds no newline. A function of your own called `format` takes its place, as with every built-in function.
 
 ### How values print
 
@@ -39,8 +55,9 @@ The format string must be written in place: a `String` variable is E0215 (print 
 | special floats | `inf`, `-inf`, `NaN`, `-0` | `inf`, `-inf`, `NaN`, `-0.0` |
 | `String` | the text: `hi` | quoted, with escapes: `"hi\n"`; see [Strings](13-strings.md#printing) |
 | `()` | (not allowed) | `()` |
+| your own types | what their [`to_string`](20-traits.md#printing-your-own-types) returns | the fields: `Point { x: 1, y: 2 }`; see [structs](07-structs-and-methods.md#printing) and [enums](08-enums.md#printing) |
 
-These match what Rust prints for the same values.
+The built-in formats match what Rust prints for the same values.
 
 ## `panic`
 

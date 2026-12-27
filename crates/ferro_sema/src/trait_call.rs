@@ -109,7 +109,6 @@ impl Checker<'_> {
                 // those, which may have a method of their own with this
                 // name.
                 self.t.tcx.deref_target(ty).is_none()
-                    && !op.pending()
                     && (self.may_have(ty, op.bound()) || self.t.tcx.satisfies(ty, op.bound()))
             }
         }
@@ -279,14 +278,6 @@ impl Checker<'_> {
                 if op == Op::Drop {
                     self.check_args_only(site.args);
                     self.drop_called(site.name);
-                    return Ty::ERROR;
-                }
-                // The compiler's version of `clone` is always there.
-                if op.pending() && op != Op::Clone {
-                    self.check_args_only(site.args);
-                    let msg = format!("calling `{trait_text}.{method}` isn't supported yet");
-                    let d = Diagnostic::error("E0272", msg);
-                    self.err(d.primary(site.name.span, "not supported"));
                     return Ty::ERROR;
                 }
                 self.qualified_op(site, op)
@@ -505,21 +496,29 @@ impl Checker<'_> {
             return Err(d);
         }
         let mut traits = self.t.tcx.traits();
-        let Some((_, def)) = traits.find(|(t, _)| self.trait_fn_named(*t, sym).is_some()) else {
-            let name = self.name(sym);
-            let op = [Op::Eq, Op::Ord, Op::Hash]
-                .into_iter()
-                .find(|op| op.method() == name);
-            return match op {
-                Some(op) => {
-                    let (name, bound) = (self.ty_name(ty), self.t.tcx.bound_name(op.bound()));
-                    let d = d.note(format!("`{name}` doesn't implement `{bound}`"));
-                    Ok(self.without_op(d, ty, op.bound()))
-                }
-                None => Err(d),
-            };
+        let user = traits.find(|(t, _)| self.trait_fn_named(*t, sym).is_some());
+        let bound = match user {
+            Some((t, _)) => Bound::User(t),
+            None if self.name(sym) == Op::Display.method() => Bound::Display,
+            None => {
+                let name = self.name(sym);
+                let mut ops = [Op::Eq, Op::Ord, Op::Hash].into_iter();
+                let Some(op) = ops.find(|op| op.method() == name) else {
+                    return Err(d);
+                };
+                let (name, bound) = (self.ty_name(ty), self.t.tcx.bound_name(op.bound()));
+                let d = d.note(format!("`{name}` doesn't implement `{bound}`"));
+                return Ok(self.without_op(d, ty, op.bound()));
+            }
         };
-        let (name, bound) = (self.ty_name(ty), &def.name);
+        if bound == Bound::Display {
+            let d = match self.t.tcx.find_impl(bound, ty) {
+                Err(missing) => self.missing_note(d, ty, missing),
+                Ok(_) => d,
+            };
+            return Ok(self.with_bound_hint(d, ty, bound));
+        }
+        let (name, bound) = (self.ty_name(ty), self.t.tcx.bound_name(bound));
         let d = match self.t.tcx.kind(ty) {
             TyKind::Param(p) if self.t.tcx.is_self_param(*p) => d,
             TyKind::Param(_) => d.hint(format!("add a bound: `{name}: {bound}`")),

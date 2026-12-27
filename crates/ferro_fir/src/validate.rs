@@ -438,6 +438,28 @@ impl Validator<'_> {
         Ok(())
     }
 
+    /// The arguments of `print` or `format`: one for each placeholder of
+    /// `pieces`, of a type that it can print.
+    fn format_args(&self, pieces: &[FmtPiece], args: &[Operand]) -> Result<(), String> {
+        let placeholders: Vec<bool> = pieces
+            .iter()
+            .filter_map(|p| match p {
+                FmtPiece::Lit(_) => None,
+                FmtPiece::Arg { debug } => Some(*debug),
+            })
+            .collect();
+        if placeholders.len() != args.len() {
+            return Err("print argument count does not match format".into());
+        }
+        for (debug, a) in placeholders.into_iter().zip(args) {
+            let ty = self.operand_ty(a)?;
+            if !debug && !self.can(self.m.tcx.auto_deref(ty), Bound::Display) {
+                return Err(format!("`{{}}` of a `{}`", self.ty_name(ty)));
+            }
+        }
+        Ok(())
+    }
+
     /// A call of the `String` method `m`: the receiver reference, then
     /// the method's arguments, and a destination for what it returns.
     fn string_call(&self, m: StringMethod, args: &[Operand], dest_ty: Ty) -> Result<(), String> {
@@ -732,20 +754,17 @@ impl Validator<'_> {
                             .map_err(|e| format!("`{name}` on `{}`: {e}", self.ty_name(*ty)))
                     }
                     Callee::Print { pieces, .. } => {
-                        let placeholders = pieces
-                            .iter()
-                            .filter(|p| matches!(p, FmtPiece::Arg { .. }))
-                            .count();
-                        if placeholders != args.len() {
-                            return Err("print argument count does not match format".into());
-                        }
-                        for a in args {
-                            self.operand_ty(a)?;
-                        }
                         if target.is_none() {
                             return Err("print call has no return block".into());
                         }
-                        Ok(())
+                        self.format_args(pieces, args)
+                    }
+                    Callee::Format { pieces } => {
+                        if target.is_none() {
+                            return Err("call to `format` has no return block".into());
+                        }
+                        self.expect_ty("call destination", dest_ty, Ty::STRING)?;
+                        self.format_args(pieces, args)
                     }
                     Callee::Panic { .. } => {
                         if target.is_some() {

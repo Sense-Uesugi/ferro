@@ -1,0 +1,152 @@
+// `{}` and `to_string` on types that say how they print, and on the
+// built-in ones, in all functions that take a format string.
+type Point struct { x: int, y: int }
+impl Display for Point {
+    fn to_string(&self) -> String { format("({}, {})", self.x, self.y) }
+}
+
+type Name struct { text: String }
+impl Display for Name {
+    fn to_string(&self) -> String { self.text.clone() }
+}
+
+type Shape enum {
+    Dot
+    Line(from: Point, to: Point)
+    Named(name: Name, shape: Box[Shape])
+}
+impl Display for Shape {
+    fn to_string(&self) -> String {
+        match self {
+            Dot => "dot"
+            Line(a, b) => format("{} to {}", a, b)
+            Named(n, s) => format("{} = {}", n, s)
+        }
+    }
+}
+
+type Pair[A, B] struct { a: A, b: B }
+impl[A: Display, B: Display] Display for Pair[A, B] {
+    fn to_string(&self) -> String { self.a.to_string() + " & " + self.b.to_string() }
+}
+
+type Wrap[T] struct { items: Vec[T] }
+impl[T: Display] Display for Wrap[T] {
+    fn to_string(&self) -> String {
+        var s = "["
+        for x in &self.items {
+            if s.len() > 1 { s += ", " }
+            s += x.to_string()
+        }
+        s + "]"
+    }
+}
+
+fn point(x: int) -> Point { Point { x, y: -x } }
+
+fn through(r: &Point, m: &mut Point, b: &Box[Point], c: &Rc[Point]) {
+    m.x += 1
+    println("{} {} {} {}", r, m, b, c)
+    println("{} {} {} {}", r.to_string(), m.to_string(), b.to_string(), c.to_string())
+    println("{} {}", Display.to_string(r), Display.to_string(b))
+    println("{} {} {}", *r, **b, **c)
+}
+
+fn shout[T: Display](x: &T) -> String { format("{}!", x) }
+fn both[T: Display + Clone](x: T) {
+    let y = x.clone()
+    println("{} {} {} {:?}", x, y.to_string(), shout(&y), x)
+    println("{}", Display.to_string(&x))
+}
+
+fn shifted() -> u64 { let n: u64 = 18446744073709551615
+    n }
+
+fn main() {
+    let p = point(1)
+    println("{}", p)
+    print("{} and {:?}\n", p, p)
+    eprintln("{}: {}", "error at", p)
+    println("{}", format("<{}>", p))
+    println("{} {}", 1, p)
+
+    let s = Shape.Named(Name { text: "a" }, Box.new(Shape.Line(point(2), point(3))))
+    println("{} / {} / {:?}", s, Shape.Dot, Shape.Dot)
+
+    // Fields, elements, temporaries and tuples.
+    let v = vec[point(4), point(5)]
+    println("{} {} {}", v[1], v[0].to_string(), v[0].x)
+    println("{} {}", point(6), Box.new(Rc.new(Box.new(point(7)))))
+    let t = (point(8), "z")
+    println("{} {}", t.0, t.1)
+    println("{:?} {:?}", v, Some(point(9)))
+
+    through(&point(1), &mut point(2), &Box.new(point(3)), &Rc.new(point(4)))
+
+    println("{}", Pair { a: 1, b: Pair { a: 'c', b: point(5) } })
+    println("{}", Wrap { items: vec[Wrap { items: vec[1, 2] }, Wrap { items: vec[] }] })
+    println("{}", Wrap { items: vec[Rc.new(point(1)), Rc.new(point(2))] })
+
+    both(7)
+    both(-2.50)
+    both('x')
+    both(true)
+    both("text")
+    both(200.as_u8())
+    both(shifted())
+    both(1.5.as_f32())
+    both(Name { text: "" })
+    both(Box.new(point(1)))
+    both(Rc.new(Box.new("deep")))
+    both(Pair { a: 1.0, b: "b" })
+
+    println("{}", 42.to_string() + 1.5.to_string() + 'c'.to_string() + false.to_string())
+    println("{} {}", "s".to_string(), (-128).as_i8().to_string().len())
+    println("{}", Display.to_string(&3))
+}
+
+// expect:
+// (1, -1)
+// (1, -1) and Point { x: 1, y: -1 }
+// <(1, -1)>
+// 1 (1, -1)
+// a = (2, -2) to (3, -3) / dot / Dot
+// (5, -5) (4, -4) 4
+// (6, -6) (7, -7)
+// (8, -8) z
+// [Point { x: 4, y: -4 }, Point { x: 5, y: -5 }] Some(Point { x: 9, y: -9 })
+// (1, -1) (3, -2) (3, -3) (4, -4)
+// (1, -1) (3, -2) (3, -3) (4, -4)
+// (1, -1) (3, -3)
+// (1, -1) (3, -3) (4, -4)
+// 1 & c & (5, -5)
+// [[1, 2], []]
+// [(1, -1), (2, -2)]
+// 7 7 7! 7
+// 7
+// -2.5 -2.5 -2.5! -2.5
+// -2.5
+// x x x! 'x'
+// x
+// true true true! true
+// true
+// text text text! "text"
+// text
+// 200 200 200! 200
+// 200
+// 18446744073709551615 18446744073709551615 18446744073709551615! 18446744073709551615
+// 18446744073709551615
+// 1.5 1.5 1.5! 1.5
+// 1.5
+//   ! Name { text: "" }
+//
+// (1, -1) (1, -1) (1, -1)! Point { x: 1, y: -1 }
+// (1, -1)
+// deep deep deep! "deep"
+// deep
+// 1 & b 1 & b 1 & b! Pair { a: 1.0, b: "b" }
+// 1 & b
+// 421.5cfalse
+// s 4
+// 3
+// expect-stderr: error at: (1, -1)

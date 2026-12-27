@@ -597,7 +597,7 @@ impl<'a> FnLowerer<'a> {
     }
 
     /// Operands that are only borrowed, left to right: the arguments of
-    /// `print`/`println`/`eprintln` and the operands of `+` and of
+    /// `print`/`println`/`eprintln`/`format` and the operands of `+` and of
     /// comparisons that aren't Copy. Copy values are read as for
     /// `operands`, and other values are read where they are, without
     /// moving. An element of a vector is borrowed right away, so that a bad
@@ -1072,6 +1072,13 @@ impl<'a> FnLowerer<'a> {
                     stderr: b == Builtin::Eprintln,
                 };
                 (callee, self.borrowed_operands(&args[1..]))
+            }
+            CallRes::Builtin(Builtin::Format) => {
+                let pieces = self.t.fmt[&call].clone();
+                (
+                    Callee::Format { pieces },
+                    self.borrowed_operands(&args[1..]),
+                )
             }
             CallRes::Variant(..) => unreachable!("`lower_into` builds variants"),
             CallRes::Unresolved | CallRes::Expr(_) => {

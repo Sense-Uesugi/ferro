@@ -388,12 +388,12 @@ impl Checker<'_> {
         let Err(missing) = self.t.tcx.find_impl(b, ty) else {
             return d;
         };
-        let b = missing.bound;
-        let op = match b {
+        let op = match missing.bound {
+            Bound::Display => return self.with_display_hint(d, missing.ty),
             Bound::Eq => Op::Eq,
             Bound::Ord => Op::Ord,
             Bound::Hash => Op::Hash,
-            Bound::Copy | Bound::Clone | Bound::Display | Bound::Drop | Bound::User(_) => return d,
+            Bound::Copy | Bound::Clone | Bound::Drop | Bound::User(_) => return d,
         };
         if op == Op::Hash && matches!(self.t.tcx.kind(missing.ty), TyKind::Float(_)) {
             return d.note("floats have no `Hash`, because `NaN` isn't equal to itself");
@@ -402,6 +402,30 @@ impl Checker<'_> {
             Some(text) => d.hint(format!("add `{text}`")),
             None => d,
         }
+    }
+
+    /// `d` with the hint to write an impl of `Display`, if `ty` is a
+    /// type of the program.
+    fn with_display_hint(&self, d: Diagnostic, ty: Ty) -> Diagnostic {
+        let builtin = self.t.tcx.builtin_enum_of(ty).is_some() || self.t.tcx.is_ordering(ty);
+        let (params, name) = match self.decl_of(ty) {
+            Some(decl) if !builtin => match decl {
+                TypeRef::Ty(_) => (String::new(), self.decl_name(decl)),
+                TypeRef::Template(t) => {
+                    let params = self.t.tcx.template(t).params.iter();
+                    let names = params.map(|&p| self.t.tcx.param(p).name.as_str());
+                    let list = names.collect::<Vec<_>>().join(", ");
+                    (
+                        format!("[{list}]"),
+                        format!("{}[{list}]", self.decl_name(decl)),
+                    )
+                }
+            },
+            _ => return d,
+        };
+        d.hint(format!(
+            "say how it prints: `impl{params} Display for {name} {{ fn to_string(&self) -> String {{ .. }} }}`"
+        ))
     }
 
     /// `d`, whose hints may tell the user to copy a `ty`, with what that
