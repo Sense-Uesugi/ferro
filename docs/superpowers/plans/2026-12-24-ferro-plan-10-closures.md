@@ -9,7 +9,6 @@
 - Programs without function values give the same diagnostics, exit status and generated C as before. Exceptions: E0207 for a named function and E0214 for calling an expression, which are no longer errors in general, and new hints under E0102.
 - **A borrowed function never escapes its call.** It can't be stored, returned, cloned, swapped or become a type argument. `&fn(..)` is its own kind of type, `FnRef`, never `Ref(_, Fn)`.
 - **`&mut fn` never becomes `&fn`,** and a `mut fn` is never called through `&`. Otherwise a closure could run while it is running.
-- Until tasks 5 and 6 are both in, a program with a closure literal is rejected after type checking (E0207, if it has no other error). Neither task may remove that error alone.
 - No third-party crates and no unsafe. Clippy and fmt clean at every commit. ISO C11 output, clean under ASan and UBSan with gcc and clang. Clang also checks the type of every call through a pointer. Builds with Rust 1.88 (no `if let` match guards).
 - Matches on `TyKind`, `MethodRes`, `CallRes`, `Callee`, `Rvalue` and similar enums that decide whether something is safe are exhaustive.
 - New codes: E0311 (task 5). E0241 widens to `.clone()` on a type that holds a function.
@@ -54,7 +53,8 @@ pub struct ClosureInfo {
 pub enum ClosureMode {
     Borrow,                         // directly an argument for `&fn` or `&mut fn`
     Own,                            // anywhere else
-    // Task 7 adds `Once`: directly an argument of a method that calls it at most once.
+    Once,                           // directly an argument of a method that calls it at most once: borrows, but
+                                    // its body may move captures out. Nothing sets it until task 7
 }
 pub struct Capture {
     pub local: LocalId,             // the variable outside
@@ -65,12 +65,22 @@ pub enum CaptureBy {
     Copy,                           // the value is copied in: Copy and only read, or a reference or borrowed function
     Ref,                            // Borrow and Once: a `&` to the variable
     RefMut,                         // Borrow and Once: a `&mut` to the variable
-    Move,                           // Own: not Copy, or Copy and changed. Task 5 turns a capture that a `Once`
-                                    // closure moves out into a `Move`
+    Move,                           // Own: not Copy, or Copy and changed. Once: moved out by the body
 }
 
+TyKind::Env(Vec<Ty>)        // what a closure captured, its *environment*. Shown as `captures(..)`, never written by a
+                            // program. Like a tuple, but without a printer and a clone
+
 // ferro_fir
-Rvalue::FnValue { func: usize, args: Vec<Ty>, ty: Ty }   // a named function as a value of type `ty`, a `Fn` or `FnRef`
+Rvalue::FnValue { func: usize, args: Vec<Ty>, ty: Ty }   // a named function, or a closure without captures, as a value of
+                                                         // type `ty`, a `Fn` or `FnRef`
+Rvalue::Closure { func: usize, args: Vec<Ty>, env: Operand, ty: Ty }
+                                                         // a closure. `env` is a reference to its environment for a
+                                                         // `FnRef`, and the environment, which moves to the heap, for a `Fn`
+FirFn::takes_env(&self, tcx) -> bool                     // the body of such a closure: its first parameter is a reference
+                                                         // to the environment. The bodies come after the program's
+                                                         // functions in `FirModule::fns`, as `parent.closure`, with the
+                                                         // type parameters of the parent
 Rvalue::FnRef(bool, Place)                               // the owned function at the place, borrowed (`&f`, `&mut f`)
 Callee::Value(Place)                                     // a `Fn` or `FnRef`, read after the arguments. Lowering borrows an
                                                          // owned function with `FnRef` first, so that E0301 and a bad index
@@ -89,15 +99,8 @@ static R v_<symbol>(void *env, A..)      // calls the named function; made only 
 - **There is no reference to a borrowed function:** `&f` with `f: &fn()` is E0310. Through one, `*p = g` or `std.mem.swap(p, q)` could replace a borrowed function, and `match &mut {f}` would give a `&mut fn` a second name.
 - **`TyCtx::borrow_mutability`** says whether a type is a reference or a borrowed function, and which kind. The ownership checks use it instead of `pointee`.
 
-For tasks 5 and 6, and free to change as long as both agree:
-
-```rust
-// ferro_sema::ty, ferro_fir
-TyKind::Env(EnvId)          // the captures of one closure; never written by a program. Not a tuple: tuples get printers and clones
-Rvalue::Closure { func: usize, args: Vec<Ty>, captures: Vec<Operand>, ty: Ty }
-```
-
-A borrowing closure's captures live in the caller's frame, so they need a local of the environment type that outlives the call. The wrapper's first C parameter must really be `void *`.
+- **A borrowing closure's environment is a local of the function around it,** so it outlives the call. The first C parameter of every function that is called through a value is really `void *`.
+- **A capture is a place.** `FnLowerer::local_map` maps a `LocalId` to a `Place`, which is behind the environment in the body of a closure.
 
 ## Tasks
 
@@ -113,13 +116,16 @@ A borrowing closure's captures live in the caller's frame, so they need a local 
 | 7b | `Vec.map`, `filter`, `retain`, `sort_by` with a merge sort | `ferro_sema/src/vec.rs`, `ferro_fir/src/lower/vec.rs`, `ferro_codegen_c/src/types.rs` | 5, 6 |
 | 8 | The rest of the attack tests, guide chapters, an example, a sort benchmark | `tests`, `web`, `examples`, `bench` | grows with 5 to 7 |
 
-Tasks 1 to 4 are one person's work, in order. Then 5 and 6 run in parallel, and are merged together; the person who merges removes `Checker::reject_closures`, which reports the "not supported yet" error. Then 7a and 7b run in parallel. They meet only in the `MethodRes` list.
+Tasks 1 to 4 are one person's work, in order. Tasks 5 and 6 were built together after them. Then 7a and 7b run in parallel. They meet only in the `MethodRes` list.
 
-**What task 5 finds.** `escapes` in `own.rs` looks into the body of a closure, and reports a borrowing closure that isn't directly an argument (E0310); `MoveCheck` doesn't look into it. `Uses::captures` in `own/alias.rs` turns the `ClosureInfo` of a literal into accesses of the call it is passed to, so attacks 1 to 4, 16 and 17 are E0303 and E0304 already. It counts a capture as the whole variable: rule C1 compares the exact paths, so `map(&self.items, fn(x) { self.total += x })` is refused until then. The calls inside a body are checked like any others. The type checker has already reported an owning closure that captures a reference and a closure whose result is one (both E0310), and a body that changes something where `fn` or `&fn` is wanted (E0302).
+**What tasks 5 and 6 did.** `Uses::closure` in `own/alias.rs` counts what the body of a borrowing closure does, place by place, for the call that the closure is passed to; so `map(&self.items, fn(x) { self.total += *x })` is fine. An owning closure reads or moves its captures when it is made. `MoveCheck` in `own.rs` reports a move out of a closure that can run again (E0311). The borrow checker sees captures as ordinary reads, borrows and moves, so E0301 after a closure took something needs only its own notes.
 
-**What task 6 finds.** Lowering owns a `TyCtx` it can add types to. `FnLowerer::local_map` maps a `LocalId` to a `Local`; a capture needs a `Place`.
+**What tasks 7a and 7b find.** `Checker::closure` takes a function type as a hint whose unknown parts are `Ty::ERROR`, and says itself what it still needs (E0237). So a method can ask for `fn(T) -> <unknown>` and read the result from the type of the literal. `infer.rs` does this for generic functions (`partial_fn`). For the methods that call their closure at most once:
 
-**What tasks 7a and 7b find.** `Checker::closure` takes a function type as a hint whose unknown parts are `Ty::ERROR`, and says itself what it still needs (E0237). So a method can ask for `fn(T) -> <unknown>` and read the result from the type of the literal. `infer.rs` does this for generic functions (`partial_fn`).
+- `check_body` in `closure.rs` chooses the mode; it must choose `Once` for them. The ownership rules and `Capture::by` handle `Once` already.
+- Lowering calls `closure_env` instead of lowering the argument, and then the body as `Callee::Fn(func, args)` with `Operand::Move(env)` as its first argument, if there is an environment. On the paths without the call the environment is dropped like any temporary. The test `called_once` in `lower/closure.rs` does this.
+- Other methods, like `sort_by`, take an ordinary `&fn` or `&mut fn`, and call it with `Callee::Value`.
+- Attacks 21, 23 and 24 of the notes, and 1 and 2 with the methods of `Vec`, become tests then. The others are in `tests/fail/closure_*.fe` and `tests/run/closure_*.fe`.
 
 ## Guide chapters to change
 
