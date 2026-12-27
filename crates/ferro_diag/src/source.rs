@@ -39,9 +39,14 @@ impl SourceFile {
         (line_idx + 1, col)
     }
 
+    /// Byte offset of the start of a 1-based line.
+    pub(crate) fn line_start(&self, line: usize) -> usize {
+        self.line_starts[line - 1] as usize
+    }
+
     /// Text of a 1-based line without its line terminator.
     pub fn line_text(&self, line: usize) -> &str {
-        let start = self.line_starts[line - 1] as usize;
+        let start = self.line_start(line);
         let end = self
             .line_starts
             .get(line)

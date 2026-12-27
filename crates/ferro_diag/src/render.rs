@@ -1,4 +1,7 @@
+use std::borrow::Cow;
 use std::fmt::Write;
+
+use unicode_width::UnicodeWidthStr;
 
 use crate::{Diagnostic, Label, Severity, SourceFile};
 
@@ -51,6 +54,16 @@ pub fn render_color(d: &Diagnostic, file: &SourceFile) -> String {
     render_with(d, file, &COLOR)
 }
 
+/// Give every tab a fixed width, independent of the terminal's tab stops
+/// and the width of the line-number gutter.
+fn expand_tabs(text: &str) -> Cow<'_, str> {
+    if text.contains('\t') {
+        Cow::Owned(text.replace('\t', "    "))
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
 fn render_with(d: &Diagnostic, file: &SourceFile, p: &Palette) -> String {
     let Palette {
         bold,
@@ -83,16 +96,23 @@ fn render_with(d: &Diagnostic, file: &SourceFile, p: &Palette) -> String {
         let (line, col) = file.line_col(main.span.lo);
         let _ = writeln!(out, "{pad}{accent}-->{reset} {}:{line}:{col}", file.name);
         let _ = writeln!(out, "{pad} {accent}|{reset}");
+        let mut previous_line = 0;
         for label in labels {
-            let (line, col) = file.line_col(label.span.lo);
+            let (line, _) = file.line_col(label.span.lo);
             let text = file.line_text(line);
-            let _ = writeln!(out, "{accent}{line:>width$} |{reset} {text}");
-            let (end_line, end_col) = file.line_col(label.span.hi);
-            let len = if end_line == line {
-                end_col.saturating_sub(col).max(1)
-            } else {
-                text.chars().count().saturating_sub(col - 1).max(1)
-            };
+            if line != previous_line {
+                let expanded = expand_tabs(text);
+                let _ = writeln!(out, "{accent}{line:>width$} |{reset} {expanded}");
+                previous_line = line;
+            }
+
+            // Keep the header in character columns, but measure the visible
+            // part of the span and its prefix in terminal cells.
+            let start = file.line_start(line);
+            let lo = (label.span.lo as usize - start).min(text.len());
+            let hi = (label.span.hi as usize - start).min(text.len());
+            let indent = expand_tabs(&text[..lo]).width();
+            let len = expand_tabs(&text[lo..hi]).width().max(1);
             let (marker, style) = if label.primary {
                 ("^", sev)
             } else {
@@ -107,7 +127,7 @@ fn render_with(d: &Diagnostic, file: &SourceFile, p: &Palette) -> String {
             let _ = writeln!(
                 out,
                 "{pad} {accent}|{reset} {}{style}{marker}{message}{reset}",
-                " ".repeat(col - 1)
+                " ".repeat(indent)
             );
         }
     }
@@ -190,6 +210,84 @@ error[E0301]: use of moved value `c`
             }
         }
         out
+    }
+
+    fn assert_layout(d: &Diagnostic, file: &SourceFile, expected: &str) {
+        assert_eq!(render(d, file), expected);
+        assert_eq!(strip_escapes(&render_color(d, file)), expected);
+    }
+
+    #[test]
+    fn aligns_after_tabs_and_wide_text_but_keeps_the_character_column() {
+        let src = "\t\"日本語\" + true";
+        let file = SourceFile::new("main.fe", src);
+        let start = src.find("true").unwrap() as u32;
+        let d = Diagnostic::error("E0202", "mismatched types")
+            .primary(Span::new(start, start + 4), "found bool");
+        let expected = "\
+error[E0202]: mismatched types
+ --> main.fe:1:10
+  |
+1 |     \"日本語\" + true
+  |                ^^^^ found bool
+";
+        assert_layout(&d, &file, expected);
+    }
+
+    #[test]
+    fn measures_a_multiline_label_up_to_the_first_line_end() {
+        let src = "e\u{301}\t界e\u{301}\nnext";
+        let file = SourceFile::new("main.fe", src);
+        let start = src.find('\t').unwrap() as u32;
+        let d = Diagnostic::error("E0202", "mismatched types")
+            .primary(Span::new(start, src.len() as u32), "");
+        let expected = "\
+error[E0202]: mismatched types
+ --> main.fe:1:3
+  |
+1 | e\u{301}    界e\u{301}
+  |  ^^^^^^^
+";
+        assert_layout(&d, &file, expected);
+    }
+
+    #[test]
+    fn keeps_zero_width_and_end_of_line_labels_visible() {
+        let src = "界界e\u{301}";
+        let file = SourceFile::new("main.fe", src);
+        let end = src.len() as u32;
+        let mark = src.find('\u{301}').unwrap() as u32;
+        let d = Diagnostic::error("E0001", "missing token")
+            .primary(Span::new(end, end), "insert here")
+            .secondary(Span::new(mark, end), "combining mark");
+        let expected = "\
+error[E0001]: missing token
+ --> main.fe:1:5
+  |
+1 | 界界e\u{301}
+  |      - combining mark
+  |      ^ insert here
+";
+        assert_layout(&d, &file, expected);
+    }
+
+    #[test]
+    fn prints_a_shared_line_once_with_labels_in_source_order() {
+        let file = SourceFile::new("main.fe", "f(s); g(s)");
+        let d = Diagnostic::error("E0301", "use of moved value")
+            .secondary(Span::new(8, 9), "same position")
+            .primary(Span::new(8, 9), "used here")
+            .secondary(Span::new(2, 3), "moved here");
+        let expected = "\
+error[E0301]: use of moved value
+ --> main.fe:1:9
+  |
+1 | f(s); g(s)
+  |   - moved here
+  |         ^ used here
+  |         - same position
+";
+        assert_layout(&d, &file, expected);
     }
 
     #[test]
