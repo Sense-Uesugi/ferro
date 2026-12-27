@@ -63,3 +63,8 @@ fn g2(v: Vec[int]) { conv(&v, fn(x) => y); } // error: E0201 @ 62
 fn g3() { let f = fn(x: Nope) => x } // error: E0204 @ 63
 fn g4() { (fn(x: int) => x)(true); } // error: E0202 @ 64
 fn g5(v: Vec[int]) { conv(&v, fn(x: &int) => x.nope()); } // error: E0225 @ 65
+
+// After a plain `&` a closure is a `fn`, also where a `mut fn` is fine.
+fn run(f: &mut fn()) {}
+fn h1(n: int) { var m = n
+  run(&fn() { m += 1 }) } // error: E0302 @ 70

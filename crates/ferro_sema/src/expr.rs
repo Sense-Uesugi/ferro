@@ -670,8 +670,10 @@ impl Checker<'_> {
     /// temporary. A borrowed function can't be borrowed again (E0310).
     fn ref_expr(&mut self, mutable: bool, a: ExprId, expected: Option<Ty>) -> Ty {
         let hint = match expected.and_then(|t| self.t.tcx.fn_ty(t)) {
-            // `&f` is passed as a `&fn(..)`.
+            // `&f` is passed as a `&fn(..)`. A closure after a plain `&` is
+            // a `fn` even for a `&mut fn(..)`, which takes a `&fn(..)` too.
             Some(f) if f.borrowed => Some(self.t.tcx.intern_fn(FnTy {
+                mutable: f.mutable && mutable,
                 borrowed: false,
                 ..f
             })),
