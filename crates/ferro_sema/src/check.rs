@@ -922,6 +922,9 @@ impl Checker<'_> {
     }
 
     pub(crate) fn mismatch(&mut self, found: Ty, expected: Ty, span: Span, hint: Option<String>) {
+        if self.has_error(found) || self.has_error(expected) {
+            return;
+        }
         let msg = format!(
             "expected `{}`, found `{}`",
             self.ty_name(expected),

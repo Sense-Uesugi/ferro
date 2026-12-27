@@ -104,7 +104,9 @@ impl Checker<'_> {
                 return self.t.tcx.intern(TyKind::Ref(mutable, elem));
             }
         }
-        self.not_iterable(e, ty);
+        if !self.has_error(ty) {
+            self.not_iterable(e, ty);
+        }
         Ty::ERROR
     }
 

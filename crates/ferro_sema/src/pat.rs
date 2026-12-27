@@ -356,6 +356,8 @@ impl Checker<'_> {
     fn bind_names_as_error(&mut self, p: PatId, mutable: bool, b: &mut Bindings) {
         self.t.pat_ty[p.0 as usize] = Ty::ERROR;
         let subs: Vec<PatId> = match &self.m.pat(p).kind {
+            // `None` is never a variable.
+            PatKind::Binding(name) if BuiltinEnum::of_variant(name.sym).is_some() => vec![],
             PatKind::Binding(name) => {
                 let name = *name;
                 if !b.list.iter().any(|(s, _, _)| *s == name.sym) {
@@ -651,10 +653,14 @@ impl Checker<'_> {
                 DPat::new(Ctor::Variant(v), fields)
             }
             PatKind::Tuple(elems) => {
-                // The wrong number of elements (E0202) shows only here if
-                // the pattern is `()`: it has no element of type `ERROR`.
-                let arity = self.t.tcx.tuple_elems(ty).map_or(0, |tys| tys.len());
-                if arity != elems.len() {
+                // A type that the pattern doesn't fit (E0202) shows only
+                // here if the pattern is `()`: it has no element of type
+                // `ERROR`.
+                let fits = match self.t.tcx.tuple_elems(ty) {
+                    Some(tys) => tys.len() == elems.len(),
+                    None => ty == Ty::UNIT && elems.is_empty(),
+                };
+                if !fits {
                     return None;
                 }
                 let fields = elems.iter().map(|e| self.dpat(*e)).collect::<Option<_>>()?;

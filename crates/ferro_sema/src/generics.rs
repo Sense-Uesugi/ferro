@@ -525,6 +525,13 @@ impl Checker<'_> {
         fault
     }
 
+    /// Whether `ty` is or contains the error type. What is wrong with such
+    /// a type is reported already, so not finding something for it isn't
+    /// another error.
+    pub(crate) fn has_error(&self, ty: Ty) -> bool {
+        self.arg_fault(ty) == Some(ArgFault::Error)
+    }
+
     /// The name and the type arguments of `Name[..]`, if `e` has that form
     /// and `Name` isn't a variable: `v[i]` is an element.
     pub(crate) fn bracketed(&self, e: ExprId) -> Option<(Ident, Vec<ExprId>)> {

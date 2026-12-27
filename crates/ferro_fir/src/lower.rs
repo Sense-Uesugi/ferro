@@ -386,6 +386,12 @@ impl<'a> FnLowerer<'a> {
                     pat, init, span, ..
                 } => {
                     self.lower_let(*pat, *init);
+                    if self.is_for_never(*pat) {
+                        // What follows may use its variables.
+                        self.pop_scope(*span);
+                        self.pop_scope(b.span);
+                        return;
+                    }
                     *span
                 }
                 ast::Stmt::Expr(e) => {
