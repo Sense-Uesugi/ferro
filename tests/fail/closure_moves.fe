@@ -1,0 +1,60 @@
+// Moves out of a closure that may run again (E0311), and moves in its body,
+// which are checked like those of any function.
+type P struct { name: String, n: int }
+type S struct { f: fn() -> int }
+impl P { fn eat(self) -> int { 1 }  fn look(&self) -> int { 2 } }
+
+fn twice(f: &fn() -> String) { f(); f(); }
+fn run(f: &mut fn()) { f() }
+fn takes(s: String) {}
+fn takes_fn(f: fn() -> int) {}
+fn test(f: &fn() -> bool) -> bool { f() }
+fn test_own(f: fn() -> bool) -> bool { f() }
+
+fn result(name: String) { twice(fn() => name) } // error: E0311 @ 14
+fn mutable(s: String) { var name = s
+    twice(fn() => name) } // error: E0311 @ 16
+fn argument(name: String) { run(fn() { takes(name) }) } // error: E0311 @ 17
+fn bound(name: String) { run(fn() { let n = name }) } // error: E0311 @ 18
+fn receiver(p: P) { run(fn() { p.eat(); }) } // error: E0311 @ 19
+fn returned(name: String) { twice(fn() { return name }) } // error: E0311 @ 20
+fn stored(name: String) -> fn() -> String { fn() => name } // error: E0311 @ 21
+fn matched(o: Option[String]) { run(fn() { match o { Some(s) => {}, None => {} } }) } // error: E0311 @ 22
+fn let_pattern(pair: (String, int)) { run(fn() { let (s, n) = pair }) } // error: E0311 @ 23
+fn question(r: Result[String, String]) -> fn() -> Result[int, String] { fn() { let s = r? // error: E0311 @ 24
+        Ok(1) } }
+fn function(f: fn() -> int) { run(fn() { takes_fn(f) }) } // error: E0311 @ 26
+fn boxed(b: Box[P]) { run(fn() { Box.into_inner(b); }) } // error: E0311 @ 27
+fn generic[T](x: T) { run(fn() { let y = x }) } // error: E0311 @ 28
+fn generic_clone[T: Clone](x: T) { run(fn() { let y = x }) } // error: E0311 @ 29
+
+// A closure in a closure takes from the outer one.
+fn inner_owner(name: String) { run(fn() { let f = fn() => name.len() }) } // error: E0311 @ 32
+fn inner_moves(name: String) { run(fn() { let f = fn() => name }) } // error: E0311 @ 33
+fn inner_counter() -> fn() -> mut fn() -> int { var n = 0
+    fn() { fn() { n += 1 // error: E0311 @ 35
+        n } } }
+fn inner_function(f: fn() -> int) { run(fn() { let g = fn() => f() }) } // error: E0311 @ 37
+fn inner_borrower(name: String) { run(fn() { run(fn() { takes(name) }) }) } // error: E0311 @ 38
+fn inner_own_local() { run(fn() { let s = "a"
+        run(fn() { takes(s) }) }) } // error: E0311 @ 40
+
+// Not a whole variable.
+fn field(p: P) { run(fn() { takes(p.name) }) } // error: E0306 @ 43
+fn element(v: Vec[String]) { run(fn() { takes(v[0]) }) } // error: E0306 @ 44
+fn behind(p: &P) { run(fn() { takes(p.name) }) } // error: E0305 @ 45
+fn parameter(f: &mut fn(&mut fn(&P))) { f(fn(p) { takes(p.name) }) } // error: E0305 @ 46
+
+// In a guard.
+fn guard(o: Option[String]) { match o { Some(s) if test_own(fn() => s.is_empty()) => {}, _ => {} } } // error: E0307 @ 49
+fn guard_moves(o: Option[String]) { match o { Some(s) if test(fn() { takes(s) // error: E0311 @ 50
+        true }) => {}, _ => {} } }
+
+// Fine: what the closure makes or is given is its own.
+fn own_values(p: P) { run(fn() { let q = P { name: "a", n: p.n }
+        takes(q.name.clone())
+        q.eat(); }) }
+fn copied(n: int) -> fn() -> fn() -> int { fn() => fn() => n }
+fn read(name: String) { twice(fn() => name.clone()) }
+
+fn main() {}
