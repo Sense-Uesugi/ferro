@@ -905,7 +905,7 @@ impl Hash for P {}
         // `Q`, `P`, the vector and the tuple.
         assert_eq!(made("let _ = q == q"), [4, 0, 0]);
         // `P` has its own `cmp`, for the tuple too.
-        assert_eq!(made("let _ = (1, q.p) < (2, P { x: 1 })"), [0, 1, 0]);
+        assert_eq!(made("let _ = (1, P { x: 2 }) < (2, P { x: 1 })"), [0, 1, 0]);
         assert_eq!(made("let _ = Some(Box.new(q.p.hash())).hash()"), [0, 0, 2]);
     }
 

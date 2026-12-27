@@ -1519,7 +1519,7 @@ mod tests {
         let lone = m.tcx.add_adt(AdtDef {
             name: "Lone".into(),
             span: Span::default(),
-            kind: AdtKind::Struct(vec![]),
+            kind: ferro_sema::AdtKind::Struct(vec![]),
             builtin: None,
             generic: None,
         });
