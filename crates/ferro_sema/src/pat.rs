@@ -356,6 +356,8 @@ impl Checker<'_> {
     fn bind_names_as_error(&mut self, p: PatId, mutable: bool, b: &mut Bindings) {
         self.t.pat_ty[p.0 as usize] = Ty::ERROR;
         let subs: Vec<PatId> = match &self.m.pat(p).kind {
+            // `None` is never a variable.
+            PatKind::Binding(name) if BuiltinEnum::of_variant(name.sym).is_some() => vec![],
             PatKind::Binding(name) => {
                 let name = *name;
                 if !b.list.iter().any(|(s, _, _)| *s == name.sym) {

@@ -38,8 +38,31 @@ impl<'a> FnLowerer<'a> {
         }
         // Like a one-arm `match`: a place is matched where it is.
         let place = self.place_of(init);
+        if self.is_for_never(pat) {
+            self.diverge(Terminator::Unreachable);
+            return;
+        }
         // The pattern is irrefutable, so it needs no tests.
         self.match_and_take(pat, place, None);
+    }
+
+    /// Whether `pat` takes apart a value of type `!`, which is allowed in
+    /// `let (a, b) = panic("..")`. Its parts have no types, so neither the
+    /// match nor the code that uses its variables can be lowered. Neither
+    /// ever runs.
+    pub(super) fn is_for_never(&self, pat: PatId) -> bool {
+        // In a program without errors, only such a pattern has this type.
+        self.t.pat_ty(pat) == Ty::ERROR
+            || match &self.m.pat(pat).kind {
+                PatKind::Tuple(subs) | PatKind::Or(subs) => {
+                    subs.iter().any(|&p| self.is_for_never(p))
+                }
+                PatKind::Variant { args, .. } => {
+                    args.iter().flatten().any(|&p| self.is_for_never(p))
+                }
+                PatKind::Struct { fields, .. } => fields.iter().any(|f| self.is_for_never(f.pat)),
+                PatKind::Wild | PatKind::Binding(_) | PatKind::Lit(_) | PatKind::Range(..) => false,
+            }
     }
 
     /// Whether `pat` moves parts of the scrutinee into its bindings.
@@ -98,6 +121,10 @@ impl<'a> FnLowerer<'a> {
 
     pub(super) fn lower_match(&mut self, dest: &Place, scrut: ExprId, arms: &[Arm]) {
         let place = self.place_of(scrut);
+        if arms.iter().any(|a| self.is_for_never(a.pat)) {
+            self.diverge(Terminator::Unreachable);
+            return;
+        }
         let join = self.new_block();
         for arm in arms {
             let next = self.new_block();
@@ -152,6 +179,10 @@ impl<'a> FnLowerer<'a> {
         els: Option<ExprId>,
     ) {
         let place = self.place_of(scrut);
+        if self.is_for_never(pat) {
+            self.diverge(Terminator::Unreachable);
+            return;
+        }
         let else_bb = self.new_block();
         let join = self.new_block();
         self.push_scope(ScopeKind::Vars);
@@ -185,6 +216,11 @@ impl<'a> FnLowerer<'a> {
         let scope_depth = self.scopes.len();
         self.push_scope(ScopeKind::Vars);
         let place = self.place_of(scrut);
+        if self.is_for_never(pat) {
+            self.pop_scope(span);
+            self.diverge(Terminator::Unreachable);
+            return;
+        }
         // When the pattern fails, only these are set.
         let temps = self.scopes.last().unwrap().locals.clone();
         let fail = if temps.is_empty() {

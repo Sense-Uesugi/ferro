@@ -1,0 +1,62 @@
+// A value of type `!` can be matched against any pattern: it is never made.
+// This once crashed the compiler.
+type P struct { n: int, s: String }
+type E enum { A(n: int), B }
+
+fn structs() -> int {
+    match return 1 { P { n, .. } => n + 1 }
+}
+
+fn lets() -> int {
+    let P { n, s } = return 2
+    println("{} {}", n, s)
+    n
+}
+
+fn enums() -> int {
+    match return 3 {
+        E.A(n) => n
+        _ => 5
+    }
+}
+
+fn guards() -> int {
+    match return 4 {
+        Some(x) if x == 3 => {
+            let y = x
+            y
+        }
+        None | Some(_) => 3
+    }
+}
+
+fn unknown() -> int {
+    let (a, b) = return 5
+    let () = return 6
+    a.foo + b.bar()
+}
+
+fn loops() -> int {
+    while let P { n: 1, s: t } = (return 6) { println("{:?}", t) }
+    3
+}
+
+fn alternatives() -> int {
+    if let Some((x, P { n: y, .. })) | Some((y, P { n: x, .. })) = (return 7) { x } else { 1 }
+}
+
+fn parts() -> int {
+    match (vec["dropped"], return 8) {
+        (_, Some(x)) => x
+        (_, P { n, .. }) => n
+    }
+}
+
+fn main() {
+    println("{} {} {} {}", structs(), lets(), enums(), guards())
+    println("{} {} {} {}", unknown(), loops(), alternatives(), parts())
+}
+
+// expect:
+// 1 2 3 4
+// 5 6 7 8
