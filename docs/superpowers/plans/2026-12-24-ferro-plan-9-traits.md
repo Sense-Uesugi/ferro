@@ -32,7 +32,7 @@ pub enum Op { Clone, Eq, Ord, Hash, Display, Drop }      // what a built-in trai
 pub struct TraitDef { pub name: String, pub span: Span, pub self_param: ParamId, pub methods: Vec<TraitMethod> }
 pub struct TraitMethod { pub name: Symbol, pub func: FnId, pub default: bool }
 pub struct ImplDef { pub bound: Bound, pub params: Vec<ParamId>, pub ty: Ty, pub span: Span, pub methods: Vec<Option<FnId>> }
-pub enum TyCtor { Plain(Ty), Tuple(usize), Box, Vec, Adt(AdtId), Template(TemplateId) }   // a new kind of type goes here
+pub enum TyCtor { Plain(Ty), Tuple(usize), Box, Rc, Vec, Adt(AdtId), Template(TemplateId) }   // a new kind of type goes here
 pub enum ImplSource { Written(ImplId, Vec<Ty>), Builtin, Param }
 pub struct Missing { pub bound: Bound, pub ty: Ty }      // the part of the type that is to blame
 pub enum OpImpl { User(FnId, Vec<Ty>), Builtin }
@@ -59,7 +59,9 @@ FirModule::user_op(&self, op: Op, ty: Ty) -> Option<&FirFn>   // the one questio
 ferro_fir::ops::ops_of(tcx: &TyCtx, f: &FirFn) -> Vec<(Op, Ty, Span)>
 ```
 
-**One table.** `ops_of` lists the operations in a function: `Rvalue::Clone`, comparisons, `StatementKind::Drop`, `{}`, `contains`, `clear`, `Callee::Op`. `mono` follows them through `op_impl` and `op_parts`, asks for the instances and fills `FirModule.ops`. The growth check follows the same three functions. The C generator asks `user_op` wherever it writes code for an operation. A new way to run an operation goes into `ops_of`, a new kind of type into `op_parts` and `ctor`; then all three agree.
+**One table.** `ops_of` lists the operations in a function: `Rvalue::Clone`, comparisons, `StatementKind::Drop`, `{}`, `contains`, `clear`, `Callee::Op`. `mono` follows them through `op_impl` and `op_parts`, asks for the instances and fills `FirModule.ops`. The growth check follows the same three functions. The C generator asks `user_op` wherever it writes code for an operation. A new way to run an operation goes into `ops_of`, a new kind of type into `op_parts` and `ctor`; then all three agree. For an `Rc`, a clone has no parts: it is another handle, so an `Rc[T]` is `Clone` whatever `T` is.
+
+**Limits.** An impl's function counts as itself in the limits on copies, not as the trait's function that the program calls. The span of an operation is there for that error: `queue_op` passes it on to `target`.
 
 **Symbols.** `i{impl}_{name}` for a function of an impl, `t{trait}_{name}` in a trait before it is specialized, `g{n}_{name}` for an instance.
 
@@ -96,15 +98,16 @@ Tasks 2, 3 and 4 run in parallel.
 **Task 3**
 
 - `needs_drop` is true for a type with a `Drop` impl. The headers of all impls are known before the first field is resolved, and so before `needs_drop` is first asked.
-- `not_clone` must stop at a type with `Drop` and without a `Clone` impl. While types are declared their fields aren't known, so a bound `T: Clone` in a field's type (`x: S[File]`) is answered too early. Keep those questions and ask them again after `finish_decls`. This must not be forgotten: such a type would be cloned bitwise.
+- `not_clone` goes through a type with `clone_params`, which stops at references and at `Rc`. It must also stop at a type with `Drop` and without a `Clone` impl. While types are declared their fields aren't known, so a bound `T: Clone` in a field's type (`x: S[File]`) is answered too early. Keep those questions and ask them again after `finish_decls`. This must not be forgotten: such a type would be cloned bitwise.
 - A bitwise copy is a correct clone only if no part needs a drop **and** no part has a written `Clone`. `has_clone_fn`, `owned_parts` and `clone_value` ask only the first.
 - `.clone()` on a type with a written impl reaches `Rvalue::Clone`, so `clone_value` is the one place to call the user's function.
+- Dropping the last handle of an `Rc` drops the value: `op_parts` says so, and the function that frees an `Rc` must call the written `drop`.
 - `drop` runs before the fields are dropped, also for a value that is dropped as a part: at the start of the type's drop function.
 - E0271: the parameters of a `Drop` impl have exactly the bounds of the type. Check it in `check_trait_impl`.
 
 **Task 4**
 
-- `ops_of` lists `{}` with the type of the argument, and `op_parts` looks through references and boxes.
+- `ops_of` lists `{}` with the type of the argument, and `op_parts` looks through references, boxes and `Rc`.
 - `to_string` takes a pointer. The value strings in `write_value` are C lvalues already.
 - The result of `to_string` is a `String` that has to be dropped after printing.
 
