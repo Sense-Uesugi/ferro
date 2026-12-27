@@ -22,12 +22,14 @@ const compare = [
   ['A missing value', 'nil', 'Option', 'Option'],
   ['An operation that fails', 'if err != nil', 'Result and ?', 'Result and ?'],
   ['A value of several shapes', 'Interfaces', 'Enums with data', 'Enums with data'],
-  ['Your own generic types', 'Yes', 'Yes', 'Not yet, planned for v0.2'],
+  ['Generic functions and types', 'Yes', 'Yes', 'Yes, checked where they are written'],
+  ['Shared behaviour', 'Interfaces, met implicitly', 'Traits', 'Traits, and dyn to choose at run time'],
+  ['Closures', 'Capture variables by reference', 'Fn, FnMut and FnOnce, with move', 'Borrow when passed to a call, own when kept'],
+  ['Several owners of one value', 'The garbage collector', 'Rc and Arc', 'Rc, read-only'],
   ['Concurrency', 'Goroutines', 'Threads and async', 'Not yet, planned for v0.4'],
 ];
 
 const roadmap = [
-  ['v0.2', 'Traits, generics, closures and Rc'],
   ['v0.3', 'Packages, ferro test and ferro fmt'],
   ['v0.4', 'Goroutines and channels'],
   ['v0.5', 'A native backend, aiming for debug builds faster than go build'],
@@ -72,7 +74,7 @@ const roadmap = [
           </p>
           <div class="actions">
             <a class="button solid" href="/docs/">Read the docs</a>
-            <a class="button" href="#install">Install v0.1</a>
+            <a class="button" href="#install">Install v0.2</a>
           </div>
         </div>
 
@@ -95,7 +97,7 @@ const roadmap = [
             ]}
           />
           <dl class="titleblock">
-            <div><dt>Version</dt><dd>0.1, an early learning project</dd></div>
+            <div><dt>Version</dt><dd>0.2, an early learning project</dd></div>
             <div><dt>Compiles to</dt><dd>A native executable, by way of C</dd></div>
             <div><dt>Runs on</dt><dd>Linux, x86-64</dd></div>
           </dl>
@@ -153,6 +155,33 @@ const roadmap = [
           <div class="result">
             <Terminal name="results" command="ferro run results.fe" label="The program’s output" />
             <p><a href="/docs/option-and-result/">Option and Result</a></p>
+          </div>
+        </article>
+      </section>
+
+      <section class="wrap pair">
+        <article aria-labelledby="traits">
+          <h2 id="traits">Write it once, for every type that fits</h2>
+          <p>
+            A trait says what a type can do. Here a vector has a price if its elements do. Generic code
+            is checked where you write it, so its errors never wait for whoever calls it.
+          </p>
+          <CodeSheet name="traits" label="A Ferro program with a trait and a generic impl" />
+          <div class="result">
+            <Terminal name="traits" command="ferro run traits.fe" label="The program’s output" />
+            <p><a href="/docs/traits/">Traits</a></p>
+          </div>
+        </article>
+        <article aria-labelledby="closures">
+          <h2 id="closures">Closures borrow for a call, and own what they keep</h2>
+          <p>
+            Pass a closure to a function, and it can read and change the variables around it until the
+            call ends. Store or return it, and it owns what it uses. You mark neither case.
+          </p>
+          <CodeSheet name="closures" label="A Ferro program that filters and sorts with closures" />
+          <div class="result">
+            <Terminal name="closures" command="ferro run closures.fe" label="The program’s output" />
+            <p><a href="/docs/closures/">Functions and closures</a></p>
           </div>
         </article>
       </section>
@@ -231,7 +260,8 @@ const roadmap = [
         <div class="prose">
           <h2 id="roadmap">Not ready for production</h2>
           <p>
-            Ferro is at v0.1. It compiles single-file programs, and the parts in the
+            Ferro is at v0.2, which added generics, traits, closures and <code>Rc</code>. It compiles
+            single-file programs, and the parts in the
             <a href="/docs/">language guide</a> work today. The syntax and the library will still
             change. This is what comes next.
           </p>

@@ -1,6 +1,6 @@
 # Ferro
 
-Ferro is a compiled programming language for people who like Go's simple syntax and fast builds but want Rust's memory safety: ownership instead of a garbage collector, enums with data, and `Option`/`Result` instead of nil. It is an early learning project at v0.1, and it is not ready for production use.
+Ferro is a compiled programming language for people who like Go's simple syntax and fast builds but want Rust's memory safety: ownership instead of a garbage collector, enums with data, and `Option`/`Result` instead of nil. It is an early learning project at v0.2, and it is not ready for production use.
 
 ## What it can do
 
