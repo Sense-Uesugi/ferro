@@ -46,6 +46,7 @@ pub fn check_with(
         trait_items: HashMap::new(),
         trait_impls: HashMap::new(),
         lost_methods: HashSet::new(),
+        late_bounds: vec![],
         self_ty: None,
         type_params: vec![],
         fn_type_params: HashMap::new(),
@@ -127,6 +128,9 @@ pub(crate) struct Checker<'a> {
     /// The methods of `impl` blocks whose header has an error. See
     /// `is_lost_method`.
     pub(crate) lost_methods: HashSet<(TypeRef, Symbol)>,
+    /// The generic types written while the types were declared, with their
+    /// arguments. See `check_late_bounds`.
+    pub(crate) late_bounds: Vec<(TemplateId, Vec<Ty>, Span)>,
     /// The type `Self` refers to: the `impl` type, while checking one.
     pub(crate) self_ty: Option<Ty>,
     /// The type parameters in scope. `Ty::ERROR` for one that an `impl`
@@ -474,6 +478,7 @@ impl Checker<'_> {
         for t in bad.large {
             self.large_type(t);
         }
+        self.check_late_bounds();
         for (decl, _, _) in &decls {
             let ty = self.decl_ty(*decl);
             if self.t.tcx.contains_itself(ty) {

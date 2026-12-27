@@ -307,7 +307,20 @@ impl Checker<'_> {
         let def = self.t.tcx.template(template);
         let what = format!("type `{}`", def.name);
         let params = def.params.clone();
-        self.bounds_hold(&params, args, span, |_| what.clone())
+        let ok = self.bounds_hold(&params, args, span, |_| what.clone());
+        if ok && self.t.tcx.declaring_types() {
+            self.late_bounds.push((template, args.to_vec(), span));
+        }
+        ok
+    }
+
+    /// Asks again whether the bounds hold in the types that were made while
+    /// the program's types were declared. In `x: Keep[File]`, the answer
+    /// can depend on the fields of `File`, which weren't known then.
+    pub(crate) fn check_late_bounds(&mut self) {
+        for (template, args, span) in std::mem::take(&mut self.late_bounds) {
+            self.template_bounds_hold(template, &args, span);
+        }
     }
 
     /// Checks that each of `args` satisfies the bounds of its parameter in
@@ -366,6 +379,24 @@ impl Checker<'_> {
                 ))
             }
             None => d,
+        }
+    }
+
+    /// `d`, whose hints may tell the user to copy a `ty`, with what that
+    /// takes if `ty` isn't `Clone`.
+    pub(crate) fn with_clone_help(&self, d: Diagnostic, ty: Ty) -> Diagnostic {
+        if !d.hints.iter().any(|h| h.contains(".clone()")) {
+            return d;
+        }
+        match self.t.tcx.find_impl(Bound::Clone, ty) {
+            Err(missing) if self.t.tcx.has_drop_impl(missing.ty) => {
+                let name = self.ty_name(missing.ty);
+                d.note(format!(
+                    "`.clone()` needs an impl of `Clone` for `{name}`, which has one of `Drop`"
+                ))
+            }
+            Err(_) => self.with_bound_hint(d, ty, Bound::Clone),
+            Ok(_) => d,
         }
     }
 
