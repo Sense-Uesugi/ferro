@@ -1,0 +1,176 @@
+// Written `eq`, `cmp` and `hash` run wherever a value is compared or
+// hashed, also inside other values and in generic code.
+type Name struct { text: String, seen: int }
+impl Eq for Name {
+    fn eq(&self, other: &Self) -> bool {
+        println("  {} == {}?", self.text, other.text)
+        self.text.to_lower() == other.text.to_lower()
+    }
+}
+impl Hash for Name {
+    fn hash(&self) -> uint { self.text.to_lower().hash() }
+}
+impl Ord for Name {
+    fn cmp(&self, other: &Name) -> Ordering {
+        println("  {} ? {}", self.text, other.text)
+        self.text.to_lower().cmp(&other.text.to_lower())
+    }
+}
+
+// The compiler's versions, which use those of `Name`.
+type Person struct { id: int, name: Name }
+impl Eq for Person {}
+impl Ord for Person {}
+impl Hash for Person {}
+
+// Greatest first, and only by one field.
+type Score struct { points: int, by: String }
+impl Eq for Score { fn eq(&self, o: &Score) -> bool { self.points == o.points } }
+impl Ord for Score { fn cmp(&self, o: &Score) -> Ordering { o.points.cmp(&self.points) } }
+
+// A generic type, with impls that need the trait from its argument, or not.
+type Tagged[T] struct { tag: int, value: T }
+impl[T: Eq] Eq for Tagged[T] {}
+impl[T] Ord for Tagged[T] { fn cmp(&self, o: &Self) -> Ordering { self.tag.cmp(&o.tag) } }
+impl[T: Hash] Hash for Tagged[T] {
+    fn hash(&self) -> uint { (self.tag, self.value.hash()).hash() }
+}
+
+// Methods of a type with the names of the traits' methods. They are its
+// own, and the operators don't use them.
+type Own struct { n: int }
+impl Own {
+    fn eq(&self, n: int) -> String { if self.n == n { "own eq" } else { "own ne" } }
+    fn hash(&self) -> int { self.n }
+}
+impl Eq for Own {}
+impl Hash for Own {}
+
+fn name(text: String) -> Name { Name { text, seen: 0 } }
+fn person(id: int, text: String) -> Person { Person { id, name: name(text) } }
+fn score(points: int) -> Score { Score { points, by: "me" } }
+
+fn position[T: Eq](v: &Vec[T], x: &T) -> int {
+    for i in 0..v.len() { if v[i] == *x { return i } }
+    -1
+}
+fn largest[T: Ord + Clone](v: &Vec[T]) -> Option[T] {
+    if v.is_empty() { return None }
+    var best = 0
+    for i in 1..v.len() { if v[i] > v[best] { best = i } }
+    Some(v[best].clone())
+}
+fn sort[T: Ord](v: &mut Vec[T]) {
+    for i in 1..v.len() {
+        var j = i
+        while j > 0 && v[j] < v[j - 1] {
+            v.swap(j, j - 1)
+            j -= 1
+        }
+    }
+}
+fn same_hash[T: Hash](a: &T, b: &T) -> bool { a.hash() == b.hash() }
+
+fn main() {
+    println("-- operators")
+    println("{}", name("Ann") == name("ANN"))
+    println("{}", name("Ann") != name("Bob"))
+    println("{}", name("ann") <= name("Bob"))
+    println("{}", name("Ann").eq(&name("bob")))
+    println("{:?}", name("Ann").cmp(&name("bob")))
+    println("{:?}", Ord.cmp(&name("b"), &name("A")))
+
+    println("-- parts")
+    println("{}", person(1, "Ann") == person(1, "ann"))
+    println("{}", person(1, "Ann") == person(2, "ann"))
+    println("{}", person(1, "Ann") < person(1, "bob"))
+    println("{}", Some(name("a")) == Some(name("A")))
+    println("{}", (Box.new(name("a")), Rc.new(name("b"))) == (Box.new(name("A")), Rc.new(name("B"))))
+    println("{}", vec[name("a"), name("b"), name("c")] == vec[name("a"), name("x"), name("c")])
+    println("{}", vec[name("a")] > vec[name("a"), name("b")])
+
+    println("-- contains")
+    println("{}", vec[name("a"), name("b"), name("c")].contains(&name("B")))
+    println("{}", vec[Some(name("a")), None].contains(&None))
+
+    println("-- hash")
+    println("{}", same_hash(&name("Ann"), &name("aNN")))
+    println("{}", same_hash(&vec[person(1, "Ann")], &vec[person(1, "aNN")]))
+    println("{}", name("x").hash() == "x".hash())
+    println("{}", Box.new(name("X")).hash() == "x".hash())
+
+    println("-- generic")
+    let scores = vec[score(3), score(9), score(5)]
+    println("{} {}", position(&scores, &score(5)), position(&scores, &score(4)))
+    println("{:?}", largest(&scores))
+    var sorted = scores
+    sort(&mut sorted)
+    println("{:?}", sorted)
+    println("{:?}", largest(&vec["pear", "plum", "fig"]))
+    let (a, b) = (Tagged { tag: 1, value: score(2) }, Tagged { tag: 2, value: score(2) })
+    println("{} {} {:?}", a == b, a < b, a.cmp(&b))
+    println("{}", Tagged { tag: 1, value: name("q") } == Tagged { tag: 1, value: name("Q") })
+    println("{}", same_hash(&Tagged { tag: 1, value: name("q") }, &Tagged { tag: 1, value: name("Q") }))
+    println("{}", Tagged { tag: 1, value: 1.5 } < Tagged { tag: 2, value: 0.5 })
+
+    println("-- own methods")
+    let own = Own { n: 5 }
+    println("{} {}", own.eq(5), own.hash())
+    println("{} {}", own == Own { n: 5 }, Eq.eq(&own, &Own { n: 6 }))
+    println("{}", Hash.hash(&own) == 5.hash())
+}
+
+// expect:
+// -- operators
+//   Ann == ANN?
+// true
+//   Ann == Bob?
+// true
+//   ann ? Bob
+// true
+//   Ann == bob?
+// false
+//   Ann ? bob
+// Less
+//   b ? A
+// Greater
+// -- parts
+//   Ann == ann?
+// true
+// false
+//   Ann ? bob
+// true
+//   a == A?
+// true
+//   a == A?
+//   b == B?
+// true
+//   a == a?
+//   b == x?
+// false
+//   a ? a
+// false
+// -- contains
+//   a == B?
+//   b == B?
+// true
+// true
+// -- hash
+// true
+// true
+// true
+// true
+// -- generic
+// 2 -1
+// Some(Score { points: 3, by: "me" })
+// [Score { points: 9, by: "me" }, Score { points: 5, by: "me" }, Score { points: 3, by: "me" }]
+// Some("plum")
+// false true Less
+//   q == Q?
+// true
+// true
+// true
+// -- own methods
+// own eq 5
+// true false
+// false

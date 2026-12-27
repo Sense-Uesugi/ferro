@@ -11,7 +11,9 @@ Ferro is a compiled programming language for people who like Go's simple syntax 
 - Checks ownership at compile time: moves, `.clone()`, `&T`/`&mut T` borrows and aliasing rules, all without lifetime annotations.
 - Frees memory deterministically, with no garbage collector.
 - Provides `Box[T]`, `Rc[T]`, `String`, `Vec[T]`, `Option[T]` and `Result[T, E]` with the `?` operator.
-- Has generic functions, types and methods, with the bounds `Copy`, `Clone`, `Eq` and `Ord`, compiled to one copy for each type.
+- Has generic functions, types and methods, with bounds such as `Copy`, `Clone`, `Eq` and `Ord`, compiled to one copy for each type.
+- Has traits with default methods and associated functions, for your own types and the built-in ones, and as bounds in generic code.
+- Prints your own types with `{}` once they implement `Display`, and builds strings with `format`.
 - Reads standard input with `read_line` and files with `read_file`.
 - Panics with a source location on overflow, division by zero, out-of-bounds indexing, and `unwrap` of `None`/`Err`.
 - Reports errors with a code, the source line, and a hint when a fix is mechanical.

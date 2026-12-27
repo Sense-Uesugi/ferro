@@ -13,8 +13,14 @@ impl Symbol {
     pub const OK: Symbol = Symbol(2);
     pub const ERR: Symbol = Symbol(3);
 
+    /// The variants of `Ordering`, for the same reason. Unlike the names
+    /// above, programs can use these for anything.
+    pub const LESS: Symbol = Symbol(4);
+    pub const EQUAL: Symbol = Symbol(5);
+    pub const GREATER: Symbol = Symbol(6);
+
     /// How many symbols a new interner already holds.
-    pub const PREDEFINED: u32 = 4;
+    pub const PREDEFINED: u32 = 7;
 }
 
 #[derive(Debug)]
@@ -36,7 +42,7 @@ impl Interner {
             map: HashMap::new(),
             strings: vec![],
         };
-        for name in ["Some", "None", "Ok", "Err"] {
+        for name in ["Some", "None", "Ok", "Err", "Less", "Equal", "Greater"] {
             interner.intern(name);
         }
         debug_assert_eq!(interner.strings.len() as u32, Symbol::PREDEFINED);
@@ -86,6 +92,9 @@ mod tests {
         assert_eq!(i.get(Symbol::NONE), "None");
         assert_eq!(i.find("Ok"), Some(Symbol::OK));
         assert_eq!(i.get(Symbol::ERR), "Err");
+        assert_eq!(i.get(Symbol::LESS), "Less");
+        assert_eq!(i.intern("Equal"), Symbol::EQUAL);
+        assert_eq!(i.get(Symbol::GREATER), "Greater");
         assert_eq!(i.intern("x"), Symbol(Symbol::PREDEFINED));
     }
 }

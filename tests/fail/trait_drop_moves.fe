@@ -1,0 +1,24 @@
+// Values with a `Drop` move like others: used once they are gone, `drop`
+// would run twice.
+type File struct { fd: int }
+impl Drop for File { fn drop(&mut self) {} }
+fn close(f: File) {}
+
+fn moves(f: File, g: File, h: File, v: Vec[File], c: bool) {
+    let a = f
+    let b = f // error: E0301 @ 9
+    close(g)
+    println("{}", g.fd) // error: E0301 @ 11
+    if c { close(h) }
+    close(h) // error: E0301 @ 13
+    let w = v
+    println("{}", v.len()) // error: E0301 @ 15
+}
+
+fn loops(f: File) {
+    for i in 0..3 {
+        close(f) // error: E0301 @ 20
+    }
+}
+
+fn main() {}

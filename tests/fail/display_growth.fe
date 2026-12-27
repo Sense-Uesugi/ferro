@@ -1,0 +1,16 @@
+// `{}` and `to_string` that need ever larger types.
+type W[T] struct { x: Vec[T] }
+impl[T: Display + Clone] Display for W[T] {
+    fn to_string(&self) -> String {
+        if self.x.is_empty() { return "" }
+        format("{}", W { x: vec[Box.new(self.x[0].clone())] }) // error: E0242 @ 6
+    }
+}
+type V[T] struct { x: T }
+impl[T: Display + Clone] Display for V[T] {
+    // The same type, and a part of it: that ends.
+    fn to_string(&self) -> String { format("{} {}", self.x, V { x: self.x.clone() }) }
+}
+fn main() {
+    println("{}", V { x: 1 })
+}

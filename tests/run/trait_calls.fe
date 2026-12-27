@@ -1,0 +1,68 @@
+// Calls on temporaries, on elements and in arguments, and the order of
+// what is found: the methods of a built-in type come before a trait's.
+trait Show { fn show(&self) -> String
+    fn eat(self) -> int
+    fn unit() -> Self
+    fn poke(&mut self) {}
+}
+type A struct { s: String }
+impl Show for A {
+    fn show(&self) -> String { self.s.clone() }
+    fn eat(self) -> int { self.s.len() }
+    fn unit() -> A { A { s: "u" } }
+    fn poke(&mut self) { self.s.push('!') }
+}
+trait Num {
+    fn as_u8(&self) -> u8
+    fn len(&self) -> int
+}
+impl Num for int {
+    fn as_u8(&self) -> u8 { 77 }
+    fn len(&self) -> int { 9 }
+}
+impl[T] Num for Vec[T] {
+    fn as_u8(&self) -> u8 { 78 }
+    fn len(&self) -> int { 99 }
+}
+type W[T: Show] struct { x: T }
+type Q struct { w: W[A] }
+fn make(s: String) -> A { A { s: s } }
+fn early[T: Show](x: T) -> int {
+    if x.show().len() > 3 { return x.eat() }
+    let y = { x }
+    y.eat() * 100
+}
+fn last[T: Show](v: &mut Vec[T]) -> String {
+    v[0].poke()
+    for x in &mut *v { x.poke() }
+    v[0].show()
+}
+fn or_unit[T: Show](x: Option[T]) -> T { match x { Some(t) => t, None => T.unit() } }
+fn main() {
+    println("{} {}", 300.as_u8(), 5.len())
+    println("{} {}", vec[1].len(), vec[1].as_u8())
+    println("{} {}", make("temp").show(), make("t").eat())
+    println("{} {}", early(make("abcd")), early(make("ab")))
+    println("{}", last(&mut vec[make("a"), make("b")]))
+    println("{}", or_unit(Some(make("z"))).show() + or_unit[A](None).show())
+    let q = Q { w: W { x: make("w") } }
+    println("{}", q.w.x.show())
+    let b = Box.new(make("boxed"))
+    println("{}", b.show())
+    var c = Box.new(make("m"))
+    c.poke()
+    println("{}", c.show())
+    println("{}", Show.eat(Box.into_inner(c)))
+}
+
+// expect:
+// 44 9
+// 1 78
+// temp 1
+// 4 200
+// a!!
+// zu
+// w
+// boxed
+// m!
+// 2

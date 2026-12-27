@@ -1,0 +1,87 @@
+// Receivers of every kind, on types behind references and in boxes.
+type Tree[T] struct { v: T, kids: Vec[Tree[T]] }
+
+trait Size {
+    fn size(&self) -> int
+    fn double(&self) -> int { twice(self) }
+    fn eat(self) -> int
+    fn grow(&mut self) { }
+}
+
+fn twice[T: Size](x: &T) -> int { x.size() * 2 }
+
+impl[T: Size] Size for Tree[T] {
+    fn size(&self) -> int {
+        var n = self.v.size()
+        for k in &self.kids { n += helper(k) }
+        n
+    }
+    fn eat(self) -> int { let Tree { v, kids } = self
+ v.eat() + kids.len() }
+}
+
+fn helper[T: Size](x: &T) -> int { x.size() }
+
+impl Size for int {
+    fn size(&self) -> int { 1 }
+    fn eat(self) -> int { self }
+    fn grow(&mut self) { *self += 1 }
+}
+impl Size for String {
+    fn size(&self) -> int { self.len() }
+    fn eat(self) -> int { self.len() + 100 }
+    fn grow(&mut self) { self.push('x') }
+}
+impl[T: Size] Size for Box[T] {
+    fn size(&self) -> int { 1000 + (**self).size() }
+    fn eat(self) -> int { 1000 + Box.into_inner(self).eat() }
+}
+impl[A: Size, B] Size for (B, A) {
+    fn size(&self) -> int { self.1.size() }
+    fn eat(self) -> int { let (_, a) = self
+ a.eat() }
+}
+
+fn grow_all[T: Size](v: &mut Vec[T]) {
+    for x in v { x.grow() }
+}
+
+fn eat2[T: Size + Copy](x: &T) -> int { x.eat() + (*x).eat() }
+
+fn main() {
+    let t = Tree { v: "abc", kids: vec[Tree { v: "de", kids: vec[] }] }
+    println("{} {}", t.size(), t.double())
+    println("{}", t.eat())
+    let b = Box.new(Box.new("hey"))
+    println("{}", b.size())
+    println("{}", b.eat())
+    println("{}", ("x", 4).eat())
+    var v = vec["a", "b"]
+    grow_all(&mut v)
+    println("{:?}", v)
+    let n = 7
+    println("{}", eat2(&n))
+    let bn = Box.new(5)
+    println("{}", bn.eat())
+    println("{}", Size.eat("four"))
+    var i = 3
+    i.grow()
+    Size.grow(&mut i)
+    println("{}", i)
+    println("{}", Clone.clone(&"dup"))
+    println("{}", twice(&Box.new(5)))
+}
+
+// expect:
+// 5 10
+// 104
+// 2003
+// 2103
+// 4
+// ["ax", "bx"]
+// 14
+// 1005
+// 104
+// 5
+// dup
+// 2002

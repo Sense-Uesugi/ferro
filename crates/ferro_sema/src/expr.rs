@@ -311,14 +311,24 @@ impl Checker<'_> {
             _ => None,
         };
         let d = match (self.t.tcx.kind(ty), bound) {
-            (TyKind::Param(_), Some(b)) => self.with_bound_hint(d, ty, b),
+            (_, Some(b)) => self.without_op(d, ty, b),
             (TyKind::Param(_), None) => {
                 d.note(format!("no bound allows `{op}` on a type parameter yet"))
             }
-            (TyKind::Rc(_), _) => d.hint("an operator needs the contents of an `Rc`: write `*r`; to ask whether two handles share one value, use `Rc.ptr_eq(&a, &b)`"),
+            (TyKind::Rc(_), _) => d.hint("arithmetic needs the contents of an `Rc`: write `*r`"),
             _ => d,
         };
         self.err(d);
+    }
+
+    /// `d`, about an operation that `ty` lacks because it doesn't implement
+    /// `b`, with the part of the type that is to blame and what to do.
+    pub(crate) fn without_op(&self, d: Diagnostic, ty: Ty, b: Bound) -> Diagnostic {
+        let Err(missing) = self.t.tcx.find_impl(b, ty) else {
+            return d;
+        };
+        let d = self.missing_note(d, ty, missing);
+        self.with_bound_hint(d, ty, b)
     }
 
     fn unary(&mut self, e: ExprId, op: UnOp, a: ExprId, expected: Option<Ty>) -> Ty {
@@ -595,7 +605,7 @@ impl Checker<'_> {
         let hint = expected.and_then(|t| self.t.tcx.pointee(t)).map(|(t, _)| t);
         let ty = self.expr_with(a, hint);
         if mutable {
-            self.check_mut_borrow(a, false);
+            self.check_mut_borrow(a, None);
         }
         if matches!(ty, Ty::ERROR | Ty::NEVER) {
             return ty;
@@ -654,7 +664,7 @@ impl Checker<'_> {
                 );
             }
             PlaceMut::BehindRef(false) => {
-                let why = self.read_only(lhs, false);
+                let why = self.read_only(lhs, None);
                 let msg = format!(
                     "cannot assign to `{}`, which is {}",
                     self.place_text(lhs),
@@ -896,6 +906,7 @@ impl Checker<'_> {
             "print" => Builtin::Print,
             "println" => Builtin::Println,
             "eprintln" => Builtin::Eprintln,
+            "format" => Builtin::Format,
             "panic" => Builtin::Panic,
             "read_line" => Builtin::ReadLine,
             "read_file" => Builtin::ReadFile,
@@ -929,6 +940,14 @@ impl Checker<'_> {
                         .primary(span, "")
                         .hint("did you mean to call it?"),
                 );
+                Ty::ERROR
+            }
+            None if self.trait_by_name.contains_key(&sym) => {
+                let msg = format!(
+                    "`{}` is a trait and cannot be used as a value",
+                    self.name(sym)
+                );
+                self.err(Diagnostic::error("E0201", msg).primary(span, "not a value"));
                 Ty::ERROR
             }
             None => {
@@ -1172,7 +1191,7 @@ impl Checker<'_> {
     }
 
     /// E0203 if a call doesn't have an argument for each of `params`.
-    fn check_arg_count(
+    pub(crate) fn check_arg_count(
         &mut self,
         call: ExprId,
         what: &str,
@@ -1296,7 +1315,9 @@ impl Checker<'_> {
     /// `sym`.
     pub(crate) fn find_variant(&self, sym: Symbol) -> Option<String> {
         let tcx = &self.t.tcx;
-        let plain = tcx.adts().iter().map(|d| (d.builtin, &d.name, &d.kind));
+        // `Ordering` isn't the program's: `Less` stays a name for anything.
+        let own = tcx.adts().iter().filter(|d| !tcx.is_ordering_def(d));
+        let plain = own.map(|d| (d.builtin, &d.name, &d.kind));
         let generic = tcx.templates().iter();
         let generic = generic.map(|t| (t.builtin, &t.name, &t.kind));
         plain
@@ -1452,6 +1473,12 @@ impl Checker<'_> {
         if matches!(b, Builtin::ReadLine | Builtin::ReadFile) {
             return self.io_call(call, b, args);
         }
+        let ret = match b {
+            Builtin::Print | Builtin::Println | Builtin::Eprintln => Ty::UNIT,
+            Builtin::Format => Ty::STRING,
+            Builtin::Panic => Ty::NEVER,
+            Builtin::ReadLine | Builtin::ReadFile => unreachable!("checked above"),
+        };
         let call_span = self.span(call);
         let fname = self.name(sym).to_string();
         let lit = args.first().and_then(|a| match &self.m.expr(*a).kind {
@@ -1469,17 +1496,16 @@ impl Checker<'_> {
                 Some(a) if self.t.ty(*a) == Ty::STRING && b == Builtin::Panic => d.hint(
                     "the message is written in place; to show a `String`, print it with `eprintln(\"{}\", s)` first",
                 ),
+                Some(a) if self.t.ty(*a) == Ty::STRING && b == Builtin::Format => d.hint(
+                    "the format string is written in place; a `String` goes in through a placeholder: `format(\"{}\", s)`",
+                ),
                 Some(a) if self.t.ty(*a) == Ty::STRING => d.hint(format!(
                     "the format string is written in place; print a `String` through a placeholder: `{fname}(\"{{}}\", s)`"
                 )),
                 _ => d,
             };
             self.err(d);
-            return if b == Builtin::Panic {
-                Ty::NEVER
-            } else {
-                Ty::UNIT
-            };
+            return ret;
         };
         self.t.expr_ty[args[0].0 as usize] = Ty::UNIT;
         let fmt_span = self.span(args[0]);
@@ -1491,7 +1517,7 @@ impl Checker<'_> {
                         .primary(call_span, ""),
                 );
             }
-            return Ty::NEVER;
+            return ret;
         }
         let pieces = match parse_format(&lit) {
             Ok(p) => p,
@@ -1501,7 +1527,7 @@ impl Checker<'_> {
                     Diagnostic::error("E0216", format!("invalid format string: {msg}"))
                         .primary(fmt_span, ""),
                 );
-                return Ty::UNIT;
+                return ret;
             }
         };
         let placeholders: Vec<bool> = pieces
@@ -1533,18 +1559,22 @@ impl Checker<'_> {
                 self.t.tcx.intern(TyKind::Ref(false, ty));
             }
             let debug = placeholders.get(i).copied().unwrap_or(true);
-            if !debug && !self.displayable(ty) {
+            if !debug && !self.displayable(ty) && !self.has_error(ty) {
                 let span = self.span(*a);
                 let msg = format!("`{}` cannot be formatted with `{{}}`", self.ty_name(ty));
-                self.err(
-                    Diagnostic::error("E0218", msg)
-                        .primary(span, "")
-                        .hint("use `{:?}` for debug output"),
-                );
+                let d = Diagnostic::error("E0218", msg)
+                    .primary(span, "")
+                    .hint("use `{:?}` for debug output");
+                let d = match self.t.tcx.find_impl(Bound::Display, ty) {
+                    // Of what the value points to, only that matters.
+                    Err(missing) => self.missing_note(d, self.t.tcx.auto_deref(ty), missing),
+                    Ok(_) => d,
+                };
+                self.err(self.with_bound_hint(d, ty, Bound::Display));
             }
         }
         self.t.fmt.insert(call, pieces);
-        Ty::UNIT
+        ret
     }
 
     /// `read_line()` or `read_file(path)`, which are called like
@@ -1563,19 +1593,10 @@ impl Checker<'_> {
         ret
     }
 
-    /// Types that `{}` can print: numbers, `bool`, `char` and `String`,
-    /// and references, boxes and `Rc`s of them (which print what they
-    /// point to).
+    /// Whether `{}` can print a value of type `ty`, or needn't: it is never
+    /// made, or an error is reported already.
     fn displayable(&self, ty: Ty) -> bool {
-        matches!(
-            self.t.tcx.kind(self.t.tcx.auto_deref(ty)),
-            TyKind::Int(_)
-                | TyKind::Float(_)
-                | TyKind::Bool
-                | TyKind::Char
-                | TyKind::String
-                | TyKind::Never
-                | TyKind::Error
-        )
+        matches!(self.t.tcx.auto_deref(ty), Ty::NEVER | Ty::ERROR)
+            || self.t.tcx.satisfies(ty, Bound::Display)
     }
 }

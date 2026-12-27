@@ -1,5 +1,5 @@
-//! Parsing of `println` format strings: `{}` and `{:?}` are placeholders,
-//! `{{` and `}}` are literal braces.
+//! Parsing of the format strings of `println` and `format`: `{}` and
+//! `{:?}` are placeholders, `{{` and `}}` are literal braces.
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum FmtPiece {

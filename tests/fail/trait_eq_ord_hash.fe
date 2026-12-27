@@ -1,0 +1,80 @@
+// `Eq`, `Ord` and `Hash`: impls that don't fit, and operations on types
+// that lack the trait. The error is about the part that has none.
+type A struct { x: int }
+type G[T] struct { x: T }
+type F struct { x: A }
+type E enum { One(a: int, b: Vec[A]), Two }
+type Price struct { value: f64 }
+type Never struct { a: int }
+
+// An empty impl needs the trait of every field.
+impl Eq for F {} // error: E0241 @ 11
+impl Ord for F {} // error: E0241 @ 12
+impl Eq for E {} // error: E0241 @ 13
+impl[T] Eq for G[T] {} // error: E0241 @ 14
+impl[T: Eq] Ord for G[T] {} // error: E0241 @ 15
+impl Eq for Price {}
+impl Ord for Price {}
+impl Hash for Price {} // error: E0241 @ 18
+type Unit struct { u: () }
+impl Eq for Unit {}
+impl Hash for Unit {}
+impl Ord for Unit {} // error: E0241 @ 22
+
+// The wrong method, or the wrong signature.
+impl Hash for A { fn equal(&self, other: &A) -> bool { true } } // error: E0262 @ 25
+impl Ord for Never { fn cmp(&self, other: &Never) -> int { 1 } } // error: E0263 @ 26
+impl Eq for Never { fn eq(&self, other: Never) -> bool { true } } // error: E0263 @ 27
+impl Eq for Vec[int] {} // error: E0266 @ 28
+impl Hash for Ordering {} // error: E0266 @ 29
+impl[T: Eq] Eq for (T,) {} // error: E0266 @ 30
+
+type P struct { x: int }
+type H[T] struct { x: T }
+impl[T: Eq] Eq for H[T] {}
+impl[T: Hash] Hash for H[T] {}
+fn need[T: Hash](x: &T) {}
+fn sorted[T: Ord](x: &Vec[T]) {}
+
+fn operators(p: P, q: P, h: H[P], v: Vec[(int, P)], o: Option[P]) {
+    let _ = p == q // error: E0219 @ 40
+    let _ = p != q // error: E0219 @ 41
+    let _ = p < q // error: E0219 @ 42
+    let _ = h == h // error: E0219 @ 43
+    let _ = v == v // error: E0219 @ 44
+    let _ = o >= None // error: E0219 @ 45
+    let _ = v.contains(&(1, q)) // error: E0219 @ 46
+    let _ = vec[1].contains(1) // error: E0202 @ 47
+    let _ = H { x: 1 } == H { x: true } // error: E0202 @ 48
+    let _ = H { x: 1 } < H { x: 2 } // error: E0219 @ 49
+    let _ = q == (return) // error: E0219 @ 50
+    let _ = () < () // error: E0219 @ 51
+}
+
+fn methods(p: P, h: H[P], v: Vec[P], r: Rc[P]) {
+    let _ = p.eq(&p) // error: E0225 @ 55
+    let _ = v.cmp(&v) // error: E0225 @ 56
+    let _ = h.hash() // error: E0241 @ 57
+    let _ = r.hash() // error: E0225 @ 58
+    let _ = 1.5.hash() // error: E0225 @ 59
+    let _ = Eq.eq(&p, &p) // error: E0241 @ 60
+    let _ = Hash.hash(&(1, 1.5)) // error: E0241 @ 61
+    let _ = 1.eq(2) // error: E0202 @ 62
+    let _ = 1.cmp(&true) // error: E0202 @ 63
+    let _ = "a".hash(1) // error: E0203 @ 64
+    let _: int = "a".hash() // error: E0202 @ 65
+    let _: bool = 1.cmp(&2) // error: E0202 @ 66
+}
+
+fn bounds[T: Ord, U](p: P, x: T, u: U) {
+    need(&p) // error: E0241 @ 70
+    need(&vec[Some(1.5)]) // error: E0241 @ 71
+    sorted(&vec[(1, P { x: 1 })]) // error: E0241 @ 72
+    let _ = x == x // error: E0219 @ 73
+    let _ = (x, 1) < (x, 2)
+    let _ = (u, 1) < (u, 2) // error: E0219 @ 75
+    let _ = x.hash() // error: E0225 @ 76
+    let _ = Some(u).hash() // error: E0225 @ 77
+}
+
+fn main() {}

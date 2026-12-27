@@ -1,0 +1,126 @@
+// Generic functions with bounds, for several types each, that reach other
+// impls through the bounds.
+trait Monoid {
+    fn zero() -> Self
+    fn plus(self, other: Self) -> Self
+    fn times(self, n: int) -> Self
+}
+
+impl Monoid for int {
+    fn zero() -> Self { 0 }
+    fn plus(self, other: Self) -> Self { self + other }
+    fn times(self, n: int) -> Self { self * n }
+}
+impl Monoid for String {
+    fn zero() -> Self { "" }
+    fn plus(self, other: Self) -> Self { self + other }
+    fn times(self, n: int) -> Self {
+        var all = ""
+        for _ in 0..n { all.push_str(&self) }
+        all
+    }
+}
+impl[A: Monoid, B: Monoid] Monoid for (A, B) {
+    fn zero() -> Self { (A.zero(), B.zero()) }
+    fn plus(self, other: Self) -> Self {
+        let (a, b) = self
+        let (c, d) = other
+        (a.plus(c), b.plus(d))
+    }
+    fn times(self, n: int) -> Self {
+        let (a, b) = self
+        (a.times(n), b.times(n))
+    }
+}
+impl[T: Monoid] Monoid for Option[T] {
+    fn zero() -> Self { None }
+    fn plus(self, other: Self) -> Self {
+        match (self, other) {
+            (Some(a), Some(b)) => Some(a.plus(b)),
+            (Some(a), None) | (None, Some(a)) => Some(a),
+            (None, None) => None,
+        }
+    }
+    fn times(self, n: int) -> Self {
+        match self {
+            Some(a) => Some(a.times(n)),
+            None => None,
+        }
+    }
+}
+
+fn sum[T: Monoid](v: Vec[T]) -> T {
+    var rest = v
+    var all = T.zero()
+    while let Some(x) = rest.pop() { all = x.plus(all) }
+    all
+}
+
+fn sum_copies[T: Monoid + Clone](v: &Vec[T]) -> T {
+    var all: T = Monoid.zero()
+    for x in v { all = Monoid.plus(all, x.clone()) }
+    all
+}
+
+// The parameters of an impl can be in any order.
+type Table[K, V] struct { rows: Vec[(K, V)] }
+trait Total { fn total(&self) -> String }
+impl[V: Monoid + Clone, K: Monoid + Clone] Total for Table[K, V] {
+    fn total(&self) -> String {
+        let s = sum_copies(&self.rows)
+        let (_, _) = s.clone()
+        "rows: " + count(&self.rows)
+    }
+}
+fn count[T](v: &Vec[T]) -> String { if v.is_empty() { "none" } else { "some" } }
+
+// Calls itself with a larger type and takes it apart again: that ends.
+trait Peel { fn peel(&self, n: int) -> int }
+impl Peel for int { fn peel(&self, n: int) -> int { *self + n } }
+impl Peel for String {
+    fn peel(&self, n: int) -> int { self.len() + n }
+}
+impl[T: Peel + Clone] Peel for Vec[T] {
+    fn peel(&self, n: int) -> int {
+        if n > 5 { n } else { again(&self[0], n + 1) + self[0].peel(n + 1) }
+    }
+}
+fn again[T: Peel + Clone](x: &T, n: int) -> int { vec[x.clone()].peel(n) }
+fn wrap[T: Peel + Clone](x: &T, n: int) -> int { vec[x.clone()].peel(n) }
+
+// Only the impl for `int` uses the default, so this ends too.
+trait Hop {
+    fn hop(self) -> String { "int, " + jump(vec[self]) }
+}
+impl Hop for int {}
+impl[T] Hop for Vec[T] {
+    fn hop(self) -> String { "vector" }
+}
+fn jump[T: Hop](x: T) -> String { x.hop() }
+
+fn main() {
+    println("{}", sum(vec[1, 2, 3]))
+    println("{}", sum(vec["a", "b", "c"]))
+    println("{:?}", sum(vec[(1, "x"), (2, "y")]).times(3))
+    println("{:?}", sum(vec[Some((1, "p")), None, Some((5, "q"))]))
+    let none: Vec[Option[int]] = vec[]
+    println("{:?}", sum_copies(&none))
+    println("{:?}", sum_copies(&vec[("k", 1), ("l", 2)]))
+    let t = Table { rows: vec[("k", 1), ("l", 2)] }
+    println("{}", t.total())
+    println("{} {}", wrap(&5, 0), wrap(&"four", 0))
+    println("{}", wrap(&vec["three"], 0))
+    println("{}", 5.hop())
+}
+
+// expect:
+// 6
+// abc
+// (9, "xyxyxy")
+// Some((6, "pq"))
+// None
+// ("kl", 3)
+// rows: some
+// 57 51
+// 187
+// int, vector

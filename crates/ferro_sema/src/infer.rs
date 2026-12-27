@@ -121,7 +121,7 @@ impl Checker<'_> {
                 let ty = self.expr_with(e, broken.then_some(Ty::ERROR));
                 if ty == Ty::NEVER {
                     never = true;
-                } else if self.arg_fault(ty) == Some(ArgFault::Error) {
+                } else if self.has_error(ty) {
                     broken = true;
                 } else if self.match_operand(generics, declared, ty, &mut map) {
                     for p in params {
@@ -424,6 +424,13 @@ impl Checker<'_> {
                 if self.is_builtin_name(*recv, "Vec") {
                     return Needs::Hint;
                 }
+                if self.trait_ref(*recv).is_some() {
+                    // `Self` comes from the arguments, or from the hint.
+                    return match args.first() {
+                        Some(_) => Needs::Nothing,
+                        None => Needs::Hint,
+                    };
+                }
                 if self.is_rc_name(*recv) {
                     return match RcFn::named(self.name(name.sym)) {
                         Some(RcFn::New | RcFn::TryUnwrap) => {
@@ -439,6 +446,7 @@ impl Checker<'_> {
                         }
                         match self.methods.get(&(TypeRef::Template(t), name.sym)) {
                             Some(&id) => self.fn_needs(id, 0, args),
+                            None if self.template_has_trait_fn(t, name.sym) => Needs::Hint,
                             None => Needs::Nothing,
                         }
                     }

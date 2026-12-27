@@ -1,0 +1,35 @@
+// Arguments of trait methods that never have a value.
+trait Two {
+    fn show(&self) -> String
+    fn two(&self, a: &Self, b: Self) -> int
+    fn eat(self) -> int { 1 }
+    fn same(self) -> Self { self }
+}
+impl Two for int {
+    fn show(&self) -> String { "i" }
+    fn two(&self, a: &Self, b: Self) -> int { *a + b }
+}
+impl Two for String {
+    fn show(&self) -> String { self.clone() }
+    fn two(&self, a: &Self, b: Self) -> int { a.len() + b.len() }
+}
+
+// Arguments that leave the function.
+fn a1(b: bool) -> int { Two.two(&5, panic("x"), 5) }
+fn a2(b: bool) -> int { 5.two(&3, return 7) }
+fn a3(s: String) -> int { s.two(&"abc", { println("late")
+    return 8 }) }
+fn a4(s: String, t: String) -> int { Two.two(&s, &"abc", if s.is_empty() { return 1 } else { t }) }
+fn a5(o: Option[String]) -> Option[int] { Some(o?.same().eat()) }
+fn main() {
+    println("{} {} {} {}", a2(true), a3("q"), a4("", "zz"), a4("x", "zz"))
+    println("{:?} {:?}", a5(None), a5(Some("x")))
+    println("{}", a1(true))
+}
+
+// expect:
+// late
+// 7 8 1 5
+// None Some(1)
+// expect-exit: 101
+// expect-stderr: panic at trait_never.fe:18:37: x

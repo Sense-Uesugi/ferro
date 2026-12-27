@@ -4,7 +4,7 @@
 //!   parameters, in the bindings of `match`, `if let` and `while let`, and
 //!   in `for` loop variables, so no reference outlives the call, match or
 //!   loop it was made for, and no lifetimes are needed;
-//! - what may be moved (E0305, E0306, E0307). Only whole variables are
+//! - what may be moved (E0305, E0306, E0307, E0312). Only whole variables are
 //!   moved, so the flow-sensitive check in `ferro_borrowck` (E0301) only
 //!   has to track whole variables;
 //! - aliasing (E0303, E0304), in the `alias` submodule.
@@ -16,7 +16,7 @@ use ferro_syntax::ast::*;
 
 use crate::check::{Checker, Generic};
 use crate::expr::PlaceMut;
-use crate::{ArgUse, Bound, BuiltinEnum, LocalId, MethodRes, RcFn, Res, Ty, TyKind};
+use crate::{ArgUse, BuiltinEnum, LocalId, MethodRes, RcFn, Res, Ty, TyKind};
 
 /// Where a type is written, for the E0310 checks.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -82,7 +82,8 @@ impl Checker<'_> {
                 }
                 ok
             }
-            TypeExprKind::Named(_) | TypeExprKind::Unit => true,
+            // `Dyn` is an error already.
+            TypeExprKind::Named(_) | TypeExprKind::Unit | TypeExprKind::Dyn(_) => true,
         }
     }
 
@@ -288,6 +289,8 @@ impl Checker<'_> {
             | MethodRes::Cast(_)
             | MethodRes::Method(_)
             | MethodRes::Assoc(_)
+            | MethodRes::Op(..)
+            | MethodRes::OpFn(..)
             | MethodRes::Clone
             | MethodRes::BoxInner
             | MethodRes::MemSwap
@@ -401,8 +404,8 @@ impl Checker<'_> {
 
 impl Checker<'_> {
     /// Reports moves of anything but a whole variable: out of a reference
-    /// (E0305), out of a field (E0306), and of a match binding inside its
-    /// arm's guard (E0307).
+    /// (E0305), out of a field (E0306), of a match binding inside its arm's
+    /// guard (E0307), and out of a type with a `drop` of its own (E0312).
     pub(crate) fn check_moves(&mut self, body: &Block) {
         MoveCheck {
             cx: self,
@@ -494,13 +497,14 @@ impl MoveCheck<'_, '_> {
 
     /// Checks a move of the value of `e`, which isn't Copy. For a
     /// scrutinee, `binding` is the pattern binding that moves it, and
-    /// `is_let` says whether the pattern is a `let`'s.
-    fn move_out(&mut self, e: ExprId, binding: Option<PatId>, is_let: bool) {
+    /// `is_let` says whether the pattern is a `let`'s. Returns true if it
+    /// reported an error.
+    fn move_out(&mut self, e: ExprId, binding: Option<PatId>, is_let: bool) -> bool {
         // Matching on a reference binds references, but a `let` can't
         // hold one.
         let suggest_ref_match = binding.is_some() && !is_let;
         if self.cx.t.variant.contains_key(&e) {
-            return;
+            return false;
         }
         let span = self.cx.span(e);
         let text = self.cx.place_text(e);
@@ -515,7 +519,7 @@ impl MoveCheck<'_, '_> {
                         .note("if the guard fails, the value is still needed by the arms after it")
                         .hint(format!("borrow it instead: pass `&{text}`"))
                 }
-                Some(Res::Local(_) | Res::Fn(_) | Res::Builtin(_)) | None => return,
+                Some(Res::Local(_) | Res::Fn(_) | Res::Builtin(_)) | None => return false,
             },
             ExprKind::Index(base, index) => {
                 let can_change = !matches!(self.cx.place_mutability(e), PlaceMut::BehindRef(false));
@@ -538,6 +542,9 @@ impl MoveCheck<'_, '_> {
                 .hint(hint)
             }
             ExprKind::Field(base, _) | ExprKind::TupleField(base, _, _) | ExprKind::Deref(base) => {
+                // Then no pattern can take it apart either (E0312).
+                let base_ty = self.cx.t.tcx.auto_deref(self.cx.t.ty(*base));
+                let whole = self.cx.t.tcx.has_drop_impl(base_ty);
                 if let Some(rc) = self.cx.around_rc(e) {
                     self.cx.move_out_of_rc(e, rc, suggest_ref_match)
                 } else if self.through_ref(e) {
@@ -576,14 +583,25 @@ impl MoveCheck<'_, '_> {
                         .primary(span, format!("moves a `{ty}` out of a box"))
                         .hint("take the value out with `Box.into_inner(...)` instead of `*`")
                 } else if !self.rooted_in_variable(e) {
+                    let hint = match whole {
+                        true => {
+                            "store the value in a variable first, then swap the field out with `std.mem.replace`"
+                        }
+                        false => {
+                            "store the value in a variable first, then take it apart with a pattern (`let` or `match`)"
+                        }
+                    };
                     Diagnostic::error("E0306", "cannot move a field out of a temporary value")
                         .primary(span, format!("moves a `{ty}` out of a field"))
-                        .hint("store the value in a variable first, then take it apart with a pattern (`let` or `match`)")
+                        .hint(hint)
                 } else {
                     let base_text = self.cx.place_text(*base);
                     let msg = format!("cannot move `{text}` out of `{base_text}`");
                     let hint = if suggest_ref_match {
                         borrow_hint(&text, true)
+                    } else if whole {
+                        let swap = swap_out(&format!("&mut {text}"), takes);
+                        format!("{swap}, or copy it with `{text}.clone()`")
                     } else {
                         format!(
                             "{}, copy it with `{text}.clone()`, or take `{base_text}` apart with a pattern (`let` or `match`)",
@@ -595,7 +613,7 @@ impl MoveCheck<'_, '_> {
                         .hint(hint)
                 }
             }
-            _ => return,
+            _ => return false,
         };
         let d = match binding {
             Some(b) => {
@@ -604,13 +622,10 @@ impl MoveCheck<'_, '_> {
             }
             None => d,
         };
-        // Following a hint must not lead straight into E0225.
-        let d = if d.hints.iter().any(|h| h.contains(".clone()")) {
-            self.cx.with_bound_hint(d, moved, Bound::Clone)
-        } else {
-            d
-        };
+        // Following a hint must not lead straight into the next error.
+        let d = self.cx.with_clone_help(d, moved);
         self.cx.err(d);
+        true
     }
 
     /// Whether the place `e` is part of a variable (`p.a.0`, `v[i]`),
@@ -653,8 +668,12 @@ impl MoveCheck<'_, '_> {
         let moving = pats
             .iter()
             .find_map(|p| self.cx.t.moving_binding(self.cx.m, *p));
-        if let Some(binding) = moving {
-            self.move_out(scrut, Some(binding), is_let);
+        if let Some(binding) = moving
+            && !self.move_out(scrut, Some(binding), is_let)
+        {
+            for &p in pats {
+                self.taken_apart(scrut, p, is_let);
+            }
         }
         if let Some(binding) = pats
             .iter()
@@ -663,6 +682,52 @@ impl MoveCheck<'_, '_> {
             self.mut_ref_out(scrut, Some(binding));
         }
         self.visit(scrut);
+    }
+
+    /// E0312 if the pattern `p`, matched against `scrut`, moves a part out
+    /// of a value whose type implements `Drop`: `drop` needs all of it. The
+    /// value can be the scrutinee or a part of it.
+    fn taken_apart(&mut self, scrut: ExprId, p: PatId, is_let: bool) {
+        let Some((guard, binding)) = self.guarded_binding(p) else {
+            return;
+        };
+        let (guard_ty, moved) = (self.cx.t.pat_ty(guard), self.cx.t.pat_ty(binding));
+        let (of, ty) = (self.cx.ty_name(guard_ty), self.cx.ty_name(moved));
+        let span = self.cx.m.pat(binding).span;
+        let hint = if is_let {
+            "borrow the part where you need it, or swap it out with `std.mem.replace`".to_string()
+        } else if self.rooted_in_variable(scrut) {
+            let text = self.cx.place_text(scrut);
+            format!("match on `&{text}` to bind references instead")
+        } else {
+            "match on a reference to the value to bind references instead".to_string()
+        };
+        let msg = format!("cannot move a part out of a `{of}`, because it implements `Drop`");
+        self.cx.err(
+            Diagnostic::error("E0312", msg)
+                .primary(span, format!("moves a `{ty}` out of it"))
+                .note("`drop` runs when the value goes away, and it may use every part")
+                .hint(hint),
+        );
+    }
+
+    /// The first binding in `p` that moves a part out of a value whose type
+    /// implements `Drop`, and the pattern that matches the whole value.
+    fn guarded_binding(&self, p: PatId) -> Option<(PatId, PatId)> {
+        let t = &self.cx.t;
+        let subs: Vec<PatId> = match &self.cx.m.pat(p).kind {
+            // It takes the value whole, or is a variant without fields.
+            PatKind::Binding(_) => return None,
+            PatKind::Wild | PatKind::Lit(_) | PatKind::Range(..) => return None,
+            PatKind::Or(alts) => return alts.iter().find_map(|&a| self.guarded_binding(a)),
+            PatKind::Tuple(subs) => subs.clone(),
+            PatKind::Variant { args, .. } => args.clone().unwrap_or_default(),
+            PatKind::Struct { fields, .. } => fields.iter().map(|f| f.pat).collect(),
+        };
+        if t.tcx.has_drop_impl(t.pat_ty(p)) {
+            return t.moving_binding(self.cx.m, p).map(|b| (p, b));
+        }
+        subs.iter().find_map(|&s| self.guarded_binding(s))
     }
 
     /// Checks the parts of `e`.
@@ -714,7 +779,7 @@ impl MoveCheck<'_, '_> {
             ExprKind::MethodCall(recv, name, args) => {
                 let res = self.cx.t.method.get(&e);
                 match res.and_then(|res| res.receiver(&self.cx.t)) {
-                    Some(ReceiverKind::Value) => self.by_value_receiver(*recv, *name),
+                    Some(ReceiverKind::Value) => self.by_value_receiver(e, *recv, *name),
                     // Borrowed, not a value (`E` in `E.V(x)`), or of a
                     // call that didn't resolve.
                     Some(ReceiverKind::Ref | ReceiverKind::RefMut) | None => self.visit(*recv),
@@ -811,22 +876,29 @@ impl MoveCheck<'_, '_> {
     /// The receiver of a method that takes `self` by value is moved. A
     /// receiver that is a reference or an `Rc` would be moved out of
     /// (E0305), and one that is a box would have its contents moved out
-    /// (E0306).
-    fn by_value_receiver(&mut self, recv: ExprId, method: Ident) {
+    /// (E0306). A method of a trait can also take the box or the `Rc`
+    /// itself, or a copy.
+    fn by_value_receiver(&mut self, call: ExprId, recv: ExprId, method: Ident) {
         let tcx = &self.cx.t.tcx;
         let recv_ty = self.cx.t.ty(recv);
-        if tcx.deref_target(recv_ty).is_none() {
+        let trait_self = self.cx.t.trait_self_ty(call);
+        let self_ty = trait_self.unwrap_or_else(|| tcx.auto_deref(recv_ty));
+        if self_ty == recv_ty {
             self.consumed(recv);
             return;
         }
-        let behind_ref = tcx.deref_mutability(recv_ty).is_some();
+        if trait_self.is_some_and(|ty| tcx.is_copy(ty)) {
+            self.visit(recv);
+            return;
+        }
+        let behind_ref = tcx.mutability_down_to(recv_ty, self_ty).is_some();
         let recv_text = self.cx.place_text(recv);
         let method = self.cx.name(method.sym).to_string();
         let label = format!("`{method}` takes `self` by value");
         let span = self.cx.span(recv);
         let temporary = !self.rooted_in_variable(recv);
-        let d = if self.cx.around_rc_deref(recv).is_some() {
-            self.cx.by_value_in_rc(recv, &method)
+        let d = if self.cx.around_rc_down_to(recv, self_ty).is_some() {
+            self.cx.by_value_in_rc(recv, self_ty, &method)
         } else if temporary && behind_ref {
             Diagnostic::error(
                 "E0305",

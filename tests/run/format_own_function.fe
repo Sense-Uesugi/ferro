@@ -1,0 +1,26 @@
+// A program's own `format` comes before the built-in one, like its own
+// version of every other built-in function. So does its own `to_string`.
+type Date struct { day: int, month: int }
+fn format(d: &Date, sep: char) -> String {
+    var s = d.day.to_string()
+    s.push(sep)
+    s + d.month.to_string()
+}
+impl Date {
+    fn to_string(&self, short: bool) -> int { if short { self.day } else { self.month } }
+    fn format(&self) -> String { format(self, '-') }
+}
+impl Display for Date {
+    fn to_string(&self) -> String { format(self, '/') }
+}
+fn generic[T: Display](x: &T) -> String { x.to_string() }
+
+fn main() {
+    let d = Date { day: 24, month: 12 }
+    println("{} {} {}", d, d.to_string(false), d.format())
+    println("{} {}", generic(&d), Display.to_string(&d))
+}
+
+// expect:
+// 24/12 12 24-12
+// 24/12 24/12

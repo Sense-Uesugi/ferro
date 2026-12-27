@@ -179,14 +179,18 @@ fn main() {
 }
 ```
 
-There are four bounds:
+These bounds are built in:
 
 | Bound | What it lets the body do | Types that have it |
 |---|---|---|
 | `Copy` | use a value again after moving it, read it out of a reference or a vector; also `.clone()` | numbers, `bool`, `char`, `()`, and tuples of these |
-| `Clone` | `.clone()` | every type |
-| `Eq` | `==`, `!=`, and `contains` on a vector | numbers, `bool`, `char`, `()`, `String` |
-| `Ord` | `<`, `<=`, `>`, `>=` | numbers, `bool`, `char` |
+| `Clone` | `.clone()` | every type, except those with a [`Drop`](20-traits.md#your-own-drop) and no `Clone` of their own |
+| `Eq` | `==`, `!=`, `.eq()`, and `contains` on a vector | numbers, `bool`, `char`, `()`, `String`, types with an `impl`, and built-in types made of these |
+| `Ord` | `<`, `<=`, `>`, `>=`, `.cmp()` | as `Eq`, without `()` |
+| `Hash` | `.hash()` | as `Eq`, without floats |
+| `Display` | `{}` and `.to_string()` | numbers, `bool`, `char`, `String`, and types that [say how they print](20-traits.md#printing-your-own-types) |
+
+The [traits](20-traits.md) of your program are bounds as well: `T: Shape` allows the methods that `Shape` declares, and explain the other rows in full.
 
 A bound gives only what its row says. `T: Ord` doesn't allow `==`; write `T: Ord + Eq` for both.
 
@@ -208,7 +212,7 @@ error[E0219]: cannot apply operator `==` to type `T`
   = hint: add a bound: `T: Eq`
 ```
 
-No bound allows arithmetic, `{}` or `std.mem.take`, so a function that adds up numbers of any type can't be written yet. A `T` has no fields and can't be matched on, except by a variable or `_`.
+No built-in bound allows arithmetic or `std.mem.take`. A function that adds up numbers of any type needs a [trait](20-traits.md) of your own with a method for it. A `T` has no fields and can't be matched on, except by a variable or `_`.
 
 A generic body is checked once, where it is written. Calling the function with a new type can't cause an error inside it. A type that lacks a bound is an error at the call:
 
@@ -221,7 +225,7 @@ fn main() {
 }
 ```
 
-If a type defines its own [`clone` method](10-ownership.md#clone), generic code doesn't call it: `.clone()` on a `T` is always the built-in copy.
+`.clone()` on a `T` uses the type's impl of [`Clone`](20-traits.md#your-own-clone) if it has one. A method called `clone` that isn't in such an impl is never called by generic code.
 
 ### Bounds on `impl` blocks and types
 
@@ -305,7 +309,3 @@ The compiler makes a separate copy of a generic function for each combination of
 ## Example
 
 [`examples/generics.fe`](../../../../../examples/generics.fe) builds a priority queue that works for any type of item and any type of priority, and uses it to plan work and to sort a list.
-
-## Planned
-
-- Traits (v0.2): bounds of your own, and `==`, `<` and `{}` for your own types.

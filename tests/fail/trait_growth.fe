@@ -1,0 +1,43 @@
+// Endless copies by way of a trait: the bound of one function leads to an
+// impl that calls the function again, with a larger type.
+trait Go {
+    fn go(self) -> int { jump(vec[self]) } // error: E0242 @ 4
+    fn stop(&self) -> int { 0 }
+}
+impl Go for int {}
+impl[T] Go for Vec[T] {}
+fn jump[T: Go](x: T) -> int { x.go() }
+
+// The impl passes on all of `self`.
+trait Peel { fn peel(&self) -> int }
+impl[T: Clone] Peel for Option[T] {
+    fn peel(&self) -> int { wrap(self) } // error: E0242 @ 14
+}
+fn wrap[T: Clone](x: &T) -> int { Some(x.clone()).peel() }
+
+// In the functions of one impl.
+type Pair[A, B] struct { a: A, b: B }
+trait Mix { fn mix(self) -> int }
+impl[A, B] Mix for Pair[A, B] {
+    fn mix(self) -> int {
+        let Pair { a, b } = self
+        Pair { a: (b, 1), b: a }.mix() // error: E0242 @ 24
+    }
+}
+
+// Turning the parts around, or taking them off, ends.
+trait Turn { fn turn(self) -> int }
+impl[A: Turn, B] Turn for (A, B) {
+    fn turn(self) -> int {
+        let (a, b) = self
+        (b, 1).again() + a.turn()
+    }
+}
+impl Turn for int { fn turn(self) -> int { self } }
+trait Again { fn again(self) -> int }
+impl[A, B] Again for (A, B) {
+    fn again(self) -> int { let (a, b) = self
+        (b, a).again() }
+}
+
+fn main() {}

@@ -8,6 +8,7 @@ use ferro_diag::{Diagnostic, Span};
 use ferro_syntax::Symbol;
 
 use crate::endless::EndlessField;
+use crate::traits::{Bound, ImplDef, ImplId, TraitDef, TyCtor};
 
 /// An interned type. Compare with `==`; look up its structure with
 /// `TyCtx::kind`.
@@ -163,15 +164,6 @@ impl Ty {
 /// functions are different types.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ParamId(pub u32);
-
-/// What a type parameter may require of its type arguments.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Bound {
-    Copy,
-    Clone,
-    Eq,
-    Ord,
-}
 
 #[derive(Clone, Debug)]
 pub struct ParamDef {
@@ -411,6 +403,11 @@ pub struct TyCtx {
     too_many: bool,
     /// Whether some type has a cached `needs_drop`.
     drops_cached: Cell<bool>,
+    // For `traits`.
+    pub(crate) traits: Vec<TraitDef>,
+    pub(crate) impls: Vec<ImplDef>,
+    pub(crate) impl_by_ctor: HashMap<(Bound, TyCtor), ImplId>,
+    pub(crate) ordering: Option<Ty>,
 }
 
 impl Default for TyCtx {
@@ -432,6 +429,10 @@ impl TyCtx {
             defer: false,
             too_many: false,
             drops_cached: Cell::new(false),
+            traits: vec![],
+            impls: vec![],
+            impl_by_ctor: HashMap::new(),
+            ordering: None,
         };
         for it in IntTy::ALL {
             tcx.intern(TyKind::Int(it));
@@ -540,7 +541,7 @@ impl TyCtx {
     /// The types that a type of structure `kind` is written with: `A` and
     /// `B` for `(A, B)`, `T` for `Vec[T]`, the type arguments of an
     /// instance.
-    pub(crate) fn parts<'a>(&'a self, kind: &'a TyKind) -> &'a [Ty] {
+    pub fn parts<'a>(&'a self, kind: &'a TyKind) -> &'a [Ty] {
         match kind {
             TyKind::Tuple(elems) => elems,
             TyKind::Ref(_, inner) | TyKind::Box(inner) | TyKind::Vec(inner) | TyKind::Rc(inner) => {
@@ -609,6 +610,11 @@ impl TyCtx {
     /// `finish_decls`; until then, only their names are known.
     pub fn begin_decls(&mut self) {
         self.defer = true;
+    }
+
+    /// Whether some types may not have their fields yet.
+    pub(crate) fn declaring_types(&self) -> bool {
+        self.defer
     }
 
     /// Replaces the types of all fields of `t` by `Ty::ERROR`.
@@ -856,56 +862,9 @@ impl TyCtx {
         found
     }
 
-    /// True if `ty` has what the bound `b` asks for. This is the one place
-    /// that decides it, for type arguments and for what a generic body may
-    /// do with a `T`. Traits (plan 9) will replace the answers for `Clone`,
-    /// `Eq` and `Ord` on the program's own types.
-    pub fn satisfies(&self, ty: Ty, b: Bound) -> bool {
-        match b {
-            Bound::Copy => self.is_copy(ty),
-            // Every type but a parameter can be cloned, for now.
-            Bound::Clone => self
-                .clone_params(ty)
-                .into_iter()
-                .all(|t| self.declares(t, Bound::Clone) || self.declares(t, Bound::Copy)),
-            // The types that `==` compares.
-            Bound::Eq => match self.kind(ty) {
-                TyKind::Int(_)
-                | TyKind::Float(_)
-                | TyKind::Char
-                | TyKind::Bool
-                | TyKind::Unit
-                | TyKind::String => true,
-                TyKind::Param(_) => self.declares(ty, b),
-                TyKind::Tuple(_)
-                | TyKind::Adt(_)
-                | TyKind::Ref(..)
-                | TyKind::Box(_)
-                | TyKind::Rc(_)
-                | TyKind::Vec(_)
-                | TyKind::Never
-                | TyKind::Error => false,
-            },
-            // The types that `<` compares.
-            Bound::Ord => match self.kind(ty) {
-                TyKind::Int(_) | TyKind::Float(_) | TyKind::Char | TyKind::Bool => true,
-                TyKind::Param(_) => self.declares(ty, b),
-                TyKind::Unit
-                | TyKind::String
-                | TyKind::Tuple(_)
-                | TyKind::Adt(_)
-                | TyKind::Ref(..)
-                | TyKind::Box(_)
-                | TyKind::Rc(_)
-                | TyKind::Vec(_)
-                | TyKind::Never
-                | TyKind::Error => false,
-            },
-        }
-    }
-
     /// The type parameters in `ty` whose values a clone of a `ty` copies.
-    /// A copy of a reference or an `Rc` leaves alone what it points to.
+    /// A copy of a reference or an `Rc` leaves alone what it points to, and
+    /// an impl of `Clone` has bounds of its own.
     pub(crate) fn clone_params(&self, ty: Ty) -> Vec<Ty> {
         let mut params = vec![];
         let mut seen = HashSet::new();
@@ -917,6 +876,7 @@ impl TyCtx {
             match self.kind(ty) {
                 TyKind::Param(_) => params.push(ty),
                 TyKind::Ref(..) | TyKind::Rc(_) => {}
+                TyKind::Adt(_) if self.impl_of(Bound::Clone, ty).is_some() => {}
                 kind @ (TyKind::Tuple(_) | TyKind::Adt(_) | TyKind::Box(_) | TyKind::Vec(_)) => {
                     todo.extend(self.parts(kind))
                 }
@@ -931,14 +891,6 @@ impl TyCtx {
             }
         }
         params
-    }
-
-    /// True if `ty` is a parameter declared with the bound `b`.
-    fn declares(&self, ty: Ty, b: Bound) -> bool {
-        match self.kind(ty) {
-            TyKind::Param(p) => self.param(*p).bounds.contains(&b),
-            _ => false,
-        }
     }
 
     // ----- structs and enums ---------------------------------------------
@@ -1070,9 +1022,15 @@ impl TyCtx {
     /// decides, also through boxes), otherwise true only if every
     /// reference on the way is `&mut`. The contents of an `Rc` may have
     /// other handles, so an `Rc` counts as a `&`.
-    pub fn deref_mutability(&self, mut ty: Ty) -> Option<bool> {
+    pub fn deref_mutability(&self, ty: Ty) -> Option<bool> {
+        self.mutability_down_to(ty, self.auto_deref(ty))
+    }
+
+    /// `deref_mutability` for an auto-deref that stops at the type `last`,
+    /// because a method takes a box or an `Rc` itself as `self`.
+    pub(crate) fn mutability_down_to(&self, mut ty: Ty, last: Ty) -> Option<bool> {
         let mut result = None;
-        loop {
+        while ty != last {
             if let Some((inner, mutable)) = self.pointee(ty) {
                 result = Some(result.unwrap_or(true) && mutable);
                 ty = inner;
@@ -1081,9 +1039,10 @@ impl TyCtx {
             } else if self.rc_inner(ty).is_some() {
                 return Some(false);
             } else {
-                return result;
+                break;
             }
         }
+        result
     }
 
     /// True if a value of type `ty` can hold a reference anywhere. Fields
@@ -1094,9 +1053,10 @@ impl TyCtx {
         self.info(ty).contains_ref
     }
 
-    /// True if dropping a value of type `ty` must free memory: a box, a
-    /// string, a vector or an `Rc`, or a tuple, struct or enum that holds
-    /// one anywhere. A parameter counts too, unless it is `Copy`.
+    /// True if something has to happen when a value of type `ty` is
+    /// dropped: it is a box, a string, a vector or an `Rc`, or its type has
+    /// an impl of `Drop`, or it is a tuple, struct or enum that holds such
+    /// a value anywhere. A parameter counts too, unless it is `Copy`.
     pub fn needs_drop(&self, ty: Ty) -> bool {
         if let Some(known) = self.info(ty).needs_drop.get() {
             return known;
@@ -1133,12 +1093,9 @@ impl TyCtx {
                 seen.insert(ty) && elems.iter().any(|t| self.find_drop(*t, seen))
             }
             TyKind::Adt(id) => {
-                seen.insert(ty)
-                    && self
-                        .adt(*id)
-                        .all_field_tys()
-                        .into_iter()
-                        .any(|t| self.find_drop(t, seen))
+                let fields = self.adt(*id).all_field_tys();
+                self.has_drop_impl(ty)
+                    || (seen.insert(ty) && fields.into_iter().any(|t| self.find_drop(t, seen)))
             }
             TyKind::Int(_)
             | TyKind::Float(_)
@@ -1358,8 +1315,11 @@ mod tests {
             assert_eq!(tcx.deref_mutability(ty), Some(false));
         }
         assert_eq!(tcx.strip_refs(r), rc);
-        assert!(!tcx.satisfies(rc, Bound::Copy) && !tcx.satisfies(rc, Bound::Eq));
-        assert!(!tcx.satisfies(rc, Bound::Ord));
+        assert!(!tcx.satisfies(rc, Bound::Copy));
+        // Compared by what it holds.
+        let unit = tcx.intern(TyKind::Rc(Ty::UNIT));
+        assert!(tcx.satisfies(rc, Bound::Eq) && tcx.satisfies(rc, Bound::Ord));
+        assert!(tcx.satisfies(unit, Bound::Eq) && !tcx.satisfies(unit, Bound::Ord));
         let to_ref = tcx.intern(TyKind::Ref(false, Ty::I64));
         let rc_ref = tcx.intern(TyKind::Rc(to_ref));
         assert!(tcx.contains_ref(rc_ref) && !tcx.contains_ref(rc));
@@ -1734,17 +1694,18 @@ mod tests {
         use Bound::*;
         let mut tcx = TyCtx::new();
         let holds = |tcx: &TyCtx, ty| -> Vec<Bound> {
-            let all = [Copy, Clone, Eq, Ord].into_iter();
+            let all = [Copy, Clone, Eq, Ord, Hash].into_iter();
             all.filter(|&b| tcx.satisfies(ty, b)).collect()
         };
-        for ty in [Ty::I64, Ty::U8, Ty::F64, Ty::BOOL, Ty::CHAR] {
-            assert_eq!(holds(&tcx, ty), [Copy, Clone, Eq, Ord]);
+        for ty in [Ty::I64, Ty::U8, Ty::BOOL, Ty::CHAR] {
+            assert_eq!(holds(&tcx, ty), [Copy, Clone, Eq, Ord, Hash]);
         }
-        assert_eq!(holds(&tcx, Ty::UNIT), [Copy, Clone, Eq]);
-        assert_eq!(holds(&tcx, Ty::STRING), [Clone, Eq]);
+        assert_eq!(holds(&tcx, Ty::F64), [Copy, Clone, Eq, Ord]);
+        assert_eq!(holds(&tcx, Ty::UNIT), [Copy, Clone, Eq, Hash]);
+        assert_eq!(holds(&tcx, Ty::STRING), [Clone, Eq, Ord, Hash]);
         let ints = tcx.intern(TyKind::Tuple(vec![Ty::I64, Ty::I64]));
         let int_ref = tcx.intern(TyKind::Ref(false, Ty::I64));
-        assert_eq!(holds(&tcx, ints), [Copy, Clone]);
+        assert_eq!(holds(&tcx, ints), [Copy, Clone, Eq, Ord, Hash]);
         assert_eq!(holds(&tcx, int_ref), [Copy, Clone]);
         let (b, v) = (
             tcx.intern(TyKind::Box(Ty::I64)),
@@ -1752,8 +1713,29 @@ mod tests {
         );
         let o = tcx.option(Ty::I64);
         for ty in [b, v, o] {
-            assert_eq!(holds(&tcx, ty), [Clone]);
+            assert_eq!(holds(&tcx, ty), [Clone, Eq, Ord, Hash]);
         }
+        // The part that is to blame, however deep it is. Types of the
+        // program have nothing without an impl.
+        let lone = tcx.add_adt(AdtDef {
+            name: "Lone".into(),
+            span: Span::default(),
+            kind: AdtKind::Struct(vec![]),
+            builtin: None,
+            generic: None,
+        });
+        let nested = tcx.intern(TyKind::Tuple(vec![Ty::I64, Ty::F64, lone]));
+        let nested = tcx.option(nested);
+        let nested = tcx.intern(TyKind::Vec(nested));
+        assert_eq!(holds(&tcx, nested), [Clone]);
+        for (bound, ty) in [(Eq, lone), (Ord, lone), (Hash, Ty::F64)] {
+            assert_eq!(
+                tcx.find_impl(bound, nested),
+                Err(crate::Missing { bound, ty })
+            );
+        }
+        let ordering = tcx.ordering();
+        assert_eq!(holds(&tcx, ordering), [Clone, Eq, Ord, Hash]);
 
         // A parameter has the bounds it declares, and Copy implies Clone.
         let cases: [(&[Bound], &[Bound]); 6] = [

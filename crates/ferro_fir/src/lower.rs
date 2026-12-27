@@ -37,7 +37,7 @@
 use std::collections::HashMap;
 
 use ferro_diag::Span;
-use ferro_sema::{Builtin, CallRes, Coercion, FnId, LocalId, MethodRes, Res, Tables};
+use ferro_sema::{Builtin, CallRes, Coercion, FnId, LocalId, MethodRes, Res, Tables, TraitItem};
 use ferro_syntax::ast::{self, ExprId, ExprKind, Module, ReceiverKind};
 use ferro_syntax::{Interner, Symbol};
 
@@ -60,7 +60,12 @@ pub fn lower_module(m: &Module, t: &Tables, interner: &Interner) -> FirModule {
         })
         .collect();
     let main = t.main_fn.expect("lowering requires a checked `main`").0 as usize;
-    FirModule { fns, main, tcx }
+    FirModule {
+        fns,
+        main,
+        tcx,
+        ops: HashMap::new(),
+    }
 }
 
 struct LoopFrame {
@@ -151,23 +156,56 @@ impl<'a> FnLowerer<'a> {
             self.register(local, ScopeKind::Vars);
         }
         self.cur = self.new_block();
-        self.lower_block_into(&return_place(), &decl.body);
-        self.pop_scope(decl.body.span);
-        self.terminate(Terminator::Return);
+        if let Some(body) = &decl.body {
+            self.lower_block_into(&return_place(), body);
+            self.pop_scope(body.span);
+            self.terminate(Terminator::Return);
+        }
         let base = self.interner.get(info.name).to_string();
-        let (name, symbol) = match info.owner.and_then(|t| self.tcx.adt_of(t)) {
-            Some((adt, def)) => (format!("{}.{base}", def.name), format!("m{}_{base}", adt.0)),
-            None => (base.clone(), format!("f_{base}")),
+        let (name, symbol, trait_method) = match (info.trait_item, info.owner) {
+            (Some(TraitItem::Decl(t, n)), _) => (
+                format!("{}.{base}", self.tcx.trait_def(t).name),
+                format!("t{}_{base}", t.0),
+                Some((t, n)),
+            ),
+            // Two traits can have a method with the same name.
+            (Some(TraitItem::Impl(id)), Some(owner)) => (
+                format!("{}.{base}", self.owner_name(owner)),
+                format!("i{}_{base}", id.0),
+                None,
+            ),
+            (None, Some(owner)) => {
+                let (adt, _) = self.tcx.adt_of(owner).expect("a struct or enum");
+                (
+                    format!("{}.{base}", self.owner_name(owner)),
+                    format!("m{}_{base}", adt.0),
+                    None,
+                )
+            }
+            (_, None) => (base.clone(), format!("f_{base}"), None),
         };
         FirFn {
             name,
             symbol,
             generics: info.generics.clone(),
+            trait_method,
             type_args: vec![],
             param_count: info.params.len(),
             ret_ty: info.sig.ret,
             locals: self.locals,
             blocks: self.blocks,
+        }
+    }
+
+    /// The type of an `impl` block in the name of its functions: without
+    /// type arguments, which `FirFn::full_name` adds.
+    fn owner_name(&self, ty: Ty) -> String {
+        match self.tcx.kind(ty) {
+            TyKind::Adt(id) => self.tcx.adt(*id).name.clone(),
+            TyKind::Vec(_) => "Vec".to_string(),
+            TyKind::Box(_) => "Box".to_string(),
+            TyKind::Rc(_) => "Rc".to_string(),
+            _ => self.tcx.display(ty),
         }
     }
 
@@ -316,6 +354,12 @@ impl<'a> FnLowerer<'a> {
                     pat, init, span, ..
                 } => {
                     self.lower_let(*pat, *init);
+                    if self.is_for_never(*pat) {
+                        // What follows may use its variables.
+                        self.pop_scope(*span);
+                        self.pop_scope(b.span);
+                        return;
+                    }
                     *span
                 }
                 ast::Stmt::Expr(e) => {
@@ -559,7 +603,7 @@ impl<'a> FnLowerer<'a> {
     }
 
     /// Operands that are only borrowed, left to right: the arguments of
-    /// `print`/`println`/`eprintln` and the operands of `+` and of
+    /// `print`/`println`/`eprintln`/`format` and the operands of `+` and of
     /// comparisons that aren't Copy. Copy values are read as for
     /// `operands`, and other values are read where they are, without
     /// moving. An element of a vector is borrowed right away, so that a bad
@@ -679,6 +723,16 @@ impl<'a> FnLowerer<'a> {
                 MethodRes::Assoc(id) => {
                     let ops = self.operands(args);
                     self.call_fn(dest, e, id, ops, span);
+                }
+                MethodRes::Op(op, ty) => {
+                    let sig = self.tcx.op_sig(op, ty);
+                    let mut ops = vec![self.borrowed_receiver(*recv, sig.params[0])];
+                    ops.extend(self.operands(args));
+                    self.emit_call(dest, Callee::Op(op, ty), ops, span);
+                }
+                MethodRes::OpFn(op, ty) => {
+                    let ops = self.operands(args);
+                    self.emit_call(dest, Callee::Op(op, ty), ops, span);
                 }
                 MethodRes::Clone => {
                     let place = self.strip_refs_place_of(*recv);
@@ -916,10 +970,31 @@ impl<'a> FnLowerer<'a> {
         match info.receiver.expect("method has a receiver") {
             ReceiverKind::Ref | ReceiverKind::RefMut => self.borrowed_receiver(recv, param_ty),
             // A value receiver is moved before the arguments are evaluated
-            // (`b.sum(b.bump())`). It is never a reference: sema rejects
-            // moving out of one (E0305).
-            ReceiverKind::Value => self.stable_operand(recv),
+            // (`b.sum(b.bump())`). Behind a reference or in a box it is a
+            // copy: sema rejects moving out of one (E0305, E0306).
+            ReceiverKind::Value if self.t.ty(recv) == param_ty => self.stable_operand(recv),
+            ReceiverKind::Value => {
+                let place = self.place_down_to(recv, param_ty);
+                let tmp = self.temp(param_ty);
+                let copy = Rvalue::Use(Operand::Copy(place));
+                self.assign(&tmp, copy, self.m.expr(recv).span);
+                Operand::Copy(tmp)
+            }
         }
+    }
+
+    /// The place of `e`, dereferenced until its type is `ty`: a method can
+    /// belong to a `Box[T]` or to the `T` in it.
+    fn place_down_to(&mut self, e: ExprId, ty: Ty) -> Place {
+        let mut place = self.place_of(e);
+        let mut at = self.t.ty(e);
+        while at != ty
+            && let Some(inner) = self.tcx.deref_target(at)
+        {
+            place = place.project(Proj::Deref);
+            at = inner;
+        }
+        place
     }
 
     /// The receiver `recv` of a method that takes `&self` or `&mut self`,
@@ -932,8 +1007,8 @@ impl<'a> FnLowerer<'a> {
         }
         // Borrow the value, reborrowing through references (`&*self` for
         // a `&mut self` calling a `&self` method).
-        let (_, mutable) = self.tcx.pointee(param_ty).expect("a reference receiver");
-        let place = self.deref_place_of(recv);
+        let (self_ty, mutable) = self.tcx.pointee(param_ty).expect("a reference receiver");
+        let place = self.place_down_to(recv, self_ty);
         let tmp = self.temp(param_ty);
         self.assign(&tmp, Rvalue::Ref(mutable, place), self.m.expr(recv).span);
         Operand::Copy(tmp)
@@ -1003,6 +1078,13 @@ impl<'a> FnLowerer<'a> {
                     stderr: b == Builtin::Eprintln,
                 };
                 (callee, self.borrowed_operands(&args[1..]))
+            }
+            CallRes::Builtin(Builtin::Format) => {
+                let pieces = self.t.fmt[&call].clone();
+                (
+                    Callee::Format { pieces },
+                    self.borrowed_operands(&args[1..]),
+                )
             }
             CallRes::Variant(..) => unreachable!("`lower_into` builds variants"),
             CallRes::Unresolved | CallRes::Expr(_) => {

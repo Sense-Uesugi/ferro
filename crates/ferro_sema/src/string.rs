@@ -54,7 +54,7 @@ impl Checker<'_> {
             return Ty::ERROR;
         };
         if m.receiver() == ReceiverKind::RefMut {
-            self.check_mut_borrow(recv, true);
+            self.check_mut_borrow(recv, Some(Ty::STRING));
         }
         let (params, ret) = self.string_sig(m);
         self.check_call_args(e, &format!("method `{method}`"), &params, args);

@@ -16,22 +16,22 @@ fn bad() { dup("s"); } // error: E0241 @ 13
 impl[T] Sorted[T] { fn q(&self) {} } // error: E0241 @ 16
 
 // The type's bound, in a signature.
-fn f(s: Sorted[String]) { s.foo() } // error: E0241 @ 19
+fn f(s: Sorted[Pt]) { s.foo() } // error: E0241 @ 19
 
 // The type's bound, in a field.
 type S[T] struct { s: Sorted[T] } // error: E0241 @ 22
 
 // The type's bound, in a literal.
-fn f2() { let s = Sorted { items: vec["a"] }; s.foo() } // error: E0241 @ 25
+fn f2() { let s = Sorted { items: vec[Pt { x: 1 }] }; s.foo() } // error: E0241 @ 25
 
 // The type's bound, written out.
-fn f3() { let s = Sorted[String] { items: vec["a"] } } // error: E0241 @ 28
+fn f3() { let s = Sorted[Pt] { items: vec[Pt { x: 1 }] } } // error: E0241 @ 28
 
 // The type's bound, inside a type argument.
-fn f4() { none[Sorted[String]](); } // error: E0241 @ 31
+fn f4() { none[Sorted[Pt]](); } // error: E0241 @ 31
 
 // Method of a bounded impl.
-fn f5(c: Cell[String]) { c.less(&"a"); } // error: E0241 @ 34
+fn f5(c: Cell[Pt]) { c.less(&Pt { x: 1 }); } // error: E0241 @ 34
 
 // Method of a bounded impl, generic.
 fn f6[T](c: Cell[T], t: T) { c.less(&t); } // error: E0241 @ 37

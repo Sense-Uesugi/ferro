@@ -70,7 +70,24 @@ impl Shape {
 
 ## Printing
 
-`{:?}` prints an enum the way it was built: `Circle(1.5)`, `Rect(2.0, 3.0)`, `Empty`. Enums have no `{}` form (E0218).
+`{:?}` prints an enum the way it was built: `Circle(1.5)`, `Rect(2.0, 3.0)`, `Empty`. `{}` works once the enum [says how it prints](20-traits.md#printing-your-own-types), and is E0218 until then.
+
+## Comparing
+
+Like structs, enums are compared once their type implements `Eq` and `Ord` (E0219 before that). Two values are equal if they are the same variant with equal fields. A variant that is declared earlier is less than a later one:
+
+```ferro
+type Level enum { Info, Warning(line: int), Error }
+impl Eq for Level {}
+impl Ord for Level {}
+
+fn main() {
+    println("{}", Level.Warning(3) == Level.Warning(4))    // false
+    println("{} {}", Level.Info < Level.Error, Level.Warning(3) < Level.Warning(4))    // true true
+}
+```
+
+See [comparing and hashing](20-traits.md#comparing-and-hashing).
 
 ## Using enum values
 

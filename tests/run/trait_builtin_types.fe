@@ -1,0 +1,69 @@
+// A trait of the program on every kind of built-in type, with default
+// methods that take and make values of `Self`.
+trait Show {
+    fn show(&self) -> String
+    fn list(self, n: int) -> Vec[Option[Self]] {
+        var v: Vec[Option[Self]] = vec[None]
+        v.push(Some(self))
+        v
+    }
+    fn drop_it(self) {}
+    fn swap_in(&mut self, x: Self) -> Self { std.mem.replace(self, x) }
+}
+impl Show for () { fn show(&self) -> String { "unit" } }
+impl Show for bool { fn show(&self) -> String { "bool" } }
+impl Show for char { fn show(&self) -> String { "char" } }
+impl Show for String { fn show(&self) -> String { "str " + *self } }
+impl Show for f64 { fn show(&self) -> String { "f64" } }
+impl Show for int { fn show(&self) -> String { "int" } }
+type Ptr[T: Eq] struct { b: Box[T] }
+impl[T: Eq + Show] Show for Ptr[T] { fn show(&self) -> String { "ptr " + (*self.b).show() } }
+type List enum { Nil, Cons(next: Box[List]) }
+impl Show for List { fn show(&self) -> String {
+    match self { Nil => ".", Cons(l) => "x" + l.show() } } }
+fn all[T: Show + Clone](x: T) {
+    println("{}", x.show())
+    let v = x.clone().list(1)
+    println("{:?}", v)
+    x.clone().drop_it()
+    var y = x.clone()
+    let old = y.swap_in(x)
+    println("{:?}", old)
+}
+fn main() {
+    ().show()
+    all(())
+    all(true)
+    all('c')
+    all("s")
+    all(1.5)
+    all(7)
+    all(Ptr { b: Box.new("deep") })
+    all(List.Cons(Box.new(List.Cons(Box.new(List.Nil)))))
+}
+
+// expect:
+// unit
+// [None, Some(())]
+// ()
+// bool
+// [None, Some(true)]
+// true
+// char
+// [None, Some('c')]
+// 'c'
+// str s
+// [None, Some("s")]
+// "s"
+// f64
+// [None, Some(1.5)]
+// 1.5
+// int
+// [None, Some(7)]
+// 7
+// ptr str deep
+// [None, Some(Ptr { b: "deep" })]
+// Ptr { b: "deep" }
+// xx.
+// [None, Some(Cons(Cons(Nil)))]
+// Cons(Cons(Nil))

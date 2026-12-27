@@ -68,7 +68,7 @@ String and character escapes: `\n`, `\t`, `\r`, `\0`, `\\`, `\"`, `\'` and `\u{X
 
 `vec[a, b]` is a vector literal; see [Vectors](14-vectors.md). `vec` is not a keyword, but `vec` followed by `[` always starts a literal, so a variable named `vec` can't be indexed.
 
-A string literal is a value of type `String`; see [Strings](13-strings.md). The format string of `print`/`println`/`eprintln` and the message of `panic` must be literals.
+A string literal is a value of type `String`; see [Strings](13-strings.md). The format string of `print`/`println`/`eprintln`/`format` and the message of `panic` must be literals.
 
 ## Keywords
 
@@ -77,7 +77,7 @@ fn let var type struct enum impl match if else for in while loop
 break continue return true false self Self
 ```
 
-`for` and `in` start a [`for` loop](04-functions-and-control-flow.md#for). `mut` is not a keyword: it only appears after `&`, in `&mut T`, `&mut x` and `&mut self`.
+`for` and `in` start a [`for` loop](04-functions-and-control-flow.md#for). `mut` is not a keyword: it only appears after `&`, in `&mut T`, `&mut x` and `&mut self`. Neither is `trait`: it starts a [trait](20-traits.md) where a declaration can stand, and is an ordinary name elsewhere.
 
 ## Operators and punctuation
 

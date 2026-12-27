@@ -356,8 +356,10 @@ impl Validator<'_> {
                     }
                     return Ok(ta);
                 }
-                // After a left operand of type `!`, the rest never runs.
-                let ta = if ta == Ty::NEVER { tb } else { ta };
+                // After a left operand of type `!`, the rest never runs,
+                // whether or not the right one has the operator.
+                let never = ta == Ty::NEVER;
+                let ta = if never { tb } else { ta };
                 self.expect_ty("right operand", tb, ta)?;
                 // Values that must be dropped are read where they are.
                 // Specialized code also reads others so.
@@ -388,7 +390,7 @@ impl Validator<'_> {
                     | BinOp::And
                     | BinOp::Or => !self.m.tcx.needs_drop(ta),
                 };
-                if !applies {
+                if !applies && !never {
                     return Err(format!("`{}` on `{}`", op.as_str(), self.ty_name(ta)));
                 }
                 Ok(match op {
@@ -402,6 +404,60 @@ impl Validator<'_> {
                 })
             }
         }
+    }
+
+    /// A call of the operation `op` on `ty`: references to its operands, and
+    /// a destination for the result (see `TyCtx::op_sig`).
+    fn op_call(&self, op: Op, ty: Ty, args: &[Operand], dest_ty: Ty) -> Result<(), String> {
+        self.only_own_params(ty)?;
+        let tcx = &self.m.tcx;
+        if op == Op::Drop || !self.can(ty, op.bound()) {
+            return Err("isn't there".into());
+        }
+        let (count, ret_ok) = match op {
+            Op::Clone => (1, dest_ty == ty),
+            Op::Eq => (2, dest_ty == Ty::BOOL),
+            Op::Ord => (2, tcx.is_ordering(dest_ty)),
+            Op::Hash => (1, dest_ty == Ty::U64),
+            Op::Display => (1, dest_ty == Ty::STRING),
+            Op::Drop => (1, dest_ty == Ty::UNIT),
+        };
+        if !ret_ok {
+            return Err(format!("result stored in a `{}`", self.ty_name(dest_ty)));
+        }
+        if args.len() != count {
+            return Err(format!("{} argument(s)", args.len()));
+        }
+        for a in args {
+            let found = self.operand_ty(a)?;
+            // A `!` argument is never passed.
+            if found != Ty::NEVER && tcx.pointee(found) != Some((ty, false)) {
+                return Err(format!("argument of type `{}`", self.ty_name(found)));
+            }
+        }
+        Ok(())
+    }
+
+    /// The arguments of `print` or `format`: one for each placeholder of
+    /// `pieces`, of a type that it can print.
+    fn format_args(&self, pieces: &[FmtPiece], args: &[Operand]) -> Result<(), String> {
+        let placeholders: Vec<bool> = pieces
+            .iter()
+            .filter_map(|p| match p {
+                FmtPiece::Lit(_) => None,
+                FmtPiece::Arg { debug } => Some(*debug),
+            })
+            .collect();
+        if placeholders.len() != args.len() {
+            return Err("print argument count does not match format".into());
+        }
+        for (debug, a) in placeholders.into_iter().zip(args) {
+            let ty = self.operand_ty(a)?;
+            if !debug && !self.can(self.m.tcx.auto_deref(ty), Bound::Display) {
+                return Err(format!("`{{}}` of a `{}`", self.ty_name(ty)));
+            }
+        }
+        Ok(())
     }
 
     /// A call of the `String` method `m`: the receiver reference, then
@@ -689,21 +745,26 @@ impl Validator<'_> {
                         }
                         Ok(())
                     }
+                    Callee::Op(op, ty) => {
+                        let name = format!("{op:?}");
+                        if target.is_none() {
+                            return Err(format!("call to `{name}` has no return block"));
+                        }
+                        self.op_call(*op, *ty, args, dest_ty)
+                            .map_err(|e| format!("`{name}` on `{}`: {e}", self.ty_name(*ty)))
+                    }
                     Callee::Print { pieces, .. } => {
-                        let placeholders = pieces
-                            .iter()
-                            .filter(|p| matches!(p, FmtPiece::Arg { .. }))
-                            .count();
-                        if placeholders != args.len() {
-                            return Err("print argument count does not match format".into());
-                        }
-                        for a in args {
-                            self.operand_ty(a)?;
-                        }
                         if target.is_none() {
                             return Err("print call has no return block".into());
                         }
-                        Ok(())
+                        self.format_args(pieces, args)
+                    }
+                    Callee::Format { pieces } => {
+                        if target.is_none() {
+                            return Err("call to `format` has no return block".into());
+                        }
+                        self.expect_ty("call destination", dest_ty, Ty::STRING)?;
+                        self.format_args(pieces, args)
                     }
                     Callee::Panic { .. } => {
                         if target.is_some() {
@@ -816,6 +877,7 @@ mod tests {
             fns: vec![f],
             main: 0,
             tcx: TyCtx::new(),
+            ops: Default::default(),
         }
     }
 
@@ -824,6 +886,7 @@ mod tests {
             name: "main".into(),
             symbol: "f_main".into(),
             generics: vec![],
+            trait_method: None,
             type_args: vec![],
             param_count: 0,
             ret_ty: Ty::UNIT,
@@ -1184,13 +1247,14 @@ mod tests {
         let ok = vec![
             assign(2, Rvalue::Str("hi".into())),
             assign(4, Rvalue::Binary(BinOp::Eq, s(), s())),
+            assign(4, Rvalue::Binary(BinOp::Lt, s(), s())),
             assign(2, Rvalue::Binary(BinOp::Add, s(), s())),
         ];
         assert_eq!(with(&m, ok, None), Ok(()));
-        let less = vec![assign(4, Rvalue::Binary(BinOp::Lt, s(), s()))];
+        let minus = vec![assign(2, Rvalue::Binary(BinOp::Sub, s(), s()))];
         assert_eq!(
-            with(&m, less, None),
-            Err("invalid FIR in `main`: bb0: `<` on `String`".into())
+            with(&m, minus, None),
+            Err("invalid FIR in `main`: bb0: `-` on `String`".into())
         );
         let moved = Operand::Move(Place::local(Local(2)));
         let moving = vec![assign(4, Rvalue::Binary(BinOp::Eq, s(), moved))];
@@ -1470,6 +1534,14 @@ mod tests {
         let five = Operand::Const(Const::Int(5), Ty::I64);
         assert_eq!(with_call(&m, vec![Ty::I64], five.clone()), Ok(()));
         let r = m.tcx.intern(TyKind::Ref(false, Ty::I64));
+        // A struct without an impl.
+        let lone = m.tcx.add_adt(AdtDef {
+            name: "Lone".into(),
+            span: Span::default(),
+            kind: ferro_sema::AdtKind::Struct(vec![]),
+            builtin: None,
+            generic: None,
+        });
         for (type_args, message) in [
             (
                 vec![],
@@ -1488,8 +1560,8 @@ mod tests {
                 "bb0: type argument `&i64` of `f` holds a reference",
             ),
             (
-                vec![m.tcx.option(Ty::I64)],
-                "bb0: type argument `Option[i64]` of `f` doesn't satisfy `Eq`",
+                vec![m.tcx.option(lone)],
+                "bb0: type argument `Option[Lone]` of `f` doesn't satisfy `Eq`",
             ),
         ] {
             let got = with_call(&m, type_args, five.clone());

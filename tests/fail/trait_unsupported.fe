@@ -1,0 +1,34 @@
+// What traits can't have yet.
+trait Into[T] { // error: E0272 @ 2
+    fn into(self) -> T
+}
+trait Base { fn base(&self) }
+trait Child: Base { // error: E0272 @ 6
+    fn child(&self)
+}
+trait Iter {
+    type Item // error: E0272 @ 10
+    fn next(&mut self) -> int
+    fn map[U](&self, x: U) -> U { x } // error: E0272 @ 12
+}
+trait Sized {
+    let size: int // error: E0272 @ 15
+}
+type A struct {}
+impl Into[int] for A { // error: E0272 @ 18
+    fn into(self) -> int { 1 }
+}
+impl Child for A { fn child(&self) {} }
+impl Iter for A {
+    type Item = int // error: E0272 @ 23
+    fn next(&mut self) -> int { 1 }
+}
+fn bound[T: Into[int]](x: T) {} // error: E0272 @ 26
+fn shape(x: &dyn Child) {} // error: E0272 @ 27
+fn boxed(x: Box[dyn Child]) {} // error: E0272 @ 28
+
+fn main() {
+    var a = A {}
+    a.child()
+    let _ = a.next()
+}

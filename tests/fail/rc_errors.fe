@@ -35,13 +35,13 @@ fn functions(r: Rc[int], s: Rc[String], n: &int) {
     let w = r.clone(1) // error: E0203 @ 35
 }
 
-// Handles aren't compared; what they hold is.
-fn operators(a: Rc[int], b: Rc[int], s: Rc[String], v: Vec[Rc[int]], p: Rc[Shape]) {
-    let same = a == b // error: E0219 @ 40
-    let less = a < b // error: E0219 @ 41
+// Handles are compared if what they hold is.
+fn operators(a: Rc[int], b: Rc[int], s: Rc[String], v: Vec[Rc[Shape]], p: Rc[Shape]) {
+    let same = p == p // error: E0219 @ 40
+    let less = p < p // error: E0219 @ 41
     let sum = a + b // error: E0219 @ 42
-    let fine = *a == *b && *s == "x" && *a < *b
-    let found = v.contains(&a) // error: E0219 @ 44
+    let fine = a == b && a < b && *a == *b && *s == "x" && *a < *b
+    let found = v.contains(&p) // error: E0219 @ 44
     println("{}", p) // error: E0218 @ 45
 }
 

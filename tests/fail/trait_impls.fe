@@ -1,0 +1,77 @@
+// Declarations of traits and impls that don't fit together.
+trait Show {
+    fn show(&self) -> int
+    fn twice(&self) -> int { self.show() * 2 }
+}
+trait Make {
+    fn make(n: int) -> Self
+    fn same(&self, other: &Self) -> bool
+    fn change(&mut self) { }
+}
+type A struct { x: int }
+type G[T] struct { x: T }
+type E enum { X, Y }
+
+// Names.
+trait A { fn a(&self) } // error: E0212 @ 16
+trait Show { fn a(&self) } // error: E0212 @ 17
+trait Eq { fn a(&self) } // error: E0212 @ 18
+trait Two { fn a(&self)
+    fn a(&self) } // error: E0212 @ 20
+fn param[Show](x: int) {} // error: E0212 @ 21
+
+// Something is missing, or doesn't belong.
+impl Show for A {} // error: E0261 @ 24
+impl Make for A { // error: E0261 @ 25
+    fn make(n: int) -> A { A { x: n } }
+    fn made(&self) {} // error: E0262 @ 27
+}
+impl Show for E {
+    fn show(&self) -> int { 1 }
+    fn show(&self) -> int { 2 } // error: E0212 @ 31
+}
+
+// Signatures.
+impl Make for E {
+    fn make(n: u8) -> E { E.X } // error: E0263 @ 36
+    fn same(&self, other: &E, more: int) -> bool { true } // error: E0263 @ 37
+    fn change(&self) { } // error: E0263 @ 38
+}
+impl[T] Make for G[T] {
+    fn make(n: int) -> G[int] { G { x: n } } // error: E0263 @ 41
+    fn same(self, other: &Self) -> bool { true } // error: E0263 @ 42
+    fn change(m: &mut Self) { } // error: E0263 @ 43
+}
+impl Make for int {
+    fn make(n: int) -> int { n }
+    fn same(&self, other: &Self) -> bool { *self == *other }
+    fn change[T](&mut self) { } // error: E0263 @ 48
+}
+
+// Twice.
+impl[T] Show for G[T] { fn show(&self) -> int { 1 } }
+impl[U: Eq] Show for G[U] { fn show(&self) -> int { 1 } } // error: E0265 @ 53
+
+// Types that can't have an impl, or not this one.
+impl Show for &int { fn show(&self) -> int { 1 } } // error: E0266 @ 56
+impl Show for Vec[int] { fn show(&self) -> int { 1 } } // error: E0266 @ 57
+impl[T] Show for (T, T) { fn show(&self) -> int { 1 } } // error: E0266 @ 58
+impl[T: Eq] Make for T { fn show(&self) -> int { 1 } } // error: E0266 @ 59
+impl[T] Show for Box[Vec[T]] { fn show(&self) -> int { 1 } } // error: E0266 @ 60
+impl[T, U] Show for Vec[T] { fn show(&self) -> int { 1 } } // error: E0243 @ 61
+impl Copy for A {} // error: E0266 @ 62
+impl Eq for int {} // error: E0266 @ 63
+impl[T] Clone for Vec[T] {} // error: E0266 @ 64
+
+// Things that aren't traits, or aren't types.
+impl Nope for A {} // error: E0204 @ 67
+impl Show for Nope {} // error: E0204 @ 68
+impl A for E {} // error: E0260 @ 69
+impl int for E {} // error: E0260 @ 70
+impl Show { } // error: E0260 @ 71
+fn arg(x: Show) {} // error: E0260 @ 72
+fn ret() -> Vec[Show] { vec[] } // error: E0260 @ 73
+fn bound[T: A](x: T) {} // error: E0260 @ 74
+fn no_bound[T: Drop](x: T) {} // error: E0270 @ 75
+
+fn main() {}

@@ -1,0 +1,13 @@
+// A type of the program that is called like the one in the signature of a
+// built-in trait isn't that type.
+type Ordering enum { Up, Down }
+
+type P struct { n: int }
+
+impl Eq for P {}
+
+impl Ord for P {
+    fn cmp(&self, _o: &P) -> Ordering { Ordering.Up } // error: E0263 @ 10
+}
+
+fn main() {}

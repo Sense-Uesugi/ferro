@@ -218,10 +218,17 @@ impl Checker<'_> {
 
     /// How many dereferences of a value of type `ty` give the contents of
     /// the innermost `Rc` that they go through, if there is one.
-    fn rc_level(&self, mut ty: Ty) -> Option<usize> {
+    fn rc_level(&self, ty: Ty) -> Option<usize> {
+        self.rc_level_down_to(ty, self.t.tcx.auto_deref(ty))
+    }
+
+    /// `rc_level` for an auto-deref that stops at the type `last`.
+    fn rc_level_down_to(&self, mut ty: Ty, last: Ty) -> Option<usize> {
         let mut found = None;
         let mut n = 0;
-        while let Some(inner) = self.t.tcx.deref_target(ty) {
+        while ty != last
+            && let Some(inner) = self.t.tcx.deref_target(ty)
+        {
             n += 1;
             if self.t.tcx.rc_inner(ty).is_some() {
                 found = Some(n);
@@ -250,7 +257,12 @@ impl Checker<'_> {
 
     /// `around_rc` for what auto-deref of `e` gives.
     pub(crate) fn around_rc_deref(&self, e: ExprId) -> Option<AroundRc> {
-        match self.rc_level(self.t.ty(e)) {
+        self.around_rc_down_to(e, self.t.tcx.auto_deref(self.t.ty(e)))
+    }
+
+    /// `around_rc_deref` for an auto-deref that stops at the type `last`.
+    pub(crate) fn around_rc_down_to(&self, e: ExprId, last: Ty) -> Option<AroundRc> {
+        match self.rc_level_down_to(self.t.ty(e), last) {
             Some(derefs) => Some(AroundRc { handle: e, derefs }),
             None => self.around_rc(e),
         }
@@ -264,13 +276,12 @@ impl Checker<'_> {
         is_place.then(|| format!("({}{text}).clone()", "*".repeat(rc.derefs)))
     }
 
-    /// Why the place `e`, or with `deref` what auto-deref of it gives, can
-    /// only be read.
-    pub(crate) fn read_only(&self, e: ExprId, deref: bool) -> ReadOnly {
-        let rc = if deref {
-            self.around_rc_deref(e)
-        } else {
-            self.around_rc(e)
+    /// Why the place `e`, or what auto-deref of it down to the type
+    /// `last` gives, can only be read.
+    pub(crate) fn read_only(&self, e: ExprId, last: Option<Ty>) -> ReadOnly {
+        let rc = match last {
+            Some(last) => self.around_rc_down_to(e, last),
+            None => self.around_rc(e),
         };
         match rc {
             Some(rc) => {
@@ -334,11 +345,14 @@ impl Checker<'_> {
     }
 
     /// E0305 for calling `method`, which takes `self` by value, on what
-    /// auto-deref of `recv` gives, which is inside an `Rc`.
-    pub(crate) fn by_value_in_rc(&self, recv: ExprId, method: &str) -> Diagnostic {
+    /// auto-deref of `recv` down to the type `last` gives, which is inside
+    /// an `Rc`.
+    pub(crate) fn by_value_in_rc(&self, recv: ExprId, last: Ty, method: &str) -> Diagnostic {
         let mut derefs = 0;
         let mut ty = self.t.ty(recv);
-        while let Some(inner) = self.t.tcx.deref_target(ty) {
+        while ty != last
+            && let Some(inner) = self.t.tcx.deref_target(ty)
+        {
             ty = inner;
             derefs += 1;
         }
@@ -368,7 +382,7 @@ impl Checker<'_> {
         if self.rc_level(self.t.ty(a)).is_none() {
             return false;
         }
-        let why = self.read_only(a, true);
+        let why = self.read_only(a, Some(self.t.tcx.auto_deref(self.t.ty(a))));
         let what = match self.expr_text(a) {
             Some(text) => format!("the elements of `{text}`"),
             None => "these elements".to_string(),

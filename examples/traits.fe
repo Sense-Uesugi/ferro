@@ -1,0 +1,157 @@
+// Prints lists of different types as tables with aligned columns. Shows a
+// trait with a default method and an associated function, impls for a
+// struct, an enum and a built-in type, trait bounds, and `Display`.
+
+// What a table needs to know about the type of its rows.
+trait Row {
+    // The titles of the columns. There is no row to ask: the list may be
+    // empty.
+    fn titles() -> Vec[String]
+
+    fn cells(&self) -> Vec[String]
+
+    // Whether to mark the row with a `*`. Most types don't.
+    fn marked(&self) -> bool {
+        false
+    }
+}
+
+// Prints any list whose elements are rows.
+fn table[T: Row](rows: &Vec[T]) {
+    let titles = T.titles()
+    var lines: Vec[Vec[String]] = vec[]
+    for row in rows {
+        lines.push(row.cells())
+    }
+
+    var widths: Vec[int] = vec[]
+    for i in 0..titles.len() {
+        var width = titles[i].chars().len()
+        for line in &lines {
+            let len = line[i].chars().len()
+            if len > width {
+                width = len
+            }
+        }
+        widths.push(width)
+    }
+
+    println("  {}", joined(&titles, &widths))
+    for i in 0..rows.len() {
+        let mark = if rows[i].marked() { '*' } else { ' ' }
+        println("{} {}", mark, joined(&lines[i], &widths))
+    }
+    println("")
+}
+
+// The cells side by side, each filled up with spaces to its width.
+fn joined(cells: &Vec[String], widths: &Vec[int]) -> String {
+    var line = ""
+    for i in 0..cells.len() {
+        line += cells[i]
+        for _ in cells[i].chars().len()..widths[i] + 2 {
+            line.push(' ')
+        }
+    }
+    line.trim()
+}
+
+// An amount of money. `{}` prints it as people write it.
+type Money struct {
+    cents: int
+}
+
+impl Display for Money {
+    fn to_string(&self) -> String {
+        let rest = self.cents % 100
+        let zero = if rest < 10 { "0" } else { "" }
+        format("{}.{}{} EUR", self.cents / 100, zero, rest)
+    }
+}
+
+type Product struct {
+    name: String
+    price: Money
+    stock: int
+}
+
+impl Row for Product {
+    fn titles() -> Vec[String] {
+        vec["product", "price", "stock"]
+    }
+
+    fn cells(&self) -> Vec[String] {
+        vec[self.name.clone(), self.price.to_string(), self.stock.to_string()]
+    }
+
+    fn marked(&self) -> bool {
+        self.stock == 0
+    }
+}
+
+type Event enum {
+    Sold(name: String, count: int)
+    Paid(amount: Money)
+}
+
+impl Row for Event {
+    fn titles() -> Vec[String] {
+        vec["event", "details"]
+    }
+
+    fn cells(&self) -> Vec[String] {
+        match self {
+            Sold(name, count) => vec["sold", format("{} x {}", count, name)]
+            Paid(amount) => vec["paid", format("{}", amount)]
+        }
+    }
+}
+
+// Pairs of anything that can be printed are rows too.
+impl[A: Display, B: Display] Row for (A, B) {
+    fn titles() -> Vec[String] {
+        vec["key", "value"]
+    }
+
+    fn cells(&self) -> Vec[String] {
+        vec[self.0.to_string(), self.1.to_string()]
+    }
+}
+
+fn main() {
+    let products = vec[
+        Product { name: "tea", price: Money { cents: 450 }, stock: 12 },
+        Product { name: "coffee", price: Money { cents: 1205 }, stock: 0 },
+        Product { name: "crème brûlée", price: Money { cents: 380 }, stock: 3 },
+    ]
+    table(&products)
+    table(&vec[
+        Event.Sold("tea", 2),
+        Event.Paid(Money { cents: 900 }),
+    ])
+
+    var value = 0
+    for p in &products {
+        value += p.price.cents * p.stock
+    }
+    table(&vec[("in stock", Money { cents: value })])
+    table(&vec[(1, 'a'), (20, 'b')])
+}
+
+// expect:
+//   product       price      stock
+//   tea           4.50 EUR   12
+// * coffee        12.05 EUR  0
+//   crème brûlée  3.80 EUR   3
+//
+//   event  details
+//   sold   2 x tea
+//   paid   9.00 EUR
+//
+//   key       value
+//   in stock  65.40 EUR
+//
+//   key  value
+//   1    a
+//   20   b
+//

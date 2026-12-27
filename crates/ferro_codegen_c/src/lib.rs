@@ -6,12 +6,13 @@ use std::path::Path;
 use ferro_diag::{SourceFile, Span};
 use ferro_fir::*;
 
+mod ops;
 mod types;
 
 use ferro_sema::BuiltinEnum;
 use types::{
     GenTypes, box_inner_fn, box_new_fn, c_type, clone_value, drop_fn, empty_value, empty_vec,
-    field_name, int_c_type, variant_field_name, vec_fn, write_value,
+    field_name, int_c_type, op_value, user_string, variant_field_name, vec_fn, write_value,
 };
 
 pub struct CodegenOptions {
@@ -399,13 +400,30 @@ impl FnGen<'_> {
             Rvalue::Binary(op, a, b) => {
                 let ty = self.ty(a);
                 let (a, b) = (self.operand(a), self.operand(b));
-                if ty == Ty::STRING {
-                    // The operands are places, read where they are.
-                    return match op {
-                        BinOp::Eq => format!("ferro_string_eq(&{a}, &{b})"),
-                        BinOp::Ne => format!("(!ferro_string_eq(&{a}, &{b}))"),
-                        BinOp::Add => format!("ferro_string_concat(&{a}, &{b})"),
-                        _ => unreachable!("`{}` on strings", op.as_str()),
+                // The operands of these types are places, read where they
+                // are. C compares the others.
+                let in_place = match self.m.tcx.kind(ty) {
+                    TyKind::String
+                    | TyKind::Tuple(_)
+                    | TyKind::Adt(_)
+                    | TyKind::Box(_)
+                    | TyKind::Rc(_)
+                    | TyKind::Vec(_) => true,
+                    TyKind::Int(_)
+                    | TyKind::Float(_)
+                    | TyKind::Bool
+                    | TyKind::Char
+                    | TyKind::Unit
+                    | TyKind::Param(_)
+                    | TyKind::Ref(..)
+                    | TyKind::Never
+                    | TyKind::Error => false,
+                };
+                if in_place {
+                    return match ops::compare(self.m, *op, &a, &b, ty) {
+                        Some(value) => value,
+                        None if *op == BinOp::Add => format!("ferro_string_concat(&{a}, &{b})"),
+                        None => unreachable!("`{}` on a value in place", op.as_str()),
                     };
                 }
                 let loc = self.loc(span);
@@ -604,6 +622,110 @@ impl FnGen<'_> {
         let _ = writeln!(self.out, "    {line}");
     }
 
+    /// The arguments of `print` or `format`: a C expression and the type.
+    fn values(&self, args: &[Operand]) -> Vec<(String, Ty)> {
+        args.iter().map(|a| (self.operand(a), self.ty(a))).collect()
+    }
+
+    /// Runs the program's `to_string` for the placeholders that need it,
+    /// from left to right and before anything is written. So what a
+    /// `to_string` prints itself can't end up in the middle of the line.
+    /// Gives, for each argument, the C variable with its string, if it has
+    /// one. If there are any, that opens a C block, which `drop_strings`
+    /// closes.
+    fn user_strings(
+        &mut self,
+        pieces: &[FmtPiece],
+        values: &[(String, Ty)],
+    ) -> Vec<Option<String>> {
+        let placeholders = pieces.iter().filter_map(|p| match p {
+            FmtPiece::Lit(_) => None,
+            FmtPiece::Arg { debug } => Some(*debug),
+        });
+        let strings: Vec<Option<String>> = placeholders
+            .zip(values)
+            .map(|(debug, (v, ty))| match debug {
+                true => None,
+                false => user_string(self.m, v, *ty),
+            })
+            .collect();
+        if strings.iter().any(Option::is_some) {
+            let _ = writeln!(self.out, "    {{");
+        }
+        let mut names = vec![];
+        for (i, call) in strings.into_iter().enumerate() {
+            names.push(call.map(|call| {
+                let _ = writeln!(self.out, "    ferro_string ferro_s{i} = {call};");
+                format!("ferro_s{i}")
+            }));
+        }
+        names
+    }
+
+    /// Drops what `user_strings` made.
+    fn drop_strings(&mut self, strings: &[Option<String>]) {
+        for s in strings.iter().flatten() {
+            let _ = writeln!(self.out, "    ferro_string_drop(&{s});");
+        }
+        if strings.iter().any(Option::is_some) {
+            let _ = writeln!(self.out, "    }}");
+        }
+    }
+
+    /// Writes `pieces` to `stream`, with `values` in the placeholders, or
+    /// the strings made for them.
+    fn write_pieces(
+        &mut self,
+        stream: &str,
+        pieces: &[FmtPiece],
+        values: &[(String, Ty)],
+        strings: &[Option<String>],
+    ) {
+        let mut args = values.iter().zip(strings);
+        for piece in pieces {
+            let line = match piece {
+                FmtPiece::Lit(s) => {
+                    let text = c_string(s);
+                    format!("ferro_write_str({stream}, {text}, {});", s.len())
+                }
+                FmtPiece::Arg { debug } => {
+                    match args.next().expect("placeholder count checked by sema") {
+                        (_, Some(s)) => write_value(self.m, stream, s, Ty::STRING, false),
+                        ((v, ty), None) => write_value(self.m, stream, v, *ty, *debug),
+                    }
+                }
+            };
+            let _ = writeln!(self.out, "    {line}");
+        }
+    }
+
+    /// Stores the `String` that `pieces` give with `values` in `dest`.
+    fn format(&mut self, pieces: &[FmtPiece], values: &[(String, Ty)], dest: &Place) {
+        let dest = self.place(dest);
+        // Text that is there already needs no stream.
+        let whole = match (pieces, values) {
+            ([], _) => Some("ferro_string_new()".to_string()),
+            ([FmtPiece::Lit(s)], _) => {
+                Some(format!("ferro_string_from({}, {})", c_string(s), s.len()))
+            }
+            ([FmtPiece::Arg { debug: false }], [(v, ty)]) => match *ty {
+                Ty::STRING => Some(clone_value(self.m, v, *ty)),
+                _ => user_string(self.m, v, *ty),
+            },
+            _ => None,
+        };
+        if let Some(whole) = whole {
+            let _ = writeln!(self.out, "    {dest} = {whole};");
+            return;
+        }
+        let strings = self.user_strings(pieces, values);
+        let _ = writeln!(self.out, "    {{ ferro_text ferro_t;");
+        let _ = writeln!(self.out, "    FILE *ferro_f = ferro_text_open(&ferro_t);");
+        self.write_pieces("ferro_f", pieces, values, &strings);
+        let _ = writeln!(self.out, "    {dest} = ferro_text_close(&ferro_t); }}");
+        self.drop_strings(&strings);
+    }
+
     fn terminator(&mut self, t: &Terminator) {
         match t {
             Terminator::Goto(bb) => {
@@ -652,40 +774,31 @@ impl FnGen<'_> {
                             args.join(", ")
                         );
                     }
+                    Callee::Op(Op::Display, ty) => {
+                        let value = (format!("(*{})", self.operand(&args[0])), *ty);
+                        self.format(&[FmtPiece::Arg { debug: false }], &[value], dest);
+                    }
+                    Callee::Op(op, ty) => {
+                        let args: Vec<String> = args.iter().map(|a| self.operand(a)).collect();
+                        let value = op_value(self.m, *op, *ty, &args);
+                        let _ = writeln!(self.out, "    {} = {value};", self.place(dest));
+                    }
                     Callee::Print {
                         pieces,
                         newline,
                         stderr,
                     } => {
                         let stream = if *stderr { "stderr" } else { "stdout" };
-                        let mut args = args.iter();
-                        for piece in pieces {
-                            let line = match piece {
-                                FmtPiece::Lit(s) => {
-                                    format!(
-                                        "ferro_write_str({stream}, {}, {});",
-                                        c_string(s),
-                                        s.len()
-                                    )
-                                }
-                                FmtPiece::Arg { debug } => {
-                                    let a = args.next().expect("placeholder count checked by sema");
-                                    write_value(
-                                        self.m,
-                                        stream,
-                                        &self.operand(a),
-                                        self.ty(a),
-                                        *debug,
-                                    )
-                                }
-                            };
-                            let _ = writeln!(self.out, "    {line}");
-                        }
+                        let values = self.values(args);
+                        let strings = self.user_strings(pieces, &values);
+                        self.write_pieces(stream, pieces, &values, &strings);
                         if *newline {
                             let _ = writeln!(self.out, "    ferro_write_newline({stream});");
                         }
+                        self.drop_strings(&strings);
                         let _ = writeln!(self.out, "    {} = 0;", self.place(dest));
                     }
+                    Callee::Format { pieces } => self.format(pieces, &self.values(args), dest),
                     Callee::Panic { message } => {
                         let _ = writeln!(
                             self.out,
@@ -747,6 +860,7 @@ mod tests {
         let t = ferro_sema::check(&m, &interner, &mut diags);
         assert!(!diags.has_errors(), "{:?}", diags.into_vec());
         let fir = ferro_fir::lower_module(&m, &t, &interner);
+        let fir = ferro_fir::mono::specialize(fir).expect("few copies");
         generate(&fir, file, &CodegenOptions { checked: true })
     }
 
@@ -852,6 +966,37 @@ fn main() {
             }
         }
         starts(5, "int main(void)");
+    }
+
+    /// Functions that compare and hash are made only for the types that the
+    /// program does that to, and for their parts.
+    #[test]
+    fn comparing_functions_are_made_on_demand() {
+        let types = "\
+type P struct { x: int }
+type Q struct { p: P, v: Vec[(int, P)] }
+impl Eq for P {}
+impl Eq for Q {}
+impl Ord for P { fn cmp(&self, o: &P) -> Ordering { o.x.cmp(&self.x) } }
+impl Hash for P {}
+";
+        let made = |body: &str| {
+            let c = generate_c(&SourceFile::new(
+                "t.fe",
+                format!("{types}fn main() {{ let q = Q {{ p: P {{ x: 1 }}, v: vec[] }}\n{body} }}"),
+            ));
+            ["ferro_eq_", "ferro_cmp_", "ferro_hash_"].map(|start| {
+                let made = |l: &&str| l.starts_with("static") && l.contains(start);
+                c.lines().filter(made).filter(|l| l.ends_with('{')).count()
+            })
+        };
+        assert_eq!(made("println(\"{:?} {}\", q, 1 == 2)"), [0, 0, 0]);
+        assert_eq!(made("let _ = q.p == q.p"), [1, 0, 0]);
+        // `Q`, `P`, the vector and the tuple.
+        assert_eq!(made("let _ = q == q"), [4, 0, 0]);
+        // `P` has its own `cmp`, for the tuple too.
+        assert_eq!(made("let _ = (1, P { x: 2 }) < (2, P { x: 1 })"), [0, 1, 0]);
+        assert_eq!(made("let _ = Some(Box.new(q.p.hash())).hash()"), [0, 0, 2]);
     }
 
     #[test]

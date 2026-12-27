@@ -5,23 +5,30 @@ type S enum {
     B
 }
 
+type P struct { n: int }
+
 fn mk() -> S {
     S.B
 }
 
 fn main() {
     let t = (1,)
-    let () = t // error: E0202 @ 14
+    let () = t // error: E0202 @ 16
     match (1, 2) {
-        () => {} // error: E0202 @ 16
+        () => {} // error: E0202 @ 18
     }
     match &(1, 2) {
-        () => {} // error: E0202 @ 19
+        () => {} // error: E0202 @ 21
     }
     match mk() {
-        A => {} // error: E0405 @ 22
+        A => {} // error: E0405 @ 24
         B => {}
     }
-    if let S.A = mk() {} // error: E0405 @ 25
-    if let Some(()) = Some((1, 2)) {} // error: E0202 @ 26
+    if let S.A = mk() {} // error: E0405 @ 27
+    if let Some(()) = Some((1, 2)) {} // error: E0202 @ 28
+    let () = P { n: 1 } // error: E0202 @ 29
+    match (P { n: 2 }) {
+        () => {} // error: E0202 @ 31
+    }
+    let () = 5 // error: E0202 @ 33
 }
