@@ -1,0 +1,24 @@
+// What is borrowed can't go away, so `drop` runs later.
+type File struct { fd: int }
+impl Drop for File { fn drop(&mut self) {} }
+
+fn borrowed(o: Option[File], p: Rc[Option[File]]) {
+    var a = o
+    match &a {
+        Some(f) => {
+            a = None // error: E0304 @ 9
+            println("{}", f.fd)
+        }
+        None => {}
+    }
+    var r = p
+    match &*r {
+        Some(f) => {
+            r = Rc.new(None) // error: E0304 @ 17
+            println("{}", f.fd)
+        }
+        None => {}
+    }
+}
+
+fn main() {}

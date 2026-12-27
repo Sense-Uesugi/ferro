@@ -1,0 +1,68 @@
+// A value with a `Drop` can't be taken apart: `drop` would see a hole.
+type Guard struct { name: String, n: int }
+impl Drop for Guard { fn drop(&mut self) {} }
+type E enum { V(s: String, n: int), W }
+impl Drop for E { fn drop(&mut self) {} }
+type G[T] struct { x: T, n: int }
+impl[T] Drop for G[T] { fn drop(&mut self) {} }
+type Hold struct { g: Guard, s: String }
+fn mk() -> Guard { Guard { name: "a", n: 1 } }
+fn e() -> E { E.V("a", 1) }
+
+fn lets() {
+    let g = mk()
+    let Guard { name, n } = g // error: E0312 @ 14:17
+    let (Guard { name: m, .. }, k) = (mk(), 1) // error: E0312 @ 15:24
+    let Hold { g: Guard { name: o, n: _ }, s } = Hold { g: mk(), s: "" } // error: E0312 @ 16:33
+}
+
+fn matches(x: E, o: Option[E], b: Option[(int, E)]) {
+    match x {
+        V(s, 1) | V(s, _) => {} // error: E0312 @ 21:11
+        W => {}
+    }
+    if let Some(V(s, _)) = o {} // error: E0312 @ 24:19
+    while let Some((1, V(s, _))) = Some((1, e())) {} // error: E0312 @ 25:26
+}
+
+fn generic[T](g: G[T], h: G[T]) -> T {
+    let G { x: _, n } = g
+    let G { x, .. } = h // error: E0312 @ 30:13
+    x
+}
+
+fn fields(g: Guard, h: Hold, b: Box[Guard], x: G[Guard]) {
+    let a = g.name // error: E0306 @ 35
+    let c = h.g.name // error: E0306 @ 36
+    let d = b.name // error: E0306 @ 37
+    let f = mk().name // error: E0306 @ 38
+    let i = x.x // error: E0306 @ 39
+}
+
+// `drop` has the value by reference only.
+type R struct { v: Vec[int] }
+impl Drop for R {
+    fn drop(&mut self) {
+        let v = self.v // error: E0305 @ 46
+        let w = *self // error: E0305 @ 47
+    }
+}
+
+// The whole value moves, a part is copied or borrowed: fine.
+fn fine(g: Guard, x: E, o: Option[E], h: Hold) {
+    let Guard { name: _, n } = g
+    let k = g
+    let Hold { g: inner, s } = h
+    match &x {
+        V(s, _) => println("{}", s)
+        W => {}
+    }
+    match x {
+        V(_, n) => println("{}", n)
+        W => {}
+    }
+    if let Some(y) = o {}
+    let z = Box.into_inner(Box.new(k))
+}
+
+fn main() {}
