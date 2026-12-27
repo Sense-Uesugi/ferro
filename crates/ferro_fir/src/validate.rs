@@ -356,8 +356,10 @@ impl Validator<'_> {
                     }
                     return Ok(ta);
                 }
-                // After a left operand of type `!`, the rest never runs.
-                let ta = if ta == Ty::NEVER { tb } else { ta };
+                // After a left operand of type `!`, the rest never runs,
+                // whether or not the right one has the operator.
+                let never = ta == Ty::NEVER;
+                let ta = if never { tb } else { ta };
                 self.expect_ty("right operand", tb, ta)?;
                 // Values that must be dropped are read where they are.
                 // Specialized code also reads others so.
@@ -388,7 +390,7 @@ impl Validator<'_> {
                     | BinOp::And
                     | BinOp::Or => !self.m.tcx.needs_drop(ta),
                 };
-                if !applies {
+                if !applies && !never {
                     return Err(format!("`{}` on `{}`", op.as_str(), self.ty_name(ta)));
                 }
                 Ok(match op {
@@ -1226,13 +1228,14 @@ mod tests {
         let ok = vec![
             assign(2, Rvalue::Str("hi".into())),
             assign(4, Rvalue::Binary(BinOp::Eq, s(), s())),
+            assign(4, Rvalue::Binary(BinOp::Lt, s(), s())),
             assign(2, Rvalue::Binary(BinOp::Add, s(), s())),
         ];
         assert_eq!(with(&m, ok, None), Ok(()));
-        let less = vec![assign(4, Rvalue::Binary(BinOp::Lt, s(), s()))];
+        let minus = vec![assign(2, Rvalue::Binary(BinOp::Sub, s(), s()))];
         assert_eq!(
-            with(&m, less, None),
-            Err("invalid FIR in `main`: bb0: `<` on `String`".into())
+            with(&m, minus, None),
+            Err("invalid FIR in `main`: bb0: `-` on `String`".into())
         );
         let moved = Operand::Move(Place::local(Local(2)));
         let moving = vec![assign(4, Rvalue::Binary(BinOp::Eq, s(), moved))];
@@ -1512,6 +1515,14 @@ mod tests {
         let five = Operand::Const(Const::Int(5), Ty::I64);
         assert_eq!(with_call(&m, vec![Ty::I64], five.clone()), Ok(()));
         let r = m.tcx.intern(TyKind::Ref(false, Ty::I64));
+        // A struct without an impl.
+        let lone = m.tcx.add_adt(AdtDef {
+            name: "Lone".into(),
+            span: Span::default(),
+            kind: ferro_sema::AdtKind::Struct(vec![]),
+            builtin: None,
+            generic: None,
+        });
         for (type_args, message) in [
             (
                 vec![],
@@ -1530,8 +1541,8 @@ mod tests {
                 "bb0: type argument `&i64` of `f` holds a reference",
             ),
             (
-                vec![m.tcx.option(Ty::I64)],
-                "bb0: type argument `Option[i64]` of `f` doesn't satisfy `Eq`",
+                vec![m.tcx.option(lone)],
+                "bb0: type argument `Option[Lone]` of `f` doesn't satisfy `Eq`",
             ),
         ] {
             let got = with_call(&m, type_args, five.clone());

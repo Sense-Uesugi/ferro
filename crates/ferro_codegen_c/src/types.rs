@@ -18,6 +18,8 @@ use std::fmt::Write;
 use ferro_fir::*;
 use ferro_sema::BuiltinEnum;
 
+use crate::ops::{self, OpFns, eq_expr};
+
 /// The C type that represents `ty`.
 pub(crate) fn c_type(m: &FirModule, ty: Ty) -> String {
     match m.tcx.kind(ty) {
@@ -215,10 +217,10 @@ pub(crate) fn clone_value(m: &FirModule, v: &str, ty: Ty) -> String {
 pub(crate) fn op_value(m: &FirModule, op: Op, ty: Ty, args: &[String]) -> String {
     match op {
         Op::Clone => clone_value(m, &format!("(*{})", args[0]), ty),
-        // Sema refuses these calls as long as `Op::pending` says so.
-        Op::Eq => unreachable!("`Eq.eq` can't be called yet"),
-        Op::Ord => unreachable!("`Ord.cmp` can't be called yet"),
-        Op::Hash => unreachable!("`Hash.hash` can't be called yet"),
+        Op::Eq => ops::eq_value(m, &args[0], &args[1], ty),
+        Op::Ord => ops::cmp_value(m, &args[0], &args[1], ty),
+        Op::Hash => ops::hash_value(m, &args[0], ty),
+        // Sema refuses this call as long as `Op::pending` says so.
         Op::Display => unreachable!("`Display.to_string` can't be called yet"),
         Op::Drop => unreachable!("a program can't call `drop`"),
     }
@@ -233,19 +235,6 @@ pub(crate) fn vec_fn(m: &FirModule, ty: Ty, op: &str) -> String {
 /// A C expression for an empty vector of type `ty`.
 pub(crate) fn empty_vec(m: &FirModule, ty: Ty) -> String {
     format!("(({}){{ NULL, 0, 0 }})", c_type(m, ty))
-}
-
-/// A C expression that is true if the lvalues `a` and `b` of type `ty`
-/// are `==`, for the types that have `==` (see `contains`).
-fn eq_expr(m: &FirModule, a: &str, b: &str, ty: Ty) -> Option<String> {
-    match m.tcx.kind(ty) {
-        TyKind::Int(_) | TyKind::Float(_) | TyKind::Char | TyKind::Bool => {
-            Some(format!("{a} == {b}"))
-        }
-        TyKind::Unit => Some("true".to_string()),
-        TyKind::String => Some(format!("ferro_string_eq(&{a}, &{b})")),
-        _ => None,
-    }
 }
 
 /// A C expression for the value that `std.mem.take` leaves behind in a
@@ -265,13 +254,13 @@ pub(crate) fn empty_value(m: &FirModule, ty: Ty) -> String {
     }
 }
 
-/// The parameter declaration `p` of a function that reads a value of type
-/// `ty` through a pointer, without changing it.
-fn const_ptr_param(m: &FirModule, ty: Ty) -> String {
+/// The declaration of the parameter `name` of a function that reads a
+/// value of type `ty` through a pointer, without changing it.
+pub(crate) fn const_ptr(m: &FirModule, ty: Ty, name: &str) -> String {
     match m.tcx.kind(ty) {
         // `const T **` would make the pointee const, not the pointer.
-        TyKind::Box(_) | TyKind::Rc(_) => format!("{} const *p", c_type(m, ty)),
-        _ => format!("const {} *p", c_type(m, ty)),
+        TyKind::Box(_) | TyKind::Rc(_) => format!("{} const *{name}", c_type(m, ty)),
+        _ => format!("const {} *{name}", c_type(m, ty)),
     }
 }
 
@@ -287,6 +276,8 @@ pub(crate) struct GenTypes {
     cloned: Vec<Ty>,
     /// The types of `compound` and `boxes` with a drop function.
     dropped: Vec<Ty>,
+    /// The types with functions that compare or hash them.
+    ops: OpFns,
 }
 
 impl GenTypes {
@@ -309,6 +300,7 @@ impl GenTypes {
             boxes,
             cloned,
             dropped,
+            ops: OpFns::new(m),
         }
     }
 }
@@ -367,12 +359,13 @@ pub(crate) fn emit_helper_prototypes(m: &FirModule, types: &GenTypes, out: &mut 
             "static {} {}({});",
             c_type(m, ty),
             clone_fn(m, ty),
-            const_ptr_param(m, ty)
+            const_ptr(m, ty, "p")
         );
     }
     for &ty in &types.dropped {
         let _ = writeln!(out, "static void {}({} *p);", drop_fn(m, ty), c_type(m, ty));
     }
+    types.ops.emit_prototypes(m, out);
 }
 
 /// Emits the generated functions of all types.
@@ -382,7 +375,7 @@ pub(crate) fn emit_helpers(m: &FirModule, types: &GenTypes, out: &mut String) {
     }
     for &ty in &types.compound {
         if m.tcx.vec_elem(ty).is_some() {
-            emit_vec_fns(m, ty, out);
+            emit_vec_fns(m, ty, types, out);
         }
     }
     for &ty in &types.compound {
@@ -394,6 +387,7 @@ pub(crate) fn emit_helpers(m: &FirModule, types: &GenTypes, out: &mut String) {
     for &ty in &types.dropped {
         emit_drop_fn(m, ty, out);
     }
+    types.ops.emit(m, out);
     if !types.compound.is_empty() || !types.boxes.is_empty() {
         out.push('\n');
     }
@@ -423,7 +417,7 @@ fn emit_box_fns(m: &FirModule, ty: Ty, out: &mut String) {
 /// The functions of the vector type `ty`, for literals, indexing and the
 /// methods that aren't written in place. An index out of range panics
 /// with Rust's message, at the location `loc`.
-fn emit_vec_fns(m: &FirModule, ty: Ty, out: &mut String) {
+fn emit_vec_fns(m: &FirModule, ty: Ty, types: &GenTypes, out: &mut String) {
     let elem = m.tcx.vec_elem(ty).expect("a vector type");
     let v = c_type(m, ty);
     let t = c_type(m, elem);
@@ -494,10 +488,12 @@ fn emit_vec_fns(m: &FirModule, ty: Ty, out: &mut String) {
     if is_used(m, Op::Drop, elem) {
         emit_clear_fn(m, ty, elem, out);
     }
-    if let Some(eq) = eq_expr(m, "v->ptr[i]", "(*x)", elem) {
+    if types.ops.can_eq(m, elem) {
+        let eq = eq_expr(m, "v->ptr[i]", "(*x)", elem);
+        let x = const_ptr(m, elem, "x");
         let _ = writeln!(
             out,
-            "static bool {}(const {v} *v, const {t} *x) {{
+            "static bool {}(const {v} *v, {x}) {{
     for (size_t i = 0; i < v->len; i++) {{
         if ({eq}) return true;
     }}
@@ -612,7 +608,7 @@ fn emit_clone_fn(m: &FirModule, ty: Ty, out: &mut String) {
         out,
         "static {name} {}({}) {{",
         clone_fn(m, ty),
-        const_ptr_param(m, ty)
+        const_ptr(m, ty, "p")
     );
     let mut body = vec![];
     if let TyKind::Box(inner) = *m.tcx.kind(ty) {

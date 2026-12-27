@@ -131,9 +131,9 @@ impl Op {
     pub(crate) fn pending(self) -> bool {
         match self {
             Op::Clone => false,
-            Op::Eq => true,
-            Op::Ord => true,
-            Op::Hash => true,
+            Op::Eq => false,
+            Op::Ord => false,
+            Op::Hash => false,
             Op::Display => true,
             Op::Drop => false,
         }
@@ -228,6 +228,16 @@ pub enum ImplSource {
 pub struct Missing {
     pub bound: Bound,
     pub ty: Ty,
+}
+
+/// Whether a type has a trait without an impl of the program.
+#[derive(Clone, Copy)]
+enum Has {
+    Yes,
+    No,
+    /// If the types that it is written with have it: the elements of a
+    /// tuple or vector, the type arguments of `Option`.
+    IfParts,
 }
 
 /// The bounds that are being looked for or have been found.
@@ -402,9 +412,28 @@ impl TyCtx {
                 self.clone_parts(ty, seen)?;
                 None
             }
-            Bound::Eq => (!self.has_eq(ty)).then_some(ty),
-            Bound::Ord => (!self.has_ord(ty)).then_some(ty),
-            Bound::Hash => (!self.has_hash(ty)).then_some(ty),
+            Bound::Eq | Bound::Ord | Bound::Hash => {
+                let has = match b {
+                    Bound::Eq => self.has_eq(ty),
+                    Bound::Ord => self.has_ord(ty),
+                    _ => self.has_hash(ty),
+                };
+                match has {
+                    Has::Yes => None,
+                    Has::No => Some(ty),
+                    Has::IfParts => {
+                        // A type can mention one part very often. The parts
+                        // that were seen have the trait: otherwise the
+                        // search would have ended there.
+                        if seen.insert((b, ty)) {
+                            for &part in self.parts(self.kind(ty)) {
+                                self.find_impl_in(b, part, seen)?;
+                            }
+                        }
+                        None
+                    }
+                }
+            }
             Bound::Display => (!self.has_display(ty)).then_some(ty),
             Bound::Drop | Bound::User(_) => Some(ty),
         };
@@ -495,60 +524,62 @@ impl TyCtx {
         self.impl_of(Bound::Drop, ty).is_some()
     }
 
-    /// The types that `==` compares.
-    fn has_eq(&self, ty: Ty) -> bool {
+    /// The types that `==` compares. (Here and below, an error type is
+    /// reported already.)
+    fn has_eq(&self, ty: Ty) -> Has {
         match self.kind(ty) {
             TyKind::Int(_)
             | TyKind::Float(_)
             | TyKind::Char
             | TyKind::Bool
             | TyKind::Unit
-            | TyKind::String => true,
-            TyKind::Param(_)
-            | TyKind::Tuple(_)
-            | TyKind::Adt(_)
-            | TyKind::Ref(..)
-            | TyKind::Box(_)
-            | TyKind::Rc(_)
-            | TyKind::Vec(_)
-            | TyKind::Never
-            | TyKind::Error => false,
+            | TyKind::String
+            | TyKind::Error => Has::Yes,
+            TyKind::Tuple(_) | TyKind::Box(_) | TyKind::Rc(_) | TyKind::Vec(_) => Has::IfParts,
+            TyKind::Adt(id) => self.adt_has_ops(self.adt(*id)),
+            TyKind::Param(_) | TyKind::Ref(..) | TyKind::Never => Has::No,
         }
     }
 
-    /// The types that `<` compares.
-    fn has_ord(&self, ty: Ty) -> bool {
+    /// The types that `<` compares: those that `==` does, but for `()`,
+    /// which has only one value.
+    fn has_ord(&self, ty: Ty) -> Has {
         match self.kind(ty) {
-            TyKind::Int(_) | TyKind::Float(_) | TyKind::Char | TyKind::Bool => true,
-            TyKind::Unit
+            TyKind::Int(_)
+            | TyKind::Float(_)
+            | TyKind::Char
+            | TyKind::Bool
             | TyKind::String
-            | TyKind::Param(_)
-            | TyKind::Tuple(_)
-            | TyKind::Adt(_)
-            | TyKind::Ref(..)
-            | TyKind::Box(_)
-            | TyKind::Rc(_)
-            | TyKind::Vec(_)
-            | TyKind::Never
-            | TyKind::Error => false,
+            | TyKind::Error => Has::Yes,
+            TyKind::Tuple(_) | TyKind::Box(_) | TyKind::Rc(_) | TyKind::Vec(_) => Has::IfParts,
+            TyKind::Adt(id) => self.adt_has_ops(self.adt(*id)),
+            TyKind::Unit | TyKind::Param(_) | TyKind::Ref(..) | TyKind::Never => Has::No,
         }
     }
 
     /// The types with a built-in `hash`. Floats have none, so that `NaN`
     /// can't be lost in a map.
-    fn has_hash(&self, ty: Ty) -> bool {
+    fn has_hash(&self, ty: Ty) -> Has {
         match self.kind(ty) {
-            TyKind::Int(_) | TyKind::Char | TyKind::Bool | TyKind::Unit | TyKind::String => true,
-            TyKind::Float(_)
-            | TyKind::Param(_)
-            | TyKind::Tuple(_)
-            | TyKind::Adt(_)
-            | TyKind::Ref(..)
-            | TyKind::Box(_)
-            | TyKind::Rc(_)
-            | TyKind::Vec(_)
-            | TyKind::Never
-            | TyKind::Error => false,
+            TyKind::Int(_)
+            | TyKind::Char
+            | TyKind::Bool
+            | TyKind::Unit
+            | TyKind::String
+            | TyKind::Error => Has::Yes,
+            TyKind::Tuple(_) | TyKind::Box(_) | TyKind::Rc(_) | TyKind::Vec(_) => Has::IfParts,
+            TyKind::Adt(id) => self.adt_has_ops(self.adt(*id)),
+            TyKind::Float(_) | TyKind::Param(_) | TyKind::Ref(..) | TyKind::Never => Has::No,
+        }
+    }
+
+    /// Whether a struct or enum has `Eq`, `Ord` and `Hash` without an impl:
+    /// only the built-in ones do. The fields aren't looked at: while types
+    /// are declared, they aren't known yet.
+    fn adt_has_ops(&self, def: &AdtDef) -> Has {
+        match def.builtin.is_some() || self.is_ordering_def(def) {
+            true => Has::IfParts,
+            false => Has::No,
         }
     }
 
@@ -673,6 +704,11 @@ impl TyCtx {
         });
         self.ordering = Some(ty);
         ty
+    }
+
+    /// The built-in `Ordering`, if something in the program made it.
+    pub fn known_ordering(&self) -> Option<Ty> {
+        self.ordering
     }
 
     /// True if `ty` is the built-in `Ordering`.

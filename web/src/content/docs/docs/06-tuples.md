@@ -71,6 +71,13 @@ println("{:?}", (42,))                   // (42,)
 
 A tuple of scalars (or references) is copied when it is assigned or passed. A tuple that holds a struct or an enum *moves* instead, like the values inside it; see [Moves](10-ownership.md#moves).
 
-## What tuples can't do yet
+## Comparing
 
-- `==` and `<` don't work on tuples (E0219); compare the fields.
+Two tuples of the same type can be compared if their elements can. `==` compares all of them. `<`, `<=`, `>` and `>=` go by the first element that differs:
+
+```ferro
+println("{} {}", (1, 'a') == (1, 'a'), (1, 'a') < (1, 'b'))    // true true
+println("{}", (2, "a") < (1, "b"))                             // false
+```
+
+An element that can't be compared makes it E0219. See [chapter 20](20-traits.md#comparing-and-hashing).

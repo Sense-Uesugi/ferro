@@ -311,14 +311,24 @@ impl Checker<'_> {
             _ => None,
         };
         let d = match (self.t.tcx.kind(ty), bound) {
-            (TyKind::Param(_), Some(b)) => self.with_bound_hint(d, ty, b),
+            (_, Some(b)) => self.without_op(d, ty, b),
             (TyKind::Param(_), None) => {
                 d.note(format!("no bound allows `{op}` on a type parameter yet"))
             }
-            (TyKind::Rc(_), _) => d.hint("an operator needs the contents of an `Rc`: write `*r`; to ask whether two handles share one value, use `Rc.ptr_eq(&a, &b)`"),
+            (TyKind::Rc(_), _) => d.hint("arithmetic needs the contents of an `Rc`: write `*r`"),
             _ => d,
         };
         self.err(d);
+    }
+
+    /// `d`, about an operation that `ty` lacks because it doesn't implement
+    /// `b`, with the part of the type that is to blame and what to do.
+    pub(crate) fn without_op(&self, d: Diagnostic, ty: Ty, b: Bound) -> Diagnostic {
+        let Err(missing) = self.t.tcx.find_impl(b, ty) else {
+            return d;
+        };
+        let d = self.missing_note(d, ty, missing);
+        self.with_bound_hint(d, ty, b)
     }
 
     fn unary(&mut self, e: ExprId, op: UnOp, a: ExprId, expected: Option<Ty>) -> Ty {

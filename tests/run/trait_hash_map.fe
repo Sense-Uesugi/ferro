@@ -1,0 +1,113 @@
+// A hash map in Ferro: `Hash` and `Eq` as bounds, with keys of several
+// types, and with a table whose size is a power of two.
+type Entry[K, V] struct { hash: uint, key: K, value: V }
+
+type HashMap[K: Hash + Eq, V] struct {
+    buckets: Vec[Vec[Entry[K, V]]]
+    len: int
+}
+
+impl[K: Hash + Eq, V] HashMap[K, V] {
+    fn new() -> Self { Self { buckets: Vec.new(), len: 0 } }
+
+    fn slot(&self, hash: uint) -> int { (hash & (self.buckets.len() - 1).as_uint()).as_int() }
+
+    fn position(&self, hash: uint, key: &K) -> Option[(int, int)] {
+        if self.buckets.is_empty() { return None }
+        let b = self.slot(hash)
+        for i in 0..self.buckets[b].len() {
+            if self.buckets[b][i].hash == hash && self.buckets[b][i].key == *key {
+                return Some((b, i))
+            }
+        }
+        None
+    }
+
+    fn grow(&mut self) {
+        let count = if self.buckets.is_empty() { 8 } else { self.buckets.len() * 2 }
+        var old = std.mem.take(&mut self.buckets)
+        for _ in 0..count { self.buckets.push(Vec.new()) }
+        while let Some(bucket) = old.pop() {
+            var entries = bucket
+            while let Some(e) = entries.pop() {
+                let b = self.slot(e.hash)
+                self.buckets[b].push(e)
+            }
+        }
+    }
+
+    fn insert(&mut self, key: K, value: V) -> Option[V] {
+        let hash = key.hash()
+        if let Some((b, i)) = self.position(hash, &key) {
+            return Some(std.mem.replace(&mut self.buckets[b][i].value, value))
+        }
+        if self.len >= self.buckets.len() { self.grow() }
+        let b = self.slot(hash)
+        self.buckets[b].push(Entry { hash, key, value })
+        self.len += 1
+        None
+    }
+
+    fn remove(&mut self, key: &K) -> Option[V] {
+        let (b, i) = self.position(key.hash(), key)?
+        self.len -= 1
+        let last = self.buckets[b].len() - 1
+        self.buckets[b].swap(i, last)
+        let Entry { value, .. } = self.buckets[b].remove(last)
+        Some(value)
+    }
+
+    fn contains_key(&self, key: &K) -> bool { self.position(key.hash(), key).is_some() }
+
+    fn fullest(&self) -> int {
+        var most = 0
+        for b in &self.buckets { if b.len() > most { most = b.len() } }
+        most
+    }
+}
+
+impl[K: Hash + Eq, V: Clone] HashMap[K, V] {
+    fn get(&self, key: &K) -> Option[V] {
+        let (b, i) = self.position(key.hash(), key)?
+        Some(self.buckets[b][i].value.clone())
+    }
+}
+
+type Pos struct { x: int, y: int }
+impl Eq for Pos {}
+impl Hash for Pos {}
+
+// Equal whatever the case, so its hash can't be the built-in one.
+type Word struct { text: String }
+impl Eq for Word { fn eq(&self, o: &Self) -> bool { self.text.to_lower() == o.text.to_lower() } }
+impl Hash for Word { fn hash(&self) -> uint { self.text.to_lower().hash() } }
+
+fn main() {
+    var squares: HashMap[int, int] = HashMap.new()
+    for i in 0..1000 { squares.insert(i, i * i); }
+    println("{} {:?} {:?}", squares.len, squares.get(&31), squares.get(&1000))
+    println("{:?} {:?} {}", squares.remove(&31), squares.remove(&31), squares.len)
+    println("{} {}", squares.buckets.len(), squares.fullest() < 10)
+
+    var words: HashMap[Word, int] = HashMap.new()
+    for w in &"The cat and the dog and THE bird".split_whitespace() {
+        let n = words.get(&Word { text: w.clone() }).unwrap_or(0)
+        words.insert(Word { text: w.clone() }, n + 1);
+    }
+    println("{} {:?} {:?}", words.len, words.get(&Word { text: "tHe" }), words.get(&Word { text: "cow" }))
+
+    var grid: HashMap[(Pos, Option[char]), String] = HashMap.new()
+    for x in 0..20 { for y in 0..20 { grid.insert((Pos { x, y }, None), "."); } }
+    println("{:?}", grid.insert((Pos { x: 3, y: 4 }, None), "#"))
+    println("{:?} {:?}", grid.get(&(Pos { x: 3, y: 4 }, None)), grid.get(&(Pos { x: 4, y: 3 }, None)))
+    println("{} {}", grid.contains_key(&(Pos { x: 3, y: 4 }, Some('a'))), grid.fullest() < 10)
+}
+
+// expect:
+// 1000 Some(961) None
+// Some(961) None 999
+// 1024 true
+// 5 Some(3) None
+// Some(".")
+// Some("#") Some(".")
+// false true

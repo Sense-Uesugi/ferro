@@ -66,15 +66,15 @@ impl[T] Swap for Rc[T] { // error: E0265 @ 62
 impl[T] Eq for Rc[T] { fn eq(&self, other: &Self) -> bool { true } } // error: E0266 @ 66
 impl[T] Drop for Rc[T] { fn drop(&mut self) {} } // error: E0266 @ 67
 
-// The handle can be cloned, whatever it holds, and nothing else.
+// The handle can be cloned, whatever it holds. It is compared like that.
 fn cloned[T: Clone](x: &T) -> T { x.clone() }
 fn compared[T: Eq](x: &T) {}
 fn ordered[T: Ord](x: &T) {}
 fn ops[T](r: &Rc[T], n: &Rc[int]) {
-    let _ = cloned(r)
+    let _ = (cloned(r), compared(n), ordered(n))
     let _ = cloned(&**r) // error: E0241 @ 75
-    compared(n) // error: E0241 @ 76
-    ordered(n) // error: E0241 @ 77
+    compared(r) // error: E0241 @ 76
+    ordered(r) // error: E0241 @ 77
 }
 
 // Another value in the handle would drop the one that is borrowed.

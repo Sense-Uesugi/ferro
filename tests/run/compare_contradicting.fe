@@ -1,0 +1,47 @@
+// `eq`, `cmp` and `hash` that contradict themselves give wrong results,
+// and nothing worse: the code that calls them checks its own indices.
+type Odd struct { n: int, name: String }
+impl Eq for Odd { fn eq(&self, o: &Self) -> bool { self.n % 2 == 1 && o.n % 3 != 0 } }
+impl Ord for Odd { fn cmp(&self, o: &Self) -> Ordering { if self.n % 2 == 0 { Less } else { Greater } } }
+impl Hash for Odd { fn hash(&self) -> uint { self.n.as_uint() } }
+
+fn odd(n: int) -> Odd { Odd { n, name: "n" } }
+
+fn sort[T: Ord](v: &mut Vec[T]) {
+    for _ in 0..v.len() {
+        for i in 1..v.len() { if v[i] < v[i - 1] { v.swap(i, i - 1) } }
+    }
+}
+
+// Trusts `cmp` to find the end, so it runs into the check.
+fn first_not_less[T: Ord](v: &Vec[T], x: &T) -> int {
+    var i = 0
+    while v[i] < *x { i += 1 }
+    i
+}
+
+fn main() {
+    let a = odd(1)
+    println("{} {} {}", a == a, a < a, a > a)
+    println("{} {}", odd(2) == odd(2), odd(2) != odd(2))
+    println("{} {}", odd(2) < odd(4), odd(4) < odd(2))
+    var v: Vec[Odd] = vec[]
+    for i in 0..9 { v.push(odd(i)) }
+    println("{} {}", v == v, v.contains(&odd(1)))
+    println("{:?} {:?}", v.cmp(&v), Some((1, odd(3))).cmp(&Some((1, odd(3)))))
+    sort(&mut v)
+    println("{}", v.len())
+    println("{}", vec[a.clone()].hash() == vec[odd(1)].hash())
+    println("{}", first_not_less(&vec[odd(0), odd(2)], &a))
+}
+
+// expect:
+// true false true
+// false true
+// true true
+// false true
+// Less Greater
+// 9
+// true
+// expect-exit: 101
+// expect-stderr: panic at compare_contradicting.fe:19:11: index out of bounds: the len is 2 but the index is 2

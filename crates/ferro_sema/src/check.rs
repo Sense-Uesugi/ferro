@@ -1390,7 +1390,9 @@ mod tests {
         assert_eq!(body_codes("let (a, b) = 5"), ["E0202"]);
         assert_eq!(body_codes("let _: (int, bool) = (1, 2)"), ["E0202"]);
         assert_eq!(body_codes("println(\"{}\", (1, 2))"), ["E0218"]);
-        assert_eq!(body_codes("let _ = (1, 2) == (1, 2)"), ["E0219"]);
+        ok("fn main() { let _ = (1, 'a') == (1, 'b')\n let _ = (1, \"a\") < (2, \"b\") }");
+        assert_eq!(body_codes("let _ = (1, 2) == (1, 'a')"), ["E0202"]);
+        assert_eq!(body_codes("let _ = (1, ()) < (2, ())"), ["E0219"]);
         assert_eq!(body_codes("(1, 2).0 = 5"), ["E0213"]);
     }
 
@@ -2070,8 +2072,8 @@ fn f(p: &P, r: &mut String, c: Box[String]) -> Result[int, String] {
  Ok(s.parse_int()? + n)
 }
 fn main() { var s = String.new()\n let _ = std.mem.take(&mut s)\n var o = Some(s.clone())\n let _ = std.mem.take(&mut o) }");
-        // Only `+`, `==` and `!=` (and `+=`) apply to strings.
-        assert_eq!(body_codes("let _ = \"a\" < \"b\""), ["E0219"]);
+        // Of the arithmetic operators, only `+` and `+=` apply to strings.
+        ok("fn main() { let _ = \"a\" < \"b\" }");
         assert_eq!(body_codes("var s = \"a\"\n s -= \"b\""), ["E0219"]);
         assert_eq!(body_codes("let _ = \"a\" + 'b'"), ["E0202"]);
         // `push` and `push_str` change the string.

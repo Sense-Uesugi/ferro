@@ -494,7 +494,7 @@ impl Checker<'_> {
     }
 
     /// `d`, about a function `sym` that `ty` doesn't have, with a hint if a
-    /// trait of the program has one. `None` if there is none.
+    /// trait has one. `Err` if there is none.
     pub(crate) fn trait_hint(
         &self,
         d: Diagnostic,
@@ -506,7 +506,18 @@ impl Checker<'_> {
         }
         let mut traits = self.t.tcx.traits();
         let Some((_, def)) = traits.find(|(t, _)| self.trait_fn_named(*t, sym).is_some()) else {
-            return Err(d);
+            let name = self.name(sym);
+            let op = [Op::Eq, Op::Ord, Op::Hash]
+                .into_iter()
+                .find(|op| op.method() == name);
+            return match op {
+                Some(op) => {
+                    let (name, bound) = (self.ty_name(ty), self.t.tcx.bound_name(op.bound()));
+                    let d = d.note(format!("`{name}` doesn't implement `{bound}`"));
+                    Ok(self.without_op(d, ty, op.bound()))
+                }
+                None => Err(d),
+            };
         };
         let (name, bound) = (self.ty_name(ty), &def.name);
         let d = match self.t.tcx.kind(ty) {
