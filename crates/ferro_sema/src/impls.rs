@@ -575,7 +575,15 @@ impl Checker<'_> {
             Some(span) => d.secondary(span, "declared here"),
             None => d,
         };
-        self.err(d.hint(format!("the trait has `{}`", self.sig_text(wanted))));
+        let (found, wanted) = (self.sig_text(&found), self.sig_text(wanted));
+        // The program can declare a type with the name of a built-in one.
+        let d = match !generic && found == wanted {
+            true => d.note(
+                "a type of this program has the name of the built-in type that the trait means",
+            ),
+            false => d,
+        };
+        self.err(d.hint(format!("the trait has `{wanted}`")));
         false
     }
 
