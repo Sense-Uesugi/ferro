@@ -22,7 +22,7 @@ fn greet(times: int) {          // no `->`: returns ()
 - Functions may be declared in any order and may call each other recursively.
 - A function can take type parameters, as in `fn last[T](v: Vec[T]) -> Option[T]`: see [Generics](19-generics.md).
 - Every program needs `fn main()`, with no parameters and no return type.
-- Functions are not values yet: you can call `f(1)` but not store `f` in a variable (*planned*).
+- A function is a value: it can be passed to another one, `apply(add, 1, 2)`, or stored, `let f = add`, and called from there, `f(1, 2)`. Its type is written `fn(int, int) -> int`. A function can also be written in place, `fn(x) => x + 1`: see [Functions as values and closures](21-closures.md).
 
 ## `if` / `else`
 

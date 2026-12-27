@@ -7,14 +7,14 @@ sidebar:
 
 Ferro manages memory without a garbage collector, the way Rust does: every value has one owner, and other code can *borrow* it through a reference. Unlike Rust, Ferro has no lifetimes. References can't be stored or returned, so a reference never outlives the call, `match` or loop that made it.
 
-This chapter covers moves, `.clone()`, references, the aliasing rules, `std.mem.swap` and `std.mem.replace`, and drops, which free memory when its owner goes away. Boxes, the values that own heap memory, have [their own chapter](11-boxes.md), and so does [`Rc`](18-rc.md), for values with several owners.
+[Functions](21-closures.md) are values with an owner as well, and what a closure captured belongs to it or is borrowed by it. This chapter covers moves, `.clone()`, references, the aliasing rules, `std.mem.swap` and `std.mem.replace`, and drops, which free memory when its owner goes away. Boxes, the values that own heap memory, have [their own chapter](11-boxes.md), and so does [`Rc`](18-rc.md), for values with several owners.
 
 ## Moves
 
 Some values are *copied* when you assign or pass them, and the rest are *moved*:
 
 - **Copied:** integers, floats, `bool`, `char`, `()`, references, and tuples made only of these.
-- **Moved:** structs, enums (even ones with no data), boxes, `Rc`s, strings, vectors, and tuples that hold any of these. In [generic code](19-generics.md#bounds), a `T` is moved too, unless it has the bound `Copy`.
+- **Moved:** structs, enums (even ones with no data), boxes, `Rc`s, strings, vectors, functions, and tuples that hold any of these. In [generic code](19-generics.md#bounds), a `T` is moved too, unless it has the bound `Copy`.
 
 After a value has moved, the variable it came from can't be used any more. Using it is E0301:
 
@@ -36,7 +36,7 @@ fn main() {
 }
 ```
 
-A value moves wherever it is used as a whole: a `let` initializer, the right side of `=`, a function or method argument, a `return` value or block result, a field of a struct literal, an element of a tuple, an enum variant's field, a `break` value, and the receiver of a method that takes `self` by value.
+A value moves wherever it is used as a whole: a `let` initializer, the right side of `=`, a function or method argument, a `return` value or block result, a field of a struct literal, an element of a tuple, an enum variant's field, a `break` value, the receiver of a method that takes `self` by value, and a variable that a [closure which is stored](21-closures.md#what-a-closure-captures) captures.
 
 Some uses only look at a value and never move it:
 
@@ -168,7 +168,7 @@ fn main() {
 
 A method called `clone` in an ordinary `impl` block is just a method. `c.clone()` calls it, but the clone of a value that contains `c` doesn't.
 
-A type with an impl of [`Drop`](20-traits.md#your-own-drop), and any type that contains one, has a `.clone()` only if it also has an impl of `Clone` (E0241).
+A type with an impl of [`Drop`](20-traits.md#your-own-drop), and any type that contains one, has a `.clone()` only if it also has an impl of `Clone` (E0241). A [function](21-closures.md#the-rules-of-ownership) has none, and neither has a type that contains one, unless its own impl of `Clone` says what to do.
 
 A clone is deep: cloning a value that holds boxes copies what they point to, too, so the clone and the original can change independently. Cloning a box gives a new box; see [Cloning](11-boxes.md#cloning).
 
@@ -232,6 +232,7 @@ Where a function, method or associated function takes `&T` or `&mut T`, an argum
 | `&Box[T]` | `&T` |
 | `&mut Box[T]` | `&mut T` or `&T` |
 | `&Rc[T]` or `&mut Rc[T]` | `&T` |
+| `&f` or `&mut f`, with a function `f` | `&fn(..)` or `&mut fn(..)`; see [chapter 21](21-closures.md#the-four-types) |
 
 The box and `Rc` rows work through any number of them: a `&Box[Box[T]]` can be passed as `&T`. A `&T` can never be passed as `&mut T` (E0202).
 
@@ -327,6 +328,8 @@ A `&` or `&mut` expression can only appear in three positions:
 
 Anywhere else, such as `let r = &x`, `(1, &x)` or `(&x).method()`, it is E0310. A `let` or `var` variable can't hold a reference either, even one that came from a parameter (`let q = p`), and neither can a tuple. A reference can't stand for a type parameter either: see [Generics](19-generics.md#no-references-as-type-arguments).
 
+The types of borrowed functions, `&fn(..)` and `&mut fn(..)`, are references in this sense and follow the same rules. A closure can't return a reference, and one that is stored can't capture one; both are E0310.
+
 Parameters, the variables bound by `match`, `if let` and `while let` patterns, and the variables of `for` loops over vectors are the only variables that hold references.
 
 ## Matching on references
@@ -379,6 +382,8 @@ This covers functions, methods, associated functions and built-ins:
 - **Printing.** `print`, `println`, `eprintln` and `format` borrow their arguments, so `println("{:?} {}", p, { p = q; 1 })` is E0303: `p` would be printed after it changed.
 - **Nested calls.** A borrow made inside a nested call ends when that call returns, because no function returns a reference. `add(bump(&mut n), &mut n)` is fine: `bump` is done with `n` before the second argument borrows it. Order matters the other way round: in `add(&mut n, bump(&mut n))`, the first borrow is still live when `bump` runs.
 - **References out of blocks and branches.** A reference that a block, `if`, `match` or `loop` yields still borrows what it points to: `both({v}, v)` and `both(loop { if c { break v }; spin() }, v)` pass `*v` twice. So does a place reached through one: `mixed(&mut {b}.items, &b.items)` is E0303.
+- **Closures.** A closure written as an argument for a `&fn(..)` or `&mut fn(..)` borrows everything its body uses until the call returns, because the function may run it at any time: `&` what it reads, `&mut` what it changes. So `each(&v, fn(x) { v.push(*x) })` is E0303. A closure for a `fn(..)` owns what it captures instead, and moves it.
+- **The function that is called.** In `f(a, b)` with a function value `f`, or `h.run(a)` with one in a field, the function is borrowed too, last of all: `&` for a `fn`, `&mut` for a `mut fn`. So a function can't be replaced or freed while it runs: `r.go(&mut r)` is E0303. `f(f(1))` is fine, because the inner call is over when the outer one starts.
 - **Compound assignment.** `a += b` on strings is checked like a call to a `&mut self` method on `a`: the right side may read `a` (`s += s`), but not change it or what holds it (`v[i] += { v.clear(); "x" }`). See [Strings](13-strings.md#operators).
 - **Matches in arguments.** The borrow made by the value a `match` or `if let` looks at ends with the `match`, as long as no reference can come out of it: `show(match &mut p { Point { x, y } => x + y }, &p)` is fine. If the `match` gives a reference, as in `f(match r { x => x }, &**r)`, or passes one out of an enclosing `loop` with `break`, the borrow lasts for the whole call. The borrow of a `while let` always ends with the loop.
 

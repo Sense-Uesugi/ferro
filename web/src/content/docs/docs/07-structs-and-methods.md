@@ -158,11 +158,31 @@ You never write `&` at the call site: `c.bump()` borrows `c` automatically. Call
 
 A method can be called on any expression of the right type, including a temporary: `Counter.new(2).get()`, or `Rect { w: 2.0, h: 0.25 }.area()`.
 
+A method is also a [value](21-closures.md#function-types), under the name of its type: `Counter.get` is a `fn(&Counter) -> int`, and can be passed to a function or stored.
+
+A field can hold a function. It is called like a method, `button.on_click(3)`:
+
+```ferro
+type Button struct {
+    label: String
+    on_click: fn(int) -> String
+}
+
+fn times(n: int) -> String { format("{} times", n) }
+
+fn main() {
+    let b = Button { label: "ok", on_click: times }
+    println("{}: {}", b.label, b.on_click(3))    // ok: 3 times
+}
+```
+
+If the field holds a `mut fn`, which may change what it captured, calling it needs a value you're allowed to modify, like a `&mut self` method.
+
 Calling a method on the type (`Counter.get()`) or an associated function on a value (`c.new(1)`) is E0232. Unknown methods are E0225.
 
 ### Rules
 
-- `impl` works for structs declared in the same file. For a generic struct, write `impl[T] Stack[T]` ([chapter 19](19-generics.md#methods)). A type may have several `impl` blocks; all names across them must be different (E0212). Two different types may each have a method with the same name.
+- `impl` works for structs declared in the same file. For a generic struct, write `impl[T] Stack[T]` ([chapter 19](19-generics.md#methods)). A type may have several `impl` blocks; all names across them must be different, also from those of the fields that hold functions (E0212). Two different types may each have a method with the same name.
 - Methods can't be defined for built-in types such as `int` (E0230), except through a [trait](20-traits.md) of your own: `impl Show for int`.
 - A method that several types share, or that generic code should call, belongs in a trait: `impl Shape for Rect` ([chapter 20](20-traits.md)). A type's own methods come before those of its traits.
 - A `self` parameter outside an `impl` block or a trait is E0231.

@@ -81,7 +81,7 @@ export default defineConfig({
             'docs/input-and-files',
           ],
         },
-        { label: 'Reusable code', items: ['docs/generics', 'docs/traits'] },
+        { label: 'Reusable code', items: ['docs/generics', 'docs/traits', 'docs/closures'] },
         { label: 'Reference', items: ['docs/the-ferro-tool', 'docs/errors', 'docs/benchmarks'] },
       ],
     }),
