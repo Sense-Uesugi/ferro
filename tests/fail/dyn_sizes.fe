@@ -1,0 +1,61 @@
+// What needs the size of a value refuses a `dyn` type, also where the type
+// isn't written.
+trait Shape {
+    fn area(&self) -> f64
+    fn grow(&mut self) {}
+}
+type Circle struct { r: f64 }
+type Rect struct { w: f64, tag: String }
+impl Shape for Circle { fn area(&self) -> f64 { self.r } }
+impl Shape for Rect { fn area(&self) -> f64 { self.w } }
+
+type Cell[T] struct { v: T }
+fn swap[T](a: &mut T, b: &mut T) { std.mem.swap(a, b) }
+fn look[T](x: &T) {}
+fn shapes[T: Shape](x: &T) -> f64 { x.area() }
+fn method[T](x: &Box[T]) {}
+
+// Both would copy one shape over another one of a different size.
+fn swaps(a: &mut dyn Shape, b: &mut dyn Shape) {
+    std.mem.swap(a, b) // error: E0269 @ 20
+    swap(a, b) // error: E0269 @ 21
+    let _ = std.mem.replace(a, Circle { r: 1.0 }) // error: E0269 @ 22
+    let _ = std.mem.take(b) // error: E0269 @ 23
+}
+fn boxes(x: Box[dyn Shape], y: Box[dyn Shape]) {
+    var (x, y) = (x, y)
+    std.mem.swap(&mut *x, &mut *y) // error: E0269 @ 27
+    swap(&mut *x, &mut *y) // error: E0269 @ 28
+    std.mem.swap(&mut x, &mut y)
+    swap(&mut x, &mut y)
+    *x = Circle { r: 1.0 } // error: E0269 @ 31
+    *x = *y
+// error: E0269 @ 32:5
+// error: E0306 @ 32:10
+}
+fn assign(a: &mut dyn Shape) {
+    *a = Circle { r: 1.0 } // error: E0269 @ 37
+}
+fn generic(a: &dyn Shape, b: &Box[dyn Shape], r: Rc[dyn Shape]) {
+    look(a) // error: E0269 @ 40
+    look(&**b) // error: E0269 @ 41
+    look(&*r) // error: E0269 @ 42
+    look(b)
+    look(&r)
+    let _ = shapes(a) // error: E0269 @ 45
+    let _ = shapes(&**b) // error: E0269 @ 46
+    method(b) // error: E0269 @ 47
+}
+fn unwraps(b: Box[dyn Shape], c: Box[dyn Shape], r: Rc[dyn Shape], q: Rc[dyn Shape]) {
+    let _ = Box.into_inner(b) // error: E0269 @ 50
+    let _ = Box[dyn Shape].into_inner(c) // error: E0269 @ 51
+    let _ = Rc.try_unwrap(r) // error: E0269 @ 52
+    let _ = Rc[dyn Shape].try_unwrap(q) // error: E0269 @ 53
+    let _ = Box[dyn Shape].new(Circle { r: 1.0 }) // error: E0269 @ 54
+    let _ = Rc[dyn Shape].new(Circle { r: 1.0 }) // error: E0269 @ 55
+}
+fn values() {
+    let f: fn(&dyn Shape) -> f64 = Shape.area // error: E0269 @ 58
+}
+
+fn main() {}

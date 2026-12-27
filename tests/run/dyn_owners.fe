@@ -1,0 +1,156 @@
+// Boxes and `Rc`s of `dyn` values in structs, enums, tuples, vectors and
+// generic types. Each value is dropped once.
+trait Job {
+    fn run(&mut self) -> int
+    fn id(&self) -> int
+}
+type Once struct { id: int }
+type Many struct { id: int, left: int, log: Vec[String] }
+impl Job for Once {
+    fn run(&mut self) -> int { self.id }
+    fn id(&self) -> int { self.id }
+}
+impl Job for Many {
+    fn run(&mut self) -> int {
+        self.left -= 1
+        self.log.push(format("run {}", self.left))
+        self.left
+    }
+    fn id(&self) -> int { self.id }
+}
+impl Drop for Once { fn drop(&mut self) { println("drop once {}", self.id) } }
+impl Drop for Many { fn drop(&mut self) { println("drop many {} {:?}", self.id, self.log) } }
+
+type Queue struct { first: Box[dyn Job], rest: Vec[Box[dyn Job]], shared: Rc[dyn Job] }
+type Slot enum { Free, Taken(job: Box[dyn Job], n: int), Shared(job: Rc[dyn Job]) }
+type Cell[T] struct { v: T }
+type Tree struct { job: Rc[dyn Job], kids: Vec[Tree] }
+
+fn once(id: int) -> Box[dyn Job] { Box.new(Once { id: id }) }
+fn many(id: int) -> Many { Many { id: id, left: 3, log: vec[] } }
+fn hold[T](x: T) -> Cell[T] { Cell { v: x } }
+fn unpack[T](c: Cell[T]) -> T {
+    let Cell { v } = c
+    v
+}
+fn boxed[T: Job](x: T) -> Box[dyn Job] { Box.new(x) }
+fn pass[T: Job](x: T) -> Rc[dyn Job] {
+    let r = Rc.new(x)
+    let s = r.clone()
+    println("count {}", Rc.count(&s))
+    r
+}
+
+fn structs() {
+    var q = Queue { first: Box.new(many(1)), rest: vec[once(2), Box.new(many(3))], shared: Rc.new(Once { id: 4 }) }
+    println("{} {}", q.first.run(), q.rest[1].run())
+    let Queue { first, rest, shared } = q
+    println("{:?}", first)
+    q = Queue { first: first, rest: rest, shared: shared.clone() }
+    println("{} {}", Rc.count(&q.shared), Rc.ptr_eq(&q.shared, &shared))
+    q.first = once(5)
+    println("{}", q.first.id())
+}
+fn enums() {
+    var slots = vec[Slot.Free, Slot.Taken(Box.new(many(6)), 1), Slot.Shared(Rc.new(Once { id: 7 }))]
+    for s in &mut slots {
+        match s {
+            Taken(job, n) => {
+                let n = n + job.run()
+                println("{:?} {}", job, n)
+            }
+            Shared(job) => println("{}", job.id()),
+            Free => println("free"),
+        }
+    }
+    let last = slots.pop()
+    match last {
+        Some(Shared(job)) => println("last {}", job.id()),
+        _ => println("none"),
+    }
+    slots[1] = Slot.Free
+    println("{:?}", slots)
+}
+fn generics() {
+    let c = hold(once(8))
+    let d: Cell[Box[dyn Job]] = Cell { v: Box.new(many(9)) }
+    let e: Cell[Rc[dyn Job]] = hold(Rc.new(Once { id: 10 }))
+    println("{:?} {:?} {}", c, d.v, e.v.id())
+    let job = unpack(c)
+    println("unpacked {}", job.id())
+    let both = (boxed(many(11)), pass(Once { id: 12 }))
+    let (a, b) = both
+    println("{} {}", a.id(), b.id())
+}
+fn trees() {
+    let job: Rc[dyn Job] = Rc.new(many(13))
+    let leaf = Tree { job: job.clone(), kids: vec[] }
+    let t = Tree { job: Rc.new(Once { id: 14 }), kids: vec[leaf.clone(), leaf] }
+    let u = t.clone()
+    println("{} {}", Rc.count(&job), Rc.count(&t.job))
+    done(t)
+    println("{} {:?}", Rc.count(&job), u.kids[1])
+}
+fn done[T](x: T) {}
+fn options(c: bool) -> Option[Box[dyn Job]] {
+    let r: Result[Box[dyn Job], Box[dyn Job]] = if c { Ok(once(15)) } else { Err(Box.new(many(16))) }
+    match r {
+        Ok(job) => Some(job),
+        Err(job) => {
+            println("error {}", job.id())
+            None
+        }
+    }
+}
+
+fn main() {
+    structs()
+    println("--")
+    enums()
+    println("--")
+    generics()
+    println("--")
+    trees()
+    println("--")
+    if let Some(job) = options(true) { println("got {}", job.id()) }
+    println("{}", options(false).is_none())
+}
+// expect:
+// 2 2
+// Many { id: 1, left: 2, log: ["run 2"] }
+// 2 true
+// drop many 1 ["run 2"]
+// 5
+// drop once 5
+// drop once 2
+// drop many 3 ["run 2"]
+// drop once 4
+// --
+// free
+// Many { id: 6, left: 2, log: ["run 2"] } 3
+// 7
+// last 7
+// drop once 7
+// drop many 6 ["run 2"]
+// [Free, Free]
+// --
+// Cell { v: Once { id: 8 } } Many { id: 9, left: 3, log: [] } 10
+// unpacked 8
+// count 2
+// 11 12
+// drop once 12
+// drop many 11 []
+// drop once 8
+// drop once 10
+// drop many 9 []
+// --
+// 5 2
+// 3 Tree { job: Many { id: 13, left: 3, log: [] }, kids: [] }
+// drop once 14
+// drop many 13 []
+// --
+// got 15
+// drop once 15
+// error 16
+// drop many 16 []
+// true
