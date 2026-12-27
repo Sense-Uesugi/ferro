@@ -1,0 +1,29 @@
+// A panic drops nothing, also one in `drop` itself.
+type G struct { n: int }
+impl Drop for G {
+    fn drop(&mut self) {
+        println("drop {}", self.n)
+        if self.n == 2 { panic("in drop") }
+    }
+}
+
+// This never ends if it is called: each value that is replaced is dropped
+// and makes another.
+type Endless struct { n: int }
+impl Drop for Endless {
+    fn drop(&mut self) { let old = std.mem.replace(self, Endless { n: 0 }) }
+}
+fn endless() { let e = Endless { n: 1 } }
+
+fn main() {
+    let v = vec[G { n: 1 }, G { n: 2 }, G { n: 3 }]
+    if v.len() == 0 { endless() }
+    let a = G { n: 4 }
+}
+
+// expect:
+// drop 4
+// drop 1
+// drop 2
+// expect-exit: 101
+// expect-stderr: panic at trait_drop_panic.fe:6:26: in drop

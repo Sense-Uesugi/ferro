@@ -612,6 +612,11 @@ impl TyCtx {
         self.defer = true;
     }
 
+    /// Whether some types may not have their fields yet.
+    pub(crate) fn declaring_types(&self) -> bool {
+        self.defer
+    }
+
     /// Replaces the types of all fields of `t` by `Ty::ERROR`.
     pub(crate) fn forget_fields(&mut self, t: TemplateId) {
         let kind = &mut self.templates[t.0 as usize].kind;
@@ -858,7 +863,8 @@ impl TyCtx {
     }
 
     /// The type parameters in `ty` whose values a clone of a `ty` copies.
-    /// A copy of a reference or an `Rc` leaves alone what it points to.
+    /// A copy of a reference or an `Rc` leaves alone what it points to, and
+    /// an impl of `Clone` has bounds of its own.
     pub(crate) fn clone_params(&self, ty: Ty) -> Vec<Ty> {
         let mut params = vec![];
         let mut seen = HashSet::new();
@@ -870,6 +876,7 @@ impl TyCtx {
             match self.kind(ty) {
                 TyKind::Param(_) => params.push(ty),
                 TyKind::Ref(..) | TyKind::Rc(_) => {}
+                TyKind::Adt(_) if self.impl_of(Bound::Clone, ty).is_some() => {}
                 kind @ (TyKind::Tuple(_) | TyKind::Adt(_) | TyKind::Box(_) | TyKind::Vec(_)) => {
                     todo.extend(self.parts(kind))
                 }
@@ -1046,9 +1053,10 @@ impl TyCtx {
         self.info(ty).contains_ref
     }
 
-    /// True if dropping a value of type `ty` must free memory: a box, a
-    /// string, a vector or an `Rc`, or a tuple, struct or enum that holds
-    /// one anywhere. A parameter counts too, unless it is `Copy`.
+    /// True if something has to happen when a value of type `ty` is
+    /// dropped: it is a box, a string, a vector or an `Rc`, or its type has
+    /// an impl of `Drop`, or it is a tuple, struct or enum that holds such
+    /// a value anywhere. A parameter counts too, unless it is `Copy`.
     pub fn needs_drop(&self, ty: Ty) -> bool {
         if let Some(known) = self.info(ty).needs_drop.get() {
             return known;
@@ -1085,12 +1093,9 @@ impl TyCtx {
                 seen.insert(ty) && elems.iter().any(|t| self.find_drop(*t, seen))
             }
             TyKind::Adt(id) => {
-                seen.insert(ty)
-                    && self
-                        .adt(*id)
-                        .all_field_tys()
-                        .into_iter()
-                        .any(|t| self.find_drop(t, seen))
+                let fields = self.adt(*id).all_field_tys();
+                self.has_drop_impl(ty)
+                    || (seen.insert(ty) && fields.into_iter().any(|t| self.find_drop(t, seen)))
             }
             TyKind::Int(_)
             | TyKind::Float(_)

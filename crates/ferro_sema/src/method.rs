@@ -126,7 +126,7 @@ impl Checker<'_> {
             self.t.method.insert(e, MethodRes::Cast(target));
             return target;
         }
-        if method == Op::Drop.method() && self.t.tcx.impl_of(Bound::Drop, self_ty).is_some() {
+        if method == Op::Drop.method() && self.t.tcx.has_drop_impl(self_ty) {
             self.check_args_only(args);
             self.drop_called(name);
             return Ty::ERROR;
@@ -203,11 +203,17 @@ impl Checker<'_> {
         Some(ret)
     }
 
-    /// Whether a `ty` can be copied with `.clone()`, called at `name`
-    /// (E0225 if not): a `T` only if it has the bound.
+    /// Whether a `ty` can be copied with `.clone()`, called at `name`: a
+    /// `T` only if it has the bound (E0225 if not), and a type with an impl
+    /// of `Drop` only if it has one of `Clone` too (E0241).
     fn can_clone(&mut self, ty: Ty, name: Ident) -> bool {
-        if self.t.tcx.satisfies(ty, Bound::Clone) {
+        let Err(missing) = self.t.tcx.find_impl(Bound::Clone, ty) else {
             return true;
+        };
+        if !matches!(self.t.tcx.kind(missing.ty), TyKind::Param(_)) || missing.bound != Bound::Clone
+        {
+            self.not_implemented(ty, Bound::Clone, missing, name);
+            return false;
         }
         let msg = format!(
             "no method named `clone` found for type `{}`",
@@ -252,6 +258,11 @@ impl Checker<'_> {
             return Ty::ERROR;
         }
         if !self.has_own_assoc(ty, name.sym) {
+            if self.name(name.sym) == Op::Drop.method() && self.t.tcx.has_drop_impl(ty) {
+                self.check_args_only(args);
+                self.drop_called(name);
+                return Ty::ERROR;
+            }
             let site = CallSite {
                 e,
                 name,

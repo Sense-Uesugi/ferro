@@ -1,0 +1,22 @@
+// Endless copies by way of a `drop` or a `clone`, which nobody calls by
+// name.
+type Bag[T] struct { items: Vec[T] }
+impl[T] Drop for Bag[T] {
+    fn drop(&mut self) {
+        let v = std.mem.take(&mut self.items)
+        let _ = Bag { items: vec[v] } // error: E0242 @ 7
+    }
+}
+
+type Twin[T] struct { x: T }
+impl[T: Clone] Clone for Twin[T] {
+    fn clone(&self) -> Twin[T] {
+        copy(self) // error: E0242 @ 14
+        Twin { x: self.x.clone() }
+    }
+}
+fn copy[T: Clone](x: &T) {
+    let _ = vec[Twin { x: vec[x.clone()] }].clone() // error: E0242 @ 19
+}
+
+fn main() {}

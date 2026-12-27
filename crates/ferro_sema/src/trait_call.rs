@@ -20,7 +20,9 @@ use ferro_syntax::ast::*;
 use crate::check::Checker;
 use crate::generics::TypeRef;
 use crate::infer::Site;
-use crate::{Bound, FnId, MethodRes, Op, ParamId, TemplateId, TraitId, Ty, TyCtor, TyKind};
+use crate::{
+    Bound, FnId, MethodRes, Missing, Op, ParamId, TemplateId, TraitId, Ty, TyCtor, TyKind,
+};
 
 /// A method that a trait gives a type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -402,13 +404,19 @@ impl Checker<'_> {
             return true;
         };
         self.check_args_only(site.args);
+        self.not_implemented(ty, b, missing, site.name);
+        false
+    }
+
+    /// E0241 for the method `method` of the trait `b`, called on a `ty`
+    /// that doesn't implement it because of `missing`.
+    pub(crate) fn not_implemented(&mut self, ty: Ty, b: Bound, missing: Missing, method: Ident) {
         let (name, bound) = (self.ty_name(ty), self.t.tcx.bound_name(b).to_string());
         let d = Diagnostic::error("E0241", format!("`{name}` doesn't implement `{bound}`"))
-            .primary(site.name.span, format!("this needs `{bound}`"));
+            .primary(method.span, format!("this needs `{bound}`"));
         let d = self.missing_note(d, ty, missing);
         let d = self.with_bound_hint(d, ty, b);
         self.err(d);
-        false
     }
 
     /// Whether the function `func` of a trait has type parameters. That

@@ -130,12 +130,12 @@ impl Op {
     /// operation. An impl would have no effect, so it is refused (E0272).
     pub(crate) fn pending(self) -> bool {
         match self {
-            Op::Clone => true,
+            Op::Clone => false,
             Op::Eq => true,
             Op::Ord => true,
             Op::Hash => true,
             Op::Display => true,
-            Op::Drop => true,
+            Op::Drop => false,
         }
     }
 }
@@ -398,7 +398,10 @@ impl TyCtx {
         }
         let missing = match b {
             Bound::Copy => (!self.is_copy(ty)).then_some(ty),
-            Bound::Clone => self.not_clone(ty),
+            Bound::Clone => {
+                self.clone_parts(ty, seen)?;
+                None
+            }
             Bound::Eq => (!self.has_eq(ty)).then_some(ty),
             Bound::Ord => (!self.has_ord(ty)).then_some(ty),
             Bound::Hash => (!self.has_hash(ty)).then_some(ty),
@@ -426,10 +429,70 @@ impl TyCtx {
     // What the compiler's own versions cover: types without an impl of the
     // program, and not type parameters.
 
-    /// The part of `ty` that can't be cloned, if there is one.
-    fn not_clone(&self, ty: Ty) -> Option<Ty> {
+    /// Whether the compiler can clone a `ty`, part by part: every value in
+    /// it must implement `Clone`, by an impl or in this way too. A copy of
+    /// a value with a `drop` of its own would run that twice, so a type
+    /// with an impl of `Drop` needs one of `Clone`.
+    ///
+    /// While the program's types are being declared, some have no fields
+    /// yet. Then the answer can be a "yes" that turns into a "no" (see
+    /// `Checker::check_late_bounds`).
+    fn clone_parts(&self, ty: Ty, seen: &mut Seen) -> Result<(), Missing> {
+        // In generic code, a type argument has to be `Clone` even if the
+        // type only holds an `Rc` of it.
+        let missing = |ty| {
+            let bound = Bound::Clone;
+            Err(Missing { bound, ty })
+        };
         let mut params = self.clone_params(ty).into_iter();
-        params.find(|t| !self.declares(*t, Bound::Clone))
+        if let Some(ty) = params.find(|t| !self.declares(*t, Bound::Clone)) {
+            return missing(ty);
+        }
+        if self.impls.is_empty() {
+            return Ok(());
+        }
+        // Without recursion: types can be linked into long chains.
+        let mut todo = vec![ty];
+        while let Some(ty) = todo.pop() {
+            if seen.contains(&(Bound::Clone, ty)) {
+                continue;
+            }
+            if self.impl_of(Bound::Clone, ty).is_some() {
+                self.find_impl_in(Bound::Clone, ty, seen)?;
+                continue;
+            }
+            seen.insert((Bound::Clone, ty));
+            match self.kind(ty) {
+                TyKind::Adt(_) if self.has_drop_impl(ty) => return missing(ty),
+                TyKind::Param(_) if !self.declares(ty, Bound::Clone) => return missing(ty),
+                TyKind::Tuple(_)
+                | TyKind::Adt(_)
+                | TyKind::Box(_)
+                | TyKind::Vec(_)
+                | TyKind::Rc(_) => {
+                    // The first of them is looked at next.
+                    todo.extend(self.op_parts(Op::Clone, ty).into_iter().rev());
+                }
+                TyKind::Int(_)
+                | TyKind::Float(_)
+                | TyKind::Bool
+                | TyKind::Char
+                | TyKind::Unit
+                | TyKind::Param(_)
+                | TyKind::Ref(..)
+                | TyKind::String
+                | TyKind::Never
+                | TyKind::Error => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the program defines what happens when a `ty` is dropped.
+    /// Such a value can't be taken apart, because its `drop` needs all of
+    /// it. Types that only contain one don't count.
+    pub fn has_drop_impl(&self, ty: Ty) -> bool {
+        self.impl_of(Bound::Drop, ty).is_some()
     }
 
     /// The types that `==` compares.

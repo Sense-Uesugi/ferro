@@ -677,6 +677,10 @@ pub(crate) mod tests {
         add_impl(&mut p, Bound::Drop, &[], file, Some(2));
         add_impl(&mut p, Bound::Clone, &[], file, Some(3));
         add_impl(&mut p, Bound::Drop, &[up], pair_u, Some(4));
+        // A type with a `Drop` is only cloned if it asks for it.
+        let (cp, c) = p.param("C", &[Bound::Clone]);
+        let pair_c = p.m.tcx.instance(pair, vec![c]);
+        add_impl(&mut p, Bound::Clone, &[cp], pair_c, None);
         // The program's `==` is the compiler's version, which needs no
         // function.
         add_impl(&mut p, Bound::Eq, &[], file, None);

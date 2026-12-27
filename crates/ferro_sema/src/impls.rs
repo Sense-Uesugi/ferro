@@ -485,6 +485,9 @@ impl Checker<'_> {
         if own_version && !self.fields_have(op, &def) {
             return;
         }
+        if op == Op::Drop && !self.covers_every_instance(&def, decl) {
+            return;
+        }
         if op.pending() {
             let msg = format!("implementing `{trait_text}` isn't supported yet");
             let span = decl.trait_name.map_or(def.span, |name| name.span);
@@ -643,16 +646,68 @@ impl Checker<'_> {
         true
     }
 
-    /// `d` with a note about the part of `ty` that is the reason why it
-    /// doesn't implement a trait, unless that is `ty` itself.
-    pub(crate) fn missing_note(&self, d: Diagnostic, ty: Ty, missing: Missing) -> Diagnostic {
-        if missing.ty == ty {
-            return d;
+    /// Whether the impl of `Drop` that `def` and `decl` describe is for
+    /// every instance of its type (E0271). Otherwise a type argument would
+    /// decide whether `drop` runs, and generic code couldn't tell.
+    fn covers_every_instance(&mut self, def: &ImplDef, decl: &ImplDecl) -> bool {
+        let (_, adt) = self.t.tcx.adt_of(def.ty).expect("a type of the program");
+        let Some((template, args)) = adt.generic.clone() else {
+            return true;
+        };
+        for (n, arg) in args.into_iter().enumerate() {
+            let TyKind::Param(p) = *self.t.tcx.kind(arg) else {
+                unreachable!("the type arguments of an impl are parameters");
+            };
+            let own = self.t.tcx.template(template).params[n];
+            let own_ty = self.t.tcx.param_ty(own);
+            let bounds = self.t.tcx.param(p).bounds.iter();
+            let mut extra = bounds.filter(|&&b| !self.t.tcx.declares(own_ty, b));
+            let Some(&extra) = extra.next() else {
+                continue;
+            };
+            let at = def.params.iter().position(|&q| q == p);
+            let written = &decl.generics[at.expect("a parameter of the impl")];
+            let mut names = written.bounds.iter();
+            let name = names.find(|b| self.find_trait(b.sym) == Some(extra));
+            let span = name.expect("a declared bound").span;
+            let (param, bound) = (
+                self.t.tcx.param(p).name.clone(),
+                self.t.tcx.bound_name(extra).to_string(),
+            );
+            let of = self.ctor_name(def.ty);
+            let msg = format!("an impl of `Drop` must cover every `{of}`");
+            let own_span = self.t.tcx.param(own).span;
+            self.err(
+                Diagnostic::error("E0271", msg)
+                    .primary(span, format!("`{of}` doesn't ask for `{param}: {bound}`"))
+                    .secondary(own_span, "declared here")
+                    .note("whether a value is cleaned up can't depend on its type arguments")
+                    .hint("remove the bound here, or add it to the type"),
+            );
+            return false;
         }
+        true
+    }
+
+    /// `d` with a note about the part of `ty` that is the reason why it
+    /// doesn't implement a trait, unless that is `ty` itself. For `Clone`,
+    /// it also says why the compiler's version isn't there.
+    pub(crate) fn missing_note(&self, d: Diagnostic, ty: Ty, missing: Missing) -> Diagnostic {
         let bound = self.t.tcx.bound_name(missing.bound);
-        let (part, ty) = (self.ty_name(missing.ty), self.ty_name(ty));
-        d.note(format!(
-            "because `{part}`, a part of `{ty}`, doesn't implement `{bound}`"
-        ))
+        let (part, name) = (self.ty_name(missing.ty), self.ty_name(ty));
+        let d = match missing.ty == ty {
+            true => d,
+            false => d.note(format!(
+                "because `{part}`, a part of `{name}`, doesn't implement `{bound}`"
+            )),
+        };
+        if missing.bound == Bound::Clone && self.t.tcx.has_drop_impl(missing.ty) {
+            return d
+                .note(format!(
+                    "`{part}` implements `Drop`, so it isn't cloned automatically: `drop` would run for the copy too"
+                ))
+                .hint(format!("write an impl of `Clone` for `{part}` if a copy makes sense"));
+        }
+        d
     }
 }

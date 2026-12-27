@@ -1,0 +1,23 @@
+// A panic in `clone`, with half of the new vector filled: nothing is
+// dropped, and the program ends.
+type P struct { n: int, s: String }
+impl Clone for P {
+    fn clone(&self) -> P {
+        if self.n == 2 { panic("no copy") }
+        P { n: self.n, s: self.s.clone() }
+    }
+}
+impl Drop for P { fn drop(&mut self) { println("drop {}", self.n) } }
+
+fn main() {
+    let v = vec[P { n: 1, s: "a" + "b" }, P { n: 2, s: "c" + "d" }]
+    println("{}", v[0].clone().n)
+    let w = v.clone()
+    println("{}", w.len())
+}
+
+// expect:
+// 1
+// drop 1
+// expect-exit: 101
+// expect-stderr: panic at trait_clone_panic.fe:6:26: no copy

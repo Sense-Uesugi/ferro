@@ -10,7 +10,9 @@
 //! arm takes the scrutinee apart: once the arm is definitely taken (after
 //! its guard), the parts of the scrutinee that no binding took (its
 //! *residue*: what `_` and `..` matched) are dropped, and a `Consume` of
-//! the scrutinee marks it as moved.
+//! the scrutinee marks it as moved. A part whose type implements `Drop` is
+//! never taken apart: if no binding took it whole, all of it is residue,
+//! even if the pattern looks inside to copy a number.
 
 use ferro_diag::Span;
 use ferro_sema::LocalId;
@@ -297,42 +299,54 @@ impl<'a> FnLowerer<'a> {
         fail: Option<BlockId>,
         on_match: &mut OnMatch<'_, 'a>,
     ) {
-        self.match_pats_then_with(todo, vec![], fail, on_match);
+        let todo = todo.into_iter().map(|(p, place)| (p, place, false));
+        self.match_pats_then_with(todo.collect(), vec![], fail, on_match);
     }
 
+    /// The `bool` in `todo` says whether the place is inside a value that
+    /// is in `residue` already.
     fn match_pats_then_with(
         &mut self,
-        mut todo: Vec<(PatId, Place)>,
+        mut todo: Vec<(PatId, Place, bool)>,
         mut residue: Vec<Place>,
         fail: Option<BlockId>,
         on_match: &mut OnMatch<'_, 'a>,
     ) {
-        while let Some((pat, place)) = todo.pop() {
+        while let Some((pat, place, mut covered)) = todo.pop() {
             let place = self.pat_place(pat, place);
             if let PatKind::Or(alts) = &self.m.pat(pat).kind {
                 let (last, rest) = alts.split_last().unwrap();
                 for alt in rest {
                     let next = self.new_block();
                     let mut alt_todo = todo.clone();
-                    alt_todo.push((*alt, place.clone()));
+                    alt_todo.push((*alt, place.clone(), covered));
                     self.match_pats_then_with(alt_todo, residue.clone(), Some(next), on_match);
                     self.switch_to(next);
                 }
-                todo.push((*last, place));
+                todo.push((*last, place, covered));
                 continue;
             }
-            self.residue(pat, &place, &mut residue);
-            let subs = self.match_head(pat, place, fail);
-            todo.extend(subs.into_iter().rev());
+            if !covered {
+                covered = self.residue(pat, &place, &mut residue);
+            }
+            let subs = self.match_head(pat, place, fail).into_iter().rev();
+            todo.extend(subs.map(|(p, place)| (p, place, covered)));
         }
         on_match(self, fail, &residue);
     }
 
     /// Adds the parts of `place` that the head of `pat` matches without
-    /// binding and that need dropping: all of it for `_`, the fields left
-    /// out by `..`.
-    fn residue(&self, pat: PatId, place: &Place, out: &mut Vec<Place>) {
+    /// binding and that need dropping: all of it for `_`, or if its type
+    /// implements `Drop`, and the fields left out by `..`. Returns whether
+    /// that is all of `place`.
+    fn residue(&self, pat: PatId, place: &Place, out: &mut Vec<Place>) -> bool {
         let ty = self.place_ty(place);
+        let binds = matches!(self.m.pat(pat).kind, PatKind::Binding(_))
+            && !self.t.pat_variant.contains_key(&pat);
+        if self.tcx.has_drop_impl(ty) && !binds {
+            out.push(place.clone());
+            return true;
+        }
         match &self.m.pat(pat).kind {
             PatKind::Wild if self.tcx.needs_drop(ty) => out.push(place.clone()),
             PatKind::Struct {
@@ -347,6 +361,7 @@ impl<'a> FnLowerer<'a> {
             }
             _ => {}
         }
+        false
     }
 
     /// `place`, dereferenced as far as `pat` matches through references,

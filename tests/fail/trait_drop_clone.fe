@@ -1,0 +1,36 @@
+// A type with a `Drop` isn't cloned automatically, and neither is
+// anything that holds one.
+type File struct { fd: int }
+impl Drop for File { fn drop(&mut self) {} }
+type Hold struct { f: File, s: String }
+type Tree enum { Leaf(f: File), Node(v: Vec[Tree]) }
+type Keep[T] struct { x: T }
+type Own[T] struct { x: T }
+impl[T] Drop for Own[T] { fn drop(&mut self) {} }
+
+fn dup[T: Clone](x: &T) -> T { x.clone() }
+
+fn clones(f: File, h: Hold, t: Tree, k: Keep[File], r: Rc[File], o: Own[int]) {
+    let _ = f.clone() // error: E0241 @ 14:15
+    let _ = vec[File { fd: 3 }].clone() // error: E0241 @ 15:33
+    let _ = h.clone() // error: E0241 @ 16:15
+    let _ = t.clone() // error: E0241 @ 17:15
+    let _ = k.clone() // error: E0241 @ 18:15
+    let _ = o.clone() // error: E0241 @ 19:15
+    let _ = r.clone()
+    let _ = vec[(1, r)].clone()
+    let _ = Clone.clone(&(1, h)) // error: E0241 @ 22:19
+    let _ = dup(&Some(Box.new(t))) // error: E0241 @ 23:13
+    let _ = dup(&vec[Rc.new(1)])
+}
+
+// In generic code, too.
+fn generic[T: Clone](o: &Own[T]) {
+    let _ = o.clone() // error: E0241 @ 29:15
+}
+
+// The version field by field needs a clone of every field.
+type Other struct { f: File }
+impl Clone for Other {} // error: E0241 @ 34
+
+fn main() {}

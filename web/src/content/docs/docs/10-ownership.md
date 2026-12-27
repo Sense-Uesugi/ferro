@@ -95,7 +95,7 @@ To get the field anyway, there are three ways:
 
 - swap another value in with [`std.mem.replace`](#swapping-and-replacing-values): `let a = std.mem.replace(&mut l.a, Point { x: 0, y: 0 })`. This also works through a `&mut` reference;
 - copy it with `.clone()`;
-- take the whole value apart with a pattern: `let Line { a, b } = l` moves `l` and gives you both fields.
+- take the whole value apart with a pattern: `let Line { a, b } = l` moves `l` and gives you both fields. A type that implements [`Drop`](20-traits.md#your-own-drop) can't be taken apart (E0312).
 
 A method that takes `self` by value moves its receiver, so it can't be called through a reference either (E0305). Call it on a copy: `r.clone().into_pair()`.
 
@@ -137,7 +137,7 @@ match st {
 
 ## `.clone()`
 
-Every value has a `.clone()` method that returns a copy of it. (In [generic code](19-generics.md#bounds), a `T` needs the bound `Clone`.) It borrows its receiver, so the original stays usable:
+Almost every value has a `.clone()` method that returns a copy of it. (In [generic code](19-generics.md#bounds), a `T` needs the bound `Clone`.) It borrows its receiver, so the original stays usable:
 
 ```ferro
 let a = Point { x: 1, y: 2 }
@@ -148,23 +148,27 @@ show(b)
 
 `.clone()` works on structs, enums, tuples, boxes, strings and scalars, and looks through references: on a `r: &Point`, `r.clone()` is a `Point`.
 
-A type can define its own `clone` method. Calling `.clone()` on a value of that type calls it, but cloning a value that *contains* one (a struct field, a tuple element, a variant's field, or the contents of a box) doesn't: the containing value is cloned by the built-in deep copy, which copies every part field by field and never calls a user-defined `clone`:
+A type can say what its copies are with an impl of the trait [`Clone`](20-traits.md#cloning-and-dropping). Then every clone uses it, also of a value that *contains* one: a struct field, a tuple element, a variant's field, an element of a vector, or the contents of a box. Everything else is copied field by field:
 
 ```ferro
-impl Counter {
+type Counter struct { n: int }
+type Wrapper struct { c: Counter }
+
+impl Clone for Counter {
     fn clone(&self) -> Counter { Counter { n: self.n + 100 } }
 }
 
-let c = Counter { n: 1 }
-let w = Wrapper { c: Counter { n: 2 } }
-let b = Box.new(Counter { n: 3 })
-c.clone()       // Counter { n: 101 }: the method above
-w.clone()       // Wrapper { c: Counter { n: 2 } }: the built-in copy
-b.clone()       // a box of Counter { n: 3 }: the built-in copy
-(*b).clone()    // Counter { n: 103 }: the method above
+fn main() {
+    let c = Counter { n: 1 }
+    let w = Wrapper { c: Counter { n: 2 } }
+    println("{:?}", c.clone())       // Counter { n: 101 }
+    println("{:?}", w.clone())       // Wrapper { c: Counter { n: 102 } }
+}
 ```
 
-*Planned:* with traits (v0.2), the built-in copy will use a type's own `clone` for its parts.
+A method called `clone` in an ordinary `impl` block is just a method. `c.clone()` calls it, but the clone of a value that contains `c` doesn't.
+
+A type with an impl of [`Drop`](20-traits.md#your-own-drop), and any type that contains one, has a `.clone()` only if it also has an impl of `Clone` (E0241).
 
 A clone is deep: cloning a value that holds boxes copies what they point to, too, so the clone and the original can change independently. Cloning a box gives a new box; see [Cloning](11-boxes.md#cloning).
 
@@ -495,11 +499,30 @@ When the owner of a value goes away, the value is *dropped*: every box, string a
 
 A value is dropped exactly once, when its owner goes away:
 
-- **Variables** are dropped at the end of the block that declares them, in reverse order of declaration. Parameters are dropped when the function returns.
+- **Variables** are dropped at the end of the block that declares them, in reverse order of declaration. Parameters are dropped when the function returns, after its variables, also the last one first.
 - **`break`, `continue` and `return`** drop the variables of every block they leave.
 - **Assignment** drops the old value: after `b = Box.new(2)`, the box `b` held before is freed. This also works for fields (`p.b = ...`), for `*b = ...`, for vector elements (`v[i] = ...`), and through `&mut` references.
-- **Temporaries**, the values of expressions that aren't stored anywhere, are dropped at the end of their statement: `make()` on a line of its own, `let _ = make()`, the pair in `make_pair().1`, or the box in `*Box.new(5) + 1`. Temporaries in an `if` or `while` condition, a match guard, a block's last expression, or a match arm are dropped at the end of that condition, guard, expression or arm.
+- **Temporaries**, the values of expressions that aren't stored anywhere, are dropped at the end of their statement: `make()` on a line of its own, `let _ = make()`, the pair in `make_pair().1`, or the box in `*Box.new(5) + 1`. If there are several, the last one goes first. Temporaries in an `if` or `while` condition, a match guard, a block's last expression, or a match arm are dropped at the end of that condition, guard, expression or arm.
 - **A value matched by `match` or `if let`** that is a temporary lives until the end of the statement; for `while let`, until the end of each iteration.
+
+A value drops what it holds in order: the fields of a struct, tuple or variant as they are declared, and the elements of a vector from the first to the last.
+
+A type can run code of its own when a value is dropped, with an impl of the trait [`Drop`](20-traits.md#your-own-drop). It runs before the fields are dropped:
+
+```ferro
+type Guard struct { name: String }
+
+impl Drop for Guard {
+    fn drop(&mut self) { println("bye {}", self.name) }
+}
+
+fn main() {
+    let a = Guard { name: "a" }
+    var b = Guard { name: "b" }
+    b = Guard { name: "c" }        // bye b
+    println("end")                 // end, bye c, bye a
+}
+```
 
 A value that has moved is not dropped where it was: its new owner drops it. When a value may or may not have moved, depending on the path the program took, the compiler keeps track at run time:
 
@@ -523,6 +546,8 @@ match shape {
     Empty => {}
 }
 ```
+
+A part whose type implements `Drop` can't be taken apart in turn, because its `drop` may need all of it: a pattern that moves something out of it is E0312. It is taken whole, or dropped when the arm starts.
 
 When a match guard fails, nothing is dropped: the next arm gets the value whole.
 
