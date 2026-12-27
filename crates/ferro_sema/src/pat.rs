@@ -651,10 +651,14 @@ impl Checker<'_> {
                 DPat::new(Ctor::Variant(v), fields)
             }
             PatKind::Tuple(elems) => {
-                // The wrong number of elements (E0202) shows only here if
-                // the pattern is `()`: it has no element of type `ERROR`.
-                let arity = self.t.tcx.tuple_elems(ty).map_or(0, |tys| tys.len());
-                if arity != elems.len() {
+                // A type that the pattern doesn't fit (E0202) shows only
+                // here if the pattern is `()`: it has no element of type
+                // `ERROR`.
+                let fits = match self.t.tcx.tuple_elems(ty) {
+                    Some(tys) => tys.len() == elems.len(),
+                    None => ty == Ty::UNIT && elems.is_empty(),
+                };
+                if !fits {
                     return None;
                 }
                 let fields = elems.iter().map(|e| self.dpat(*e)).collect::<Option<_>>()?;
