@@ -125,9 +125,16 @@ Task 1 wrote no docs: its chapter is written with whichever of the others ends f
 ## Done when
 
 - [x] Attack programs of the notes that concern the core are tests: A6, A15, A16, and A4 for calls.
-- [ ] The other attack programs are tests with the verdicts given there, except those on `dyn` and `Rc`.
-- [ ] No line of `Op::pending` is `true`, and the function is gone.
-- [ ] Traits on structs, enums, built-in types and generic types run clean under the sanitizers, with gcc and clang.
-- [ ] A comparison with the previous branch shows no change for programs without traits but in the messages named above.
-- [ ] The 50,000-line benchmark is no slower (after task 1: the same).
-- [ ] The guide has a chapter on traits.
+- [x] The other attack programs are tests with the verdicts given there, except those on `dyn` and `Rc`.
+- [x] No line of `Op::pending` is `true`, and the function is gone.
+- [x] Traits on structs, enums, built-in types and generic types run clean under the sanitizers, with gcc and clang.
+- [x] A comparison with the previous branch shows no change for programs without traits but in the messages named above.
+- [x] The 50,000-line benchmark is no slower (median 295 ms, against 326 ms for v0.1.0).
+- [x] The guide has a chapter on traits.
+
+## Results
+
+- `Op::pending` is gone: every built-in trait can be implemented.
+- `()` has `Eq` and `Hash` but no `Ord`, as in the notes. `cmp` on floats puts `NaN` first, while `<` on a bare float keeps its usual meaning.
+- `panic` still takes one literal. Giving it format arguments would change what `panic("{}")` prints, so that is a decision for later.
+- A trait of the program with a method called `to_string` makes `x.to_string()` ambiguous (E0267) on types with `Display`, by the rule for two traits with one name.

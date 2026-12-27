@@ -1,0 +1,108 @@
+// One type with every built-in trait written out, used through generic
+// types and built-in ones.
+
+type Key struct { name: String, seen: int }
+
+impl Clone for Key {
+    fn clone(&self) -> Key {
+        println("clone {}", self.name)
+        Key { name: self.name.clone(), seen: self.seen + 1 }
+    }
+}
+
+impl Drop for Key {
+    fn drop(&mut self) { println("drop {} {}", self.name, self.seen) }
+}
+
+impl Eq for Key {
+    fn eq(&self, other: &Key) -> bool { self.name == other.name }
+}
+
+impl Ord for Key {
+    fn cmp(&self, other: &Key) -> Ordering { self.name.len().cmp(&other.name.len()) }
+}
+
+impl Hash for Key {
+    fn hash(&self) -> uint { self.name.hash() }
+}
+
+impl Display for Key {
+    fn to_string(&self) -> String { format("<{}>", self.name) }
+}
+
+type Entry[K, V] struct { key: K, value: V }
+
+type Table[K: Hash + Eq, V] struct { slots: Vec[Vec[Entry[K, V]]] }
+
+impl[K: Hash + Eq, V] Table[K, V] {
+    fn new() -> Table[K, V] {
+        Table { slots: vec[vec[], vec[], vec[]] }
+    }
+
+    fn put(&mut self, key: K, value: V) -> Option[V] {
+        let at = (key.hash() % 3).as_int()
+        for e in &mut self.slots[at] {
+            if e.key == key {
+                return Some(std.mem.replace(&mut e.value, value))
+            }
+        }
+        self.slots[at].push(Entry { key, value })
+        None
+    }
+
+    fn count(&self) -> int {
+        var n = 0
+        for slot in &self.slots { n += slot.len() }
+        n
+    }
+}
+
+fn longest[T: Ord + Clone](v: &Vec[T]) -> Option[T] {
+    var best = 0
+    if v.is_empty() { return None }
+    for i in 1..v.len() {
+        if v[best] < v[i] { best = i }
+    }
+    Some(v[best].clone())
+}
+
+fn key(name: String) -> Key { Key { name, seen: 0 } }
+
+fn main() {
+    var t = Table[Key, Rc[Key]].new()
+    println("{}", t.put(key("a"), Rc.new(key("va"))).is_none())
+    match t.put(key("a"), Rc.new(key("vb"))) {
+        Some(old) => println("old {}", old)
+        None => println("nothing")
+    }
+    println("{}", t.count())
+    let v = vec[key("x"), key("yyy"), key("zz")]
+    println("{}", v.contains(&key("zz")))
+    match longest(&v) {
+        Some(k) => println("longest {} of {:?}", k, v.len())
+        None => {}
+    }
+    println("{}", (key("p"), 1) == (key("p"), 1))
+    println("end")
+}
+
+// expect:
+// true
+// drop a 0
+// old <va>
+// drop va 0
+// 1
+// true
+// drop zz 0
+// clone yyy
+// longest <yyy> of 3
+// drop yyy 1
+// true
+// drop p 0
+// drop p 0
+// end
+// drop x 0
+// drop yyy 0
+// drop zz 0
+// drop a 0
+// drop vb 0
