@@ -1,6 +1,6 @@
 ---
 title: Traits
-description: "Methods that several types share: declaring traits, implementing them, bounds, and printing your own types."
+description: "Methods that several types share: declaring traits, implementing them, bounds, dyn, and printing your own types."
 sidebar:
   label: 20. Traits
 ---
@@ -45,7 +45,7 @@ An impl must fit its trait exactly:
 - **Every method without a body in the trait must be there** (E0261), and no others (E0262). Methods that only the type has go into an ordinary block, `impl Circle { .. }`.
 - **The signatures must be the same** (E0263): the receiver, the types of the parameters and the result. Parameter names may differ.
 
-A trait can't have the name of a type or of another trait (E0212). A trait isn't a type either: `fn f(s: Shape)` is E0260. To accept any type with the trait, use a bound.
+A trait can't have the name of a type or of another trait (E0212). A trait isn't a type either: `fn f(s: Shape)` is E0260. To accept any type with the trait, use a bound, or a [`dyn`](#trait-objects-with-dyn) type.
 
 ## Traits as bounds
 
@@ -251,6 +251,7 @@ A type implements a trait at most once (E0265), so there is never a choice betwe
 | `impl[T] Show for Vec[T]`, `impl[T: Show] Show for Vec[T]` | Allowed: every type argument is a parameter of its own |
 | `impl Show for Vec[int]`, `impl[T] Show for (T, T)` | Not allowed: only some vectors, or some pairs. Wrap the type in a struct |
 | `impl[T: Other] Show for T` | Not allowed: every type at once |
+| `impl Show for dyn Shape`, `impl Show for Box[dyn Shape]` | Not allowed. Implement `Show` for the types themselves |
 | `impl Show for &int` | Not allowed. Implement it for `int`; calls look through references |
 | `impl Display for int`, `impl[T] Display for Vec[T]` | Not allowed: a built-in trait for a built-in type. Wrap the type in a struct |
 | `impl Copy for Point` | Not allowed: only [scalars and tuples of them](10-ownership.md#moves) are copied |
@@ -618,6 +619,129 @@ let name = std.mem.take(&mut room.name)    // fine with `var room`: leaves "" be
 
 **`drop` is no guarantee.** A [panic](05-printing-panics-and-overflow.md#panic) ends the program at once, without dropping anything.
 
+## Trait objects with `dyn`
+
+A bound asks for one type at a time: every element of a `Vec[T]` has the same type. `dyn Shape` is the type for a value of *any* type with the trait `Shape`. Which one it is comes out only when the program runs:
+
+```ferro
+trait Shape {
+    fn area(&self) -> f64
+    fn grow(&mut self, by: f64)
+    fn describe(&self) -> String { format("a shape of {}", self.area()) }
+}
+
+type Circle struct { r: f64 }
+type Rect struct { w: f64, h: f64 }
+
+impl Shape for Circle {
+    fn area(&self) -> f64 { 3.0 * self.r * self.r }
+    fn grow(&mut self, by: f64) { self.r += by }
+}
+impl Shape for Rect {
+    fn area(&self) -> f64 { self.w * self.h }
+    fn grow(&mut self, by: f64) { self.w += by }
+    fn describe(&self) -> String { format("a rectangle, {} by {}", self.w, self.h) }
+}
+
+fn show(s: &dyn Shape) { println("{}", s.describe()) }
+
+fn main() {
+    var shapes: Vec[Box[dyn Shape]] = vec[
+        Box.new(Circle { r: 1.0 }),
+        Box.new(Rect { w: 2.0, h: 3.0 }),
+    ]
+    for s in &mut shapes { s.grow(1.0) }
+    for s in &shapes { show(s) }
+    // a shape of 12
+    // a rectangle, 3 by 3
+    show(&Circle { r: 2.0 })       // a shape of 12
+    println("{:?}", shapes[0])     // Circle { r: 2.0 }
+}
+```
+
+Methods are called as usual, default methods and `Shape.area(s)` included. `{:?}` prints the value with its own type. When the box goes away, the value inside is dropped as what it is, with its own [`drop`](#your-own-drop).
+
+### Where `dyn` can be
+
+Values of different types have different sizes, so a `dyn Shape` never stands alone. It is always what one of these four points to:
+
+| Type | |
+|---|---|
+| `&dyn Shape` | a parameter that takes a reference to any shape, wherever it is stored |
+| `&mut dyn Shape` | the same, for methods with `&mut self` |
+| `Box[dyn Shape]` | a shape with one owner: for vectors, fields and results |
+| `Rc[dyn Shape]` | a shape that is [shared](18-rc.md) |
+
+Anywhere else it is E0269: `x: dyn Shape`, `Vec[dyn Shape]`, a field of that type. A type parameter can't stand for it either, so with `fn look[T](x: &T)` and `s: &dyn Shape`, `look(s)` is E0269. For the same reason the value can't leave its place, and no other can be put there:
+
+```ferro
+let s = *b                     // error[E0306], with b: Box[dyn Shape]
+let s = Box.into_inner(b)      // error[E0269]
+*b = Circle { r: 1.0 }         // error[E0269]
+std.mem.swap(x, y)             // error[E0269], with x, y: &mut dyn Shape
+b = Box.new(Circle { r: 1.0 }) // fine with `var b`: the whole box is replaced
+```
+
+### Making one
+
+A `Box[Circle]` becomes a `Box[dyn Shape]` wherever that type is expected, and an `Rc[Circle]` becomes an `Rc[dyn Shape]`: in a `let` with a type, an argument, a field, a `return`, an element of a `vec[..]`, a branch of an `if`. The type must have the trait (E0241). The box moves, so the old variable can't be used afterwards (E0301):
+
+```ferro
+trait Shape { fn area(&self) -> f64 }
+type Circle struct { r: f64 }
+impl Shape for Circle { fn area(&self) -> f64 { 3.0 * self.r * self.r } }
+
+fn boxed[T: Shape](x: T) -> Box[dyn Shape] { Box.new(x) }
+
+fn unit(round: bool) -> Option[Box[dyn Shape]] {
+    if round { Some(Box.new(Circle { r: 1.0 })) } else { None }
+}
+
+fn main() {
+    let c = Box.new(Circle { r: 2.0 })
+    let s: Box[dyn Shape] = c              // `c` has moved
+    let shared: Rc[dyn Shape] = Rc.new(Circle { r: 3.0 })
+    let again = shared.clone()             // the same circle
+    println("{} {} {}", s.area(), again.area(), Rc.count(&shared))    // 12 27 2
+    println("{} {}", boxed(Circle { r: 1.0 }).area(), unit(false).is_none())    // 3 true
+}
+```
+
+A reference becomes a `&dyn Shape` only as the argument of a call: `show(&circle)`, or `show(&b)` with a `Box[Circle]`, an `Rc[Circle]` or a `Box[dyn Shape]`. Three things don't convert:
+
+- **What is inside something else.** A `Vec[Box[Circle]]` is no `Vec[Box[dyn Shape]]` (E0202), and neither is one behind a reference: `&Box[Circle]` for `&Box[dyn Shape]`. Make the vector with the type it should have, as above.
+- **Values without a stated type.** `vec[Box.new(circle), Box.new(rect)]` is E0202. Say what you want: `let v: Vec[Box[dyn Shape]] = vec[..]`.
+- **Back again.** Nothing turns a `Box[dyn Shape]` into a `Box[Circle]`, or into a `dyn` type of another trait. If you need to know which type it is, use an [enum](08-enums.md) instead.
+
+### Which traits work
+
+A method is called without knowing what `Self` is. So each method of the trait must have `&self` or `&mut self`, and not mention `Self` anywhere else (E0268, which names the method):
+
+```ferro
+trait Eat { fn eat(self) }                         // takes a value of unknown size
+trait Make { fn make() -> int }                    // no value to go by
+trait Same { fn same(&self, other: &Self) -> bool }  // `other` could be of another type
+
+fn f(x: Box[dyn Eat]) {}       // error[E0268]
+```
+
+Of the built-in traits, `dyn Display` and `dyn Hash` work. `Clone`, `Eq` and `Ord` return or take another `Self`. What follows from that:
+
+- **A `Box[dyn Shape]` has no `.clone()`** (E0241). Use an `Rc[dyn Shape]`, whose handles can be cloned, or give the trait a method like `fn copy(&self) -> Box[dyn Shape]`.
+- **`==`, `<` and `.hash()` aren't there**, and `{}` only works for `dyn Display`. A `dyn` type has its own trait and no others.
+
+A trait can't be implemented for `dyn Shape`, `Box[dyn Shape]` or `Rc[dyn Shape]` (E0266).
+
+### A bound or `dyn`?
+
+| `fn show[T: Shape](s: &T)` | `fn show(s: &dyn Shape)` |
+|---|---|
+| The compiler makes a copy of the function for each type it is used with | One function for all types |
+| All elements of a `Vec[T]` have one type | A `Vec[Box[dyn Shape]]` can mix them |
+| `T` can be stored, returned, and have more bounds: `[T: Shape + Clone]` | Only what the trait offers; one trait at a time |
+
+Calling through `dyn` looks the method up in a table when the program runs. That costs little, but the C compiler can't inline the call. Take a bound unless you need to mix types.
+
 ## Not supported yet
 
 The compiler recognizes these and says so (E0272):
@@ -625,10 +749,10 @@ The compiler recognizes these and says so (E0272):
 - **Traits that build on others**, `trait Child: Base`. Ask for both where you need them: `[T: Child + Base]`.
 - **Traits with type parameters**, `trait Into[T]`, and methods with type parameters of their own in a trait.
 - **Types and constants in traits**, `type Item` and `let size: int`. An associated function without parameters can stand in for a constant.
-- **`dyn Trait`**, a value of any type that has the trait. It is planned for v0.2.
+- **`dyn` types with several traits**, `&dyn Shape + Display`. Declare a trait with the methods of both.
 
 There are no traits for operators, so `+` can't be defined for your own types, and no bound allows arithmetic on a `T`.
 
 ## Example
 
-[`examples/traits.fe`](../../../../../examples/traits.fe) prints lists of different types as tables with aligned columns, through one trait that says what the rows of a table look like.
+[`examples/traits.fe`](../../../../../examples/traits.fe) prints lists of different types as tables with aligned columns, through one trait that says what the rows of a table look like. [`examples/pipeline.fe`](../../../../../examples/pipeline.fe) puts a chain of steps of different types together while it runs, with `dyn`.
