@@ -349,9 +349,10 @@ impl Checker<'_> {
             if local.depth >= depth {
                 continue;
             }
-            let changes = match u.access {
-                Access::Assign | Access::Mut => true,
-                Access::Read | Access::Shared | Access::Move => false,
+            let (changes, moves) = match u.access {
+                Access::Assign | Access::Mut => (true, false),
+                Access::Move => (false, true),
+                Access::Read | Access::Shared => (false, false),
             };
             if changes && changed.is_none() {
                 changed = Some((u.span, u.text));
@@ -360,10 +361,11 @@ impl Checker<'_> {
             let by = match mode {
                 // What changes is what the reference points to.
                 _ if self.t.tcx.contains_ref(local.ty) => CaptureBy::Copy,
-                ClosureMode::Borrow if changes => CaptureBy::RefMut,
+                ClosureMode::Once if moves => CaptureBy::Move,
+                ClosureMode::Borrow | ClosureMode::Once if changes => CaptureBy::RefMut,
                 ClosureMode::Own if changes => CaptureBy::Move,
                 _ if copy => CaptureBy::Copy,
-                ClosureMode::Borrow => CaptureBy::Ref,
+                ClosureMode::Borrow | ClosureMode::Once => CaptureBy::Ref,
                 ClosureMode::Own => CaptureBy::Move,
             };
             let new = Capture {
@@ -373,8 +375,10 @@ impl Checker<'_> {
             };
             match captures.iter_mut().find(|c| c.local == new.local) {
                 None => captures.push(new),
-                // A change counts for more than what came before it.
-                Some(c) if changes && c.by != by => *c = new,
+                // A change counts for more than what came before it, and
+                // a move for more than a change.
+                Some(c) if moves && by == CaptureBy::Move && c.by != by => *c = new,
+                Some(c) if changes && c.by != by && c.by != CaptureBy::Move => *c = new,
                 Some(_) => {}
             }
         }

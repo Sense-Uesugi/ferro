@@ -18,7 +18,10 @@ use ferro_syntax::ast::*;
 
 use crate::check::{Checker, Generic};
 use crate::expr::PlaceMut;
-use crate::{ArgUse, Bound, BuiltinEnum, LocalId, MethodRes, RcFn, Res, Ty, TyKind};
+use crate::{
+    ArgUse, Bound, BuiltinEnum, Capture, CaptureBy, ClosureMode, LocalId, MethodRes, RcFn, Res, Ty,
+    TyKind,
+};
 
 /// Where a type is written, for the E0310 checks.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -462,6 +465,7 @@ impl Checker<'_> {
         MoveCheck {
             cx: self,
             guard: vec![],
+            closures: vec![],
         }
         .block(body);
     }
@@ -479,6 +483,8 @@ struct MoveCheck<'c, 'a> {
     cx: &'c mut Checker<'a>,
     /// The bindings of the arms whose guards are being checked.
     guard: Vec<LocalId>,
+    /// The closures around the code that is being checked, outermost first.
+    closures: Vec<ClosureMode>,
 }
 
 impl MoveCheck<'_, '_> {
@@ -565,6 +571,21 @@ impl MoveCheck<'_, '_> {
         let ty = self.cx.ty_name(moved);
         let d = match &self.cx.m.expr(e).kind {
             ExprKind::Name(_) => match self.cx.t.res.get(&e) {
+                Some(&Res::Local(l)) if self.leaves_closure(l) => {
+                    let hint = if suggest_ref_match {
+                        borrow_hint(&text, true)
+                    } else if takes && self.cx.t.local(l).mutable {
+                        format!(
+                            "copy it with `{text}.clone()`, or {}",
+                            swap_out(&format!("&mut {text}"), true)
+                        )
+                    } else {
+                        format!("copy it with `{text}.clone()`")
+                    };
+                    moved_from_closure(&text)
+                        .primary(span, format!("moves a `{ty}` that the closure holds"))
+                        .hint(hint)
+                }
                 Some(Res::Local(l)) if self.guard.contains(l) => {
                     Diagnostic::error("E0307", format!("cannot move `{text}` in a match guard"))
                         .primary(span, format!("moves `{text}`, a `{ty}`"))
@@ -751,9 +772,7 @@ impl MoveCheck<'_, '_> {
             | ExprKind::TypeArgs(..)
             | ExprKind::Type(_)
             | ExprKind::Error => {}
-            // Its body is a function of its own, and not checked yet:
-            // programs with closures are rejected.
-            ExprKind::Closure(_) => {}
+            ExprKind::Closure(c) => self.closure(e, c.body),
             ExprKind::Ref(_, a)
             | ExprKind::Deref(a)
             | ExprKind::Field(a, _)
@@ -859,6 +878,79 @@ impl MoveCheck<'_, '_> {
         }
     }
 
+    /// Whether a move of the variable `l` is one out of a closure that can
+    /// run more than once: one that the variable is captured by.
+    fn leaves_closure(&self, l: LocalId) -> bool {
+        let depth = self.cx.t.local(l).depth as usize;
+        self.closures[depth..].iter().any(|mode| match mode {
+            ClosureMode::Borrow | ClosureMode::Own => true,
+            ClosureMode::Once => false,
+        })
+    }
+
+    /// The closure `e` with the body `body`. If it owns its captures, it
+    /// takes them where it is written, so those are moves too.
+    fn closure(&mut self, e: ExprId, body: ExprId) {
+        let Some(info) = self.cx.t.closures.get(&e) else {
+            return;
+        };
+        let mode = info.mode;
+        let mut reported = false;
+        for c in info.captures.clone() {
+            match (mode, c.by) {
+                (ClosureMode::Own, CaptureBy::Move) => reported |= self.taken(c),
+                (ClosureMode::Own | ClosureMode::Borrow | ClosureMode::Once, _) => {}
+            }
+        }
+        // What the body does with the variable is about the same mistake.
+        if reported {
+            return;
+        }
+        self.closures.push(mode);
+        self.consumed(body);
+        self.closures.pop();
+    }
+
+    /// The capture `c` is moved into a new closure: E0311 out of a closure
+    /// around it that can run again, and E0307 in a guard. Returns true if
+    /// it reported an error.
+    fn taken(&mut self, c: Capture) -> bool {
+        let local = self.cx.t.local(c.local);
+        let name = self.cx.name(local.name).to_string();
+        let ty = local.ty;
+        let copy = self.cx.t.tcx.is_copy(ty);
+        let d = if self.leaves_closure(c.local) {
+            let label = if copy {
+                format!("the inner closure changes `{name}`, so it takes it")
+            } else {
+                format!("the inner closure takes `{name}`")
+            };
+            let hint = match copy {
+                true => {
+                    format!("give the inner closure a variable of its own: `var {name} = {name}`")
+                }
+                false => format!(
+                    "give the inner closure a copy, made before it: `let {name} = {name}.clone()`"
+                ),
+            };
+            let d = moved_from_closure(&name).primary(c.span, label);
+            let d = if self.cx.t.tcx.holds_fn(ty) {
+                d
+            } else {
+                d.hint(hint)
+            };
+            self.cx.with_bound_hint(d, ty, Bound::Clone)
+        } else if self.guard.contains(&c.local) {
+            Diagnostic::error("E0307", format!("cannot move `{name}` in a match guard"))
+                .primary(c.span, format!("the closure takes `{name}`"))
+                .note("if the guard fails, the value is still needed by the arms after it")
+        } else {
+            return false;
+        };
+        self.cx.err(d);
+        true
+    }
+
     /// The arguments of a call that takes them as `how` says.
     fn args(&mut self, args: &[ExprId], how: ArgUse) {
         for &a in args {
@@ -939,6 +1031,14 @@ impl MoveCheck<'_, '_> {
             self.pat_bindings(s);
         }
     }
+}
+
+/// E0311 for a move of the variable `name` out of a closure that captured
+/// it. The next run would find it gone.
+fn moved_from_closure(name: &str) -> Diagnostic {
+    let msg = format!("cannot move `{name}` out of a closure that can run more than once");
+    Diagnostic::error("E0311", msg)
+        .note("the closure keeps what it captures, and needs it when it runs again")
 }
 
 /// The hint for a move out of `text`, which is behind a `&mut`

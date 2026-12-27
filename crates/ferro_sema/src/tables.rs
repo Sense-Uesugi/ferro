@@ -496,6 +496,9 @@ pub enum ClosureMode {
     Borrow,
     /// It owns them, so it can be stored and returned.
     Own,
+    /// Like `Borrow`, but it is passed to a method that calls it at most
+    /// once, so its body may move captures out: it takes those.
+    Once,
 }
 
 /// A variable outside of a closure that its body uses.
@@ -512,8 +515,8 @@ pub enum CaptureBy {
     /// The value is copied in: it is Copy and only read, or it is a
     /// reference or a borrowed function.
     Copy,
-    /// The closure holds a `&` to the variable. Only in `Borrow` mode, as
-    /// is `RefMut`.
+    /// The closure holds a `&` to the variable. Not in `Own` mode, as
+    /// `RefMut`.
     Ref,
     /// The closure holds a `&mut` to the variable.
     RefMut,
