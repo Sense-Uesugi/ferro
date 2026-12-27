@@ -13,6 +13,7 @@ use std::fmt::Write;
 
 use ferro_fir::*;
 
+use crate::dyn_::contents;
 use crate::types::{c_type, const_ptr, field_name, variant_field_name};
 
 /// The types with a generated function for each operation, each type once.
@@ -76,6 +77,7 @@ impl OpFns {
             }
             TyKind::Param(_)
             | TyKind::Ref(..)
+            | TyKind::Dyn(_)
             | TyKind::Fn { .. }
             | TyKind::FnRef { .. }
             | TyKind::Env(_)
@@ -132,6 +134,7 @@ fn has_op_fn(m: &FirModule, ty: Ty) -> bool {
         | TyKind::Rc(_)
         | TyKind::Param(_)
         | TyKind::Ref(..)
+        | TyKind::Dyn(_)
         | TyKind::Fn { .. }
         | TyKind::FnRef { .. }
         | TyKind::Env(_)
@@ -186,6 +189,7 @@ pub(crate) fn eq_expr(m: &FirModule, a: &str, b: &str, ty: Ty) -> String {
         }
         TyKind::Param(_)
         | TyKind::Ref(..)
+        | TyKind::Dyn(_)
         | TyKind::Fn { .. }
         | TyKind::FnRef { .. }
         | TyKind::Env(_)
@@ -217,6 +221,7 @@ fn cmp_expr(m: &FirModule, a: &str, b: &str, ty: Ty) -> String {
         TyKind::Unit
         | TyKind::Param(_)
         | TyKind::Ref(..)
+        | TyKind::Dyn(_)
         | TyKind::Fn { .. }
         | TyKind::FnRef { .. }
         | TyKind::Env(_)
@@ -239,10 +244,12 @@ fn hash_expr(m: &FirModule, a: &str, ty: Ty) -> String {
         TyKind::Tuple(_) | TyKind::Adt(_) | TyKind::Vec(_) => {
             format!("ferro_hash_{}(&{a})", c_type(m, ty))
         }
-        TyKind::Box(inner) | TyKind::Rc(inner) => hash_expr(m, &format!("(*{a})"), *inner),
+        TyKind::Box(inner) | TyKind::Rc(inner) => hash_expr(m, &contents(m, a, *inner), *inner),
+        TyKind::Dyn(Bound::Hash) => format!("{a}.vt->hash({a}.data)"),
         TyKind::Float(_)
         | TyKind::Param(_)
         | TyKind::Ref(..)
+        | TyKind::Dyn(_)
         | TyKind::Fn { .. }
         | TyKind::FnRef { .. }
         | TyKind::Env(_)
@@ -298,7 +305,7 @@ pub(crate) fn cmp_value(m: &FirModule, a: &str, b: &str, ty: Ty) -> String {
 
 /// `x.hash()`, with a pointer to the value.
 pub(crate) fn hash_value(m: &FirModule, a: &str, ty: Ty) -> String {
-    hash_expr(m, &format!("(*{a})"), ty)
+    hash_expr(m, &contents(m, a, ty), ty)
 }
 
 // ----- generated functions -----------------------------------------------

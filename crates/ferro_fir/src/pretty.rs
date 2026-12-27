@@ -75,6 +75,7 @@ fn rvalue(m: &FirModule, rv: &Rvalue) -> String {
         Rvalue::Discriminant(p) => format!("discriminant({})", place(p)),
         Rvalue::Clone(p) => format!("clone({})", place(p)),
         Rvalue::BoxNew(op) => format!("box_new({})", operand(op)),
+        Rvalue::Dyn(op, ty) => format!("{} as {}", operand(op), m.tcx.display(*ty)),
         Rvalue::BoxInner(op) => format!("box_inner({})", operand(op)),
         Rvalue::Str(text) => format!("{text:?}"),
         Rvalue::Vec(ty, ops) => {
@@ -145,6 +146,9 @@ pub fn pretty_fn(m: &FirModule, f: &FirFn) -> String {
                 let args: Vec<String> = args.iter().map(operand).collect();
                 let name = match callee {
                     Callee::Fn(i, _) => m.fns[*i].name.clone(),
+                    Callee::Dyn(t, n) => {
+                        format!("dyn {}.{n}", m.tcx.trait_def(*t).name)
+                    }
                     Callee::Value(p) => format!("({})", place(p)),
                     Callee::Op(op, ty) => format!("{op:?}[{}]", m.tcx.display(*ty)),
                     Callee::Print {

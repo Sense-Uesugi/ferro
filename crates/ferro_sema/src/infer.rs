@@ -94,6 +94,9 @@ impl Checker<'_> {
             let needs = if known { Needs::Nothing } else { self.needs(e) };
             todo.push((e, ty, params, needs));
         }
+        if let Some(expected) = expected {
+            self.adopt_dyn(&site, expected, &mut map);
+        }
         for stage in [Needs::Nothing, Needs::Better, Needs::Hint] {
             if stage == Needs::Better
                 && let Some(expected) = expected
@@ -110,7 +113,10 @@ impl Checker<'_> {
                 if known {
                     // A type argument that isn't allowed is reported; what
                     // doesn't fit it isn't.
-                    if params.iter().any(|p| self.arg_fault(map[p]).is_some()) {
+                    if params
+                        .iter()
+                        .any(|p| self.arg_fault_of(*p, map[p]).is_some())
+                    {
                         self.expr_with(e, Some(Ty::ERROR));
                         broken = true;
                     } else {
@@ -179,13 +185,31 @@ impl Checker<'_> {
         let mut ok = true;
         for (&param, &ty) in site.generics.iter().zip(args) {
             let span = from.get(&param).copied().unwrap_or(site.span);
-            match self.arg_fault(ty) {
+            match self.arg_fault_of(param, ty) {
                 None => continue,
                 Some(ArgFault::Error) => {}
                 Some(ArgFault::Ref) => {
                     self.ref_args
                         .entry(site.e)
                         .or_insert(RefArg { param, ty, span });
+                }
+                Some(ArgFault::Dyn) => {
+                    // A value of the type is moved, which is reported.
+                    let moved = |(e, _): &(ExprId, Ty)| self.t.tcx.dyn_of(self.t.ty(*e)).is_some();
+                    if site.operands.iter().any(moved) {
+                        ok = false;
+                        continue;
+                    }
+                    let name = self.t.tcx.param(param).name.clone();
+                    let label = format!("this makes `{name}` a `{}`", self.ty_name(ty));
+                    self.err(
+                        Diagnostic::error("E0269", "a type argument can't be a `dyn` type")
+                            .primary(span, label)
+                            .note(format!(
+                                "generic code may move or store a `{name}`, and the size of a `dyn` value isn't known"
+                            ))
+                            .hint("take a `&dyn ..` instead of a reference to a type parameter"),
+                    );
                 }
                 Some(ArgFault::Never) => {
                     let label = format!(
@@ -324,7 +348,36 @@ impl Checker<'_> {
         let mut found = map.clone();
         self.match_types(generics, ret, expected, &mut found);
         for (p, ty) in found {
-            if self.arg_fault(ty).is_none() {
+            if self.arg_fault_of(p, ty).is_none() {
+                map.entry(p).or_insert(ty);
+            }
+        }
+    }
+
+    /// Adds the arguments with a `dyn` type in them that follow from the
+    /// expected type of the result. They have to be known before the
+    /// operands are checked, because only then a `Box[Circle]` among those
+    /// becomes a `Box[dyn Shape]`: afterwards it is part of another value.
+    fn adopt_dyn(&self, site: &Site, expected: Ty, map: &mut HashMap<ParamId, Ty>) {
+        if !self.mentions_dyn(expected) {
+            return;
+        }
+        let mut found = map.clone();
+        self.match_types(&site.generics, site.ret, expected, &mut found);
+        for (p, ty) in found {
+            // `id(b)` can also convert its result. So its parameter takes
+            // the type only if every operand fits it.
+            let is_p = |ty: Ty| matches!(self.t.tcx.kind(ty), TyKind::Param(q) if *q == p);
+            let fits = || {
+                let mut operands = site.operands.iter();
+                let bounds = &self.t.tcx.param(p).bounds;
+                operands.all(|&(_, ty)| is_p(ty) || !self.params_in(ty).contains(&p))
+                    && bounds.iter().all(|&b| self.t.tcx.satisfies(ty, b))
+            };
+            if self.mentions_dyn(ty)
+                && self.arg_fault_of(p, ty).is_none()
+                && (!is_p(site.ret) || fits())
+            {
                 map.entry(p).or_insert(ty);
             }
         }
@@ -413,6 +466,7 @@ impl Checker<'_> {
             | TyKind::Char
             | TyKind::Unit
             | TyKind::String
+            | TyKind::Dyn(_)
             | TyKind::Never
             | TyKind::Error => return true,
         };

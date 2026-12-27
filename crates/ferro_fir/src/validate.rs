@@ -51,6 +51,9 @@ impl Validator<'_> {
         }
         for l in &f.locals {
             self.only_own_params(l.ty)?;
+            if self.m.tcx.dyn_of(l.ty).is_some() {
+                return Err(format!("a local of type `{}`", self.ty_name(l.ty)));
+            }
         }
         self.call_targets()?;
         for (i, bb) in f.blocks.iter().enumerate() {
@@ -152,6 +155,9 @@ impl Validator<'_> {
             };
             if tcx.contains_ref(arg) {
                 return bad("holds a reference".into());
+            }
+            if tcx.dyn_of(arg).is_some() && g.trait_method.is_none() {
+                return bad("has no known size".into());
             }
             for &b in &tcx.param(p).bounds {
                 if !self.can(arg, b) {
@@ -345,6 +351,28 @@ impl Validator<'_> {
                 self.m.tcx.lookup(&TyKind::Box(inner)).ok_or_else(|| {
                     format!("box type of `{}` was never interned", self.ty_name(inner))
                 })
+            }
+            Rvalue::Dyn(op, ty) => {
+                let from = self.operand_ty(op)?;
+                let tcx = &self.m.tcx;
+                let bound = tcx.dyn_inside(*ty).and_then(|d| tcx.dyn_of(d));
+                let held = match (tcx.kind(from), tcx.kind(*ty)) {
+                    (TyKind::Box(held), TyKind::Box(_)) | (TyKind::Rc(held), TyKind::Rc(_)) => {
+                        Some(*held)
+                    }
+                    (TyKind::Ref(a, held), TyKind::Ref(b, _)) if a == b => Some(*held),
+                    _ => None,
+                };
+                match (held, bound) {
+                    (Some(held), Some(b)) if tcx.dyn_of(held).is_none() && self.can(held, b) => {
+                        Ok(*ty)
+                    }
+                    _ => Err(format!(
+                        "`{}` becomes a `{}`",
+                        self.ty_name(from),
+                        self.ty_name(*ty)
+                    )),
+                }
             }
             Rvalue::BoxInner(op) => {
                 let ty = self.operand_ty(op)?;
@@ -926,6 +954,28 @@ impl Validator<'_> {
                         let ret_ty = self.subst(g.ret_ty, g, type_args);
                         self.expect_dest(dest_ty, ret_ty)
                     }
+                    Callee::Dyn(t, n) => {
+                        let name = format!("`dyn {}` method {n}", self.m.tcx.trait_def(*t).name);
+                        let sigs = self.m.dyn_sigs.get(t).and_then(|sigs| sigs.get(*n));
+                        let Some(sig) = sigs else {
+                            return Err(format!("{name} isn't in the table"));
+                        };
+                        let Some((receiver, args)) = args.split_first() else {
+                            return Err(format!("{name} without a receiver"));
+                        };
+                        let of = self.m.tcx.pointee(self.operand_ty(receiver)?);
+                        let of = of.map(|(d, mutable)| (self.m.tcx.dyn_of(d), mutable));
+                        if of != Some((Some(Bound::User(*t)), sig.mutable)) {
+                            return Err(format!("{name} on another type"));
+                        }
+                        if args.len() != sig.params.len() || target.is_none() {
+                            return Err(format!("a wrong call of {name}"));
+                        }
+                        for (a, &param) in args.iter().zip(&sig.params) {
+                            self.expect_ty(&name, self.operand_ty(a)?, param)?;
+                        }
+                        self.expect_dest(dest_ty, sig.ret)
+                    }
                     Callee::Value(place) => {
                         if target.is_none() {
                             return Err("call of a function value has no return block".into());
@@ -1071,6 +1121,8 @@ mod tests {
             main: 0,
             tcx: TyCtx::new(),
             ops: Default::default(),
+            dyn_fns: Default::default(),
+            dyn_sigs: Default::default(),
         }
     }
 

@@ -148,6 +148,11 @@ pub enum TyKind {
     /// `Rc[T]`: a handle to a `T` on the heap that other handles may
     /// share. The `T` can't change, and is dropped with the last handle.
     Rc(Ty),
+    /// `dyn Trait`: a value of any type with this trait. Its size isn't
+    /// known, so it is only ever the direct contents of a box, an `Rc` or a
+    /// reference (E0269). Each of those is a pointer with a table of what
+    /// the type can do.
+    Dyn(Bound),
     /// What a closure captures, in the order of `ClosureInfo::captures`: a
     /// reference for a variable that it borrows. Only lowering makes these.
     Env(Vec<Ty>),
@@ -436,6 +441,8 @@ pub struct TyCtx {
     /// Whether there is any function type, so that a program without one
     /// never looks for them.
     has_fn: bool,
+    /// The same for `dyn` types.
+    has_dyn: bool,
     // For `traits`.
     pub(crate) traits: Vec<TraitDef>,
     pub(crate) impls: Vec<ImplDef>,
@@ -463,6 +470,7 @@ impl TyCtx {
             too_many: false,
             drops_cached: Cell::new(false),
             has_fn: false,
+            has_dyn: false,
             traits: vec![],
             impls: vec![],
             impl_by_ctor: HashMap::new(),
@@ -574,6 +582,8 @@ impl TyCtx {
             | TyKind::Unit
             | TyKind::Param(_)
             | TyKind::String
+            // A type with a trait can't be a reference (E0266).
+            | TyKind::Dyn(_)
             | TyKind::Never
             | TyKind::Error => parts.iter().any(|t| self.contains_ref(*t)),
         };
@@ -585,6 +595,7 @@ impl TyCtx {
             kind: kind.clone(),
         };
         self.has_fn |= matches!(kind, TyKind::Fn { .. } | TyKind::FnRef { .. });
+        self.has_dyn |= matches!(kind, TyKind::Dyn(_));
         self.types.push(info);
         self.map.insert(kind, ty);
         ty
@@ -616,6 +627,7 @@ impl TyCtx {
             | TyKind::Unit
             | TyKind::Param(_)
             | TyKind::String
+            | TyKind::Dyn(_)
             | TyKind::Never
             | TyKind::Error => &[],
         }
@@ -902,6 +914,7 @@ impl TyCtx {
             | TyKind::Char
             | TyKind::Unit
             | TyKind::String
+            | TyKind::Dyn(_)
             | TyKind::Never
             | TyKind::Error => unreachable!("a type without parts has no parameter"),
         }
@@ -945,18 +958,20 @@ impl TyCtx {
     }
 
     /// Whether every type but a type parameter can be cloned: the program
-    /// has no impls and no functions as values.
+    /// has no impls, no functions as values and no `dyn` types.
     pub fn all_clone(&self) -> bool {
-        self.impls.is_empty() && !self.has_fn
+        self.impls.is_empty() && !self.has_fn && !self.has_dyn
     }
 
-    /// True if the compiler's clone of a `ty` would have to clone a
-    /// function, which may have captured things that can't be cloned. A
-    /// clone of a reference or an `Rc` leaves alone what it points to. For
-    /// messages: `find_impl` decides whether a type is `Clone`.
-    pub fn holds_fn(&self, ty: Ty) -> bool {
-        if !self.has_fn {
-            return false;
+    /// The function or the `dyn` type that the compiler's clone of a `ty`
+    /// would have to clone, if there is one. A function may have captured
+    /// things that can't be cloned, and nothing says how to copy a value
+    /// of a type that isn't known. A clone of a reference or an `Rc` leaves
+    /// alone what it points to. For messages: `find_impl` decides whether a
+    /// type is `Clone`.
+    pub fn never_cloned(&self, ty: Ty) -> Option<Ty> {
+        if !self.has_fn && !self.has_dyn {
+            return None;
         }
         let mut seen = HashSet::new();
         let mut todo = vec![ty];
@@ -966,7 +981,9 @@ impl TyCtx {
             }
             match self.kind(ty) {
                 // A function's captures are cloned as little as itself.
-                TyKind::Fn { .. } | TyKind::FnRef { .. } | TyKind::Env(_) => return true,
+                TyKind::Fn { .. } | TyKind::FnRef { .. } | TyKind::Env(_) | TyKind::Dyn(_) => {
+                    return Some(ty);
+                }
                 TyKind::Tuple(elems) => todo.extend(elems),
                 TyKind::Adt(_) if self.impl_of(Bound::Clone, ty).is_some() => {}
                 TyKind::Adt(id) => todo.extend(self.adt(*id).all_field_tys()),
@@ -984,7 +1001,7 @@ impl TyCtx {
                 | TyKind::Error => {}
             }
         }
-        false
+        None
     }
 
     /// The type parameters in `ty` whose values a clone of a `ty` copies.
@@ -1016,6 +1033,7 @@ impl TyCtx {
                 | TyKind::Char
                 | TyKind::Unit
                 | TyKind::String
+                | TyKind::Dyn(_)
                 | TyKind::Never
                 | TyKind::Error => {}
             }
@@ -1115,10 +1133,26 @@ impl TyCtx {
             | TyKind::Vec(_)
             | TyKind::Rc(_)
             | TyKind::Fn { .. }
+            | TyKind::Dyn(_)
             | TyKind::Env(_)
             | TyKind::Never
             | TyKind::Error => None,
         }
+    }
+
+    /// The trait `T` if `ty` is `dyn T`.
+    pub fn dyn_of(&self, ty: Ty) -> Option<Bound> {
+        match self.kind(ty) {
+            TyKind::Dyn(b) => Some(*b),
+            _ => None,
+        }
+    }
+
+    /// The `dyn T` in a `Box[dyn T]`, `Rc[dyn T]`, `&dyn T` or
+    /// `&mut dyn T`: the types that are a pointer with a table.
+    pub fn dyn_inside(&self, ty: Ty) -> Option<Ty> {
+        let inner = self.deref_target(ty)?;
+        self.dyn_of(inner).map(|_| inner)
     }
 
     /// For `Vec[T]`, the element type `T`; otherwise `None`.
@@ -1260,6 +1294,7 @@ impl TyCtx {
 
     /// True if something has to happen when a value of type `ty` is
     /// dropped: it is a box, a string, a vector, an `Rc` or a function, or
+    /// a `dyn` type, which can be any of those, or
     /// its type has an impl of `Drop`, or it is a tuple, struct or enum that
     /// holds such a value anywhere. A parameter counts too, unless it is
     /// `Copy`.
@@ -1293,6 +1328,7 @@ impl TyCtx {
             | TyKind::String
             | TyKind::Vec(_)
             | TyKind::Rc(_)
+            | TyKind::Dyn(_)
             | TyKind::Fn { .. } => true,
             TyKind::Param(_) => !self.is_copy(ty),
             // A type seen before either needs no drop (otherwise the
@@ -1363,6 +1399,7 @@ impl TyCtx {
             | TyKind::Vec(_)
             | TyKind::Rc(_)
             | TyKind::Fn { .. }
+            | TyKind::Dyn(_)
             | TyKind::Env(_) => false,
         }
     }
@@ -1451,6 +1488,10 @@ impl TyCtx {
             TyKind::String => ("String", ""),
             TyKind::Vec(_) => ("Vec[", "]"),
             TyKind::Rc(_) => ("Rc[", "]"),
+            TyKind::Dyn(b) => {
+                out.push_str("dyn ");
+                (self.bound_name(*b), "")
+            }
             // Never in a message: no program can name it.
             TyKind::Env(_) => ("captures(", ")"),
             TyKind::Never => ("!", ""),
@@ -1637,9 +1678,9 @@ mod tests {
                 assert!(!tcx.satisfies(ty, b) || (b == Bound::Copy && tcx.is_copy(ty)));
                 assert!(!tcx.satisfies(boxed, b));
             }
-            assert!(tcx.holds_fn(boxed));
+            assert!(tcx.never_cloned(boxed).is_some());
         }
-        assert!(!tcx.holds_fn(Ty::STRING));
+        assert!(tcx.never_cloned(Ty::STRING).is_none());
         // References inside a signature aren't held by the function.
         let str_ref = tcx.intern(TyKind::Ref(false, Ty::STRING));
         let takes_ref = tcx.intern(TyKind::Fn {
