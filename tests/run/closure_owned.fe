@@ -1,0 +1,173 @@
+// Closures that own what they captured: returned, stored in variables,
+// fields, vectors, boxes and `Rc`s, called later, and dropped once. The
+// sanitized run checks that everything they hold is freed.
+type Handler struct { name: String, run: fn(String) -> String }
+type Task enum { Work(f: fn() -> int), Wait(n: int), Named(name: String, act: mut fn() -> int) }
+type Counter struct { step: mut fn() -> int, calls: int }
+
+fn apply(f: &fn(int) -> int, x: int) -> int { f(x) }
+fn call_mut(f: &mut fn() -> int) -> int { f() }
+fn take(f: fn() -> int) -> int { f() }
+fn give_up(f: fn() -> int) {}
+
+fn adder(k: int) -> fn(int) -> int { fn(x) => x + k }
+fn counter() -> mut fn() -> int {
+    var n = 0
+    fn() {
+        n += 1
+        n
+    }
+}
+fn greeter(greeting: String) -> fn(String) -> String { fn(name) => greeting + ", " + name }
+fn compose(f: fn(int) -> int, g: fn(int) -> int) -> fn(int) -> int { fn(x) => g(f(x)) }
+fn collector() -> mut fn(String) -> int {
+    var all: Vec[String] = Vec.new()
+    fn(s) {
+        all.push(s)
+        all.len()
+    }
+}
+fn choose(b: bool, s: String) -> fn() -> String {
+    if b { return fn() => s.clone() }
+    fn() => "none"
+}
+
+impl Counter {
+    fn next(&mut self) -> int {
+        self.calls += 1
+        self.step()
+    }
+}
+
+impl Task {
+    fn result(&mut self) -> int {
+        match self {
+            Work(f) => f(),
+            Wait(n) => n,
+            Named(name, act) => act() * name.len(),
+        }
+    }
+}
+
+fn main() {
+    println("{} {}", adder(3)(4), compose(adder(1), fn(x) => x * 10)(2))
+    let add = adder(7)
+    println("{} {}", apply(&add, 1), add(2))
+
+    // Two counters count on their own.
+    var a = counter()
+    var b = counter()
+    a()
+    a()
+    println("{} {} {}", a(), b(), call_mut(&mut b))
+    var c = Counter { step: a, calls: 0 }
+    println("{} {} {}", c.next(), c.next(), c.calls)
+
+    let hello = greeter("Hello")
+    println("{} {}", hello("Ann"), hello("Bob"))
+    var collect = collector()
+    collect("a")
+    collect("b")
+    println("{}", collect("c"))
+    println("{} {}", choose(true, "yes")(), choose(false, "unused")())
+
+    // A closure has the value that a number had when it was made.
+    var i = 10
+    let old = fn() => i
+    i = 20
+    println("{} {}", old(), i)
+    var fs: Vec[fn() -> int] = Vec.new()
+    for i in 0..3 { fs.push(fn() => i * i) }
+    let text = "four"
+    fs.push(fn() => text.len())
+    for f in &fs { println("{}", f()) }
+    println("{}", fs[2]() + take(fs.remove(3)))
+    let k = 100
+    let mixed: Vec[fn(int) -> int] = vec[fn(x) => x + k, adder(1), compose(adder(2), adder(3))]
+    for f in &mixed { println("{}", f(1)) }
+    var counters = vec[counter(), counter()]
+    for f in &mut counters { f(); }
+    for f in &mut counters { println("{}", f()) }
+
+    // Structs, enums, options, boxes, `Rc`s.
+    let sign = "!"
+    let h = Handler { name: "loud", run: fn(s) => s + sign }
+    println("{} {}", h.name, h.run("hey"))
+    let list = vec[1, 2, 3]
+    var n = 5
+    var tasks = vec[
+        Task.Work(fn() => list.len()),
+        Task.Wait(8),
+        Task.Named("abc", fn() {
+            n += 1
+            n
+        }),
+    ]
+    for t in &mut tasks { println("{}", t.result()) }
+    for t in &mut tasks { println("{}", t.result()) }
+    let word = "boxed"
+    let maybe = Some(fn() => word.len())
+    if let Some(f) = &maybe { println("{}", f()) }
+    let other = "rc"
+    let shared = Rc.new(fn() => other + "!")
+    let more = shared.clone()
+    println("{} {} {}", shared(), more(), Rc.count(&more))
+    var inside: Box[mut fn() -> int] = Box.new(counter())
+    inside()
+    println("{}", inside())
+
+    // A closure that owns another one, and replaces it.
+    let name = "deep"
+    let inner = fn() => name.len()
+    var f = fn() => inner() * 2
+    println("{}", f())
+    f = fn() => f() + 1
+    println("{}", f())
+    f = fn() => 0
+    println("{}", f())
+
+    // Never called, moved on one path, or replaced.
+    let unused = "unused"
+    let g = fn() => unused.len()
+    if k > 100 { give_up(g) }
+    give_up(fn() => k)
+    var last = greeter("a")
+    last = greeter("b")
+    println("{}", last("c"))
+    println("{:?} {:?}", last, h)
+}
+
+// expect:
+// 7 30
+// 8 9
+// 3 1 2
+// 4 5 2
+// Hello, Ann Hello, Bob
+// 3
+// yes none
+// 10 20
+// 0
+// 1
+// 4
+// 4
+// 8
+// 101
+// 2
+// 6
+// 2
+// 2
+// loud hey!
+// 3
+// 8
+// 18
+// 3
+// 8
+// 21
+// 5
+// rc! rc! 2
+// 2
+// 8
+// 9
+// 0
+// b, c
+// <fn> Handler { name: "loud", run: <fn> }
