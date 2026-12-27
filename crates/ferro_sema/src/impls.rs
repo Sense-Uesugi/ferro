@@ -254,7 +254,7 @@ impl Checker<'_> {
         }
         let ty = self.resolve_type(&imp.ty);
         let bad_params = params.iter().any(|p| self.bad_params.contains(p));
-        if bad_params || self.has_error(ty) {
+        if bad_params || self.t.tcx.has_error(ty) {
             return Ty::ERROR;
         }
         if let TyKind::Param(_) = self.t.tcx.kind(ty) {
@@ -569,7 +569,7 @@ impl Checker<'_> {
         };
         let (a, b) = (types(&found), types(wanted));
         // Reported where the type is written.
-        if wanted.generic || a.iter().chain(&b).any(|ty| self.has_error(*ty)) {
+        if wanted.generic || a.iter().chain(&b).any(|ty| self.t.tcx.has_error(*ty)) {
             return false;
         }
         if !generic && found.receiver == wanted.receiver && a == b {

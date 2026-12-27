@@ -128,7 +128,7 @@ impl Checker<'_> {
             return None;
         }
         // A function that changes something is as good as any other.
-        let mut f = FnTy {
+        let f = FnTy {
             mutable: true,
             borrowed: true,
             params,
@@ -136,12 +136,21 @@ impl Checker<'_> {
         };
         let hint = self.t.tcx.intern_fn(f.clone());
         self.called_once = once.then_some(a);
+        let outer = std::mem::replace(&mut self.open_types, true);
         let ty = self.expr_with(a, Some(hint));
         self.called_once = None;
+        let f = self.callback_result(a, ty, hint, f);
+        self.open_types = outer;
+        f
+    }
+
+    /// What `callback` gives for its argument `a` of type `ty`, where the
+    /// function `f`, whose type is `hint`, is wanted.
+    fn callback_result(&mut self, a: ExprId, ty: Ty, hint: Ty, mut f: FnTy) -> Option<FnTy> {
         if ty == Ty::ERROR {
             return None;
         }
-        if ty != Ty::NEVER && self.t.tcx.has_error(ret) {
+        if ty != Ty::NEVER && self.t.tcx.has_error(f.ret) {
             let found = self.t.tcx.fn_ty(self.t.tcx.auto_deref(ty));
             match found.filter(|found| found.params == f.params) {
                 Some(found) => f.ret = found.ret,

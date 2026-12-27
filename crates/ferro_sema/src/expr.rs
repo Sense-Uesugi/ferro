@@ -1880,7 +1880,7 @@ impl Checker<'_> {
                 self.t.tcx.intern(TyKind::Ref(false, ty));
             }
             let debug = placeholders.get(i).copied().unwrap_or(true);
-            if !debug && !self.displayable(ty) && !self.has_error(ty) {
+            if !debug && !self.displayable(ty) && !self.t.tcx.has_error(ty) {
                 let span = self.span(*a);
                 let msg = format!("`{}` cannot be formatted with `{{}}`", self.ty_name(ty));
                 let d = Diagnostic::error("E0218", msg)

@@ -128,7 +128,7 @@ impl Checker<'_> {
                 let ty = self.expr_with(e, hint);
                 if ty == Ty::NEVER {
                     never = true;
-                } else if self.has_error(ty) {
+                } else if self.t.tcx.has_error(ty) {
                     broken = true;
                 } else if self.match_operand(generics, declared, ty, &mut map) {
                     for p in params {

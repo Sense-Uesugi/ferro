@@ -62,6 +62,7 @@ pub fn check_with(
         closures: vec![],
         closure_params: HashSet::new(),
         called_once: None,
+        open_types: false,
     };
     cx.collect_types();
     cx.collect_fns();
@@ -169,6 +170,9 @@ pub(crate) struct Checker<'a> {
     /// The argument that is being checked, for a method that calls it at most
     /// once: a closure written there may move out what it captures.
     pub(crate) called_once: Option<ExprId>,
+    /// Whether the callback of a method is being checked. Then `Ty::ERROR`
+    /// in an expected type can be a part that isn't known yet.
+    pub(crate) open_types: bool,
 }
 
 impl Checker<'_> {
@@ -922,7 +926,11 @@ impl Checker<'_> {
     }
 
     pub(crate) fn mismatch(&mut self, found: Ty, expected: Ty, span: Span, hint: Option<String>) {
-        if self.has_error(found) || self.has_error(expected) {
+        // An error in a type is reported already. But in the type that a
+        // method wants from its callback, it stands for a part that isn't
+        // known yet.
+        let reported = self.t.tcx.has_error(expected) && !self.open_types;
+        if reported || self.t.tcx.has_error(found) {
             return;
         }
         let msg = format!(

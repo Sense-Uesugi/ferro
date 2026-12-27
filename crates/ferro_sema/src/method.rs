@@ -150,7 +150,7 @@ impl Checker<'_> {
             if !self.user_offers(self_ty, name.sym, false).is_empty() {
                 return self.not_a_method(name, self_ty, args);
             }
-            if self.has_error(self_ty) {
+            if self.t.tcx.has_error(self_ty) {
                 self.check_args_only(args);
                 return Ty::ERROR;
             }

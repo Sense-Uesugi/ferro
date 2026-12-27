@@ -353,6 +353,8 @@ impl Checker<'_> {
             }
             Some(_) => format!("the function must return {}", Generic::of(which).a_value()),
         };
+        let outer = std::mem::replace(&mut self.open_types, true);
         self.mismatch(self.t.ty(a), wanted, self.span(a), Some(hint));
+        self.open_types = outer;
     }
 }
