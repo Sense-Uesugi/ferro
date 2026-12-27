@@ -139,8 +139,10 @@ fn sort_fn(v: &str, t: &str, f: &str, name: &str, before: impl Fn(&str, &str) ->
             size_t l = lo, r = mid, i = lo;
             if (mid < hi && {unordered}) {{
                 while (l < mid && r < hi) {{
-                    if ({right_first}) b[i++] = a[r++];
-                    else b[i++] = a[l++];
+                    bool right = {right_first};
+                    b[i++] = a[right ? r : l];
+                    r += right;
+                    l += !right;
                 }}
             }}
             memcpy(&b[i], &a[l], (mid - l) * sizeof({t}));
