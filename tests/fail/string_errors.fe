@@ -17,7 +17,7 @@ fn steal(r: &String) -> String {
 fn main() {
     let fixed = "fixed"
     var s = "text"
-    let _ = s < fixed // error: E0219 @ 20
+    let _ = s * fixed // error: E0219 @ 20
     s -= fixed // error: E0219 @ 21
     let _ = s + '!' // error: E0202 @ 22
     let _ = s == 1 // error: E0202 @ 23

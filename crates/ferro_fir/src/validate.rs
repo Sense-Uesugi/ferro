@@ -356,8 +356,10 @@ impl Validator<'_> {
                     }
                     return Ok(ta);
                 }
-                // After a left operand of type `!`, the rest never runs.
-                let ta = if ta == Ty::NEVER { tb } else { ta };
+                // After a left operand of type `!`, the rest never runs,
+                // whether or not the right one has the operator.
+                let never = ta == Ty::NEVER;
+                let ta = if never { tb } else { ta };
                 self.expect_ty("right operand", tb, ta)?;
                 // Values that must be dropped are read where they are.
                 // Specialized code also reads others so.
@@ -388,7 +390,7 @@ impl Validator<'_> {
                     | BinOp::And
                     | BinOp::Or => !self.m.tcx.needs_drop(ta),
                 };
-                if !applies {
+                if !applies && !never {
                     return Err(format!("`{}` on `{}`", op.as_str(), self.ty_name(ta)));
                 }
                 Ok(match op {

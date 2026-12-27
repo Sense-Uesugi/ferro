@@ -71,10 +71,13 @@ impl OpFns {
             | TyKind::Char
             | TyKind::Unit
             | TyKind::String => true,
-            TyKind::Tuple(_) | TyKind::Adt(_) | TyKind::Vec(_) => {
+            TyKind::Tuple(_)
+            | TyKind::Adt(_)
+            | TyKind::Vec(_)
+            | TyKind::Box(_)
+            | TyKind::Rc(_) => {
                 m.user_op(Op::Eq, ty).is_some() || self.used.contains(&(Op::Eq, ty))
             }
-            TyKind::Box(inner) | TyKind::Rc(inner) => self.can_eq(m, *inner),
             TyKind::Param(_) | TyKind::Ref(..) | TyKind::Never | TyKind::Error => false,
         }
     }

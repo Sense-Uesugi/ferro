@@ -386,10 +386,7 @@ impl Checker<'_> {
             return d.note("floats have no `Hash`, because `NaN` isn't equal to itself");
         }
         match self.empty_impl_text(op, missing.ty) {
-            Some(text) => d.hint(format!(
-                "add `{text}`, which goes field by field, or write its `{}` yourself",
-                op.method()
-            )),
+            Some(text) => d.hint(format!("add `{text}`")),
             None => d,
         }
     }
