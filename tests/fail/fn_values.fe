@@ -68,7 +68,7 @@ fn d1() { let f = dbl
 fn d2() { let f = dbl
   own(&f); } // error: E0202 @ 69
 fn d3() { let f: fn(int) -> bool = cmp } // error: E0237 @ 70
-fn d4() { let f: fn(Vec[int], Vec[int]) -> bool = cmp } // error: E0241 @ 71
+fn d4() { let f: fn(Counter, Counter) -> bool = cmp } // error: E0241 @ 71
 fn d5() { let f = id[int, int] } // error: E0236 @ 72
 fn d6() { let f = dbl[int] } // error: E0236 @ 73
 fn d7() { let f = Gen.get } // error: E0237 @ 74

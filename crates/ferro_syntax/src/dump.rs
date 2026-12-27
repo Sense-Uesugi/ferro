@@ -62,12 +62,19 @@ impl Dumper<'_> {
                 format!("({})", parts.join(" "))
             }
             Item::Impl(imp) => {
+                let of = imp.trait_name.map(|t| format!("{} for ", self.name(t.sym)));
                 let mut parts = vec![format!(
-                    "impl{} {}",
+                    "impl{} {}{}",
                     self.generics(&imp.generics),
+                    of.unwrap_or_default(),
                     self.ty(&imp.ty)
                 )];
                 parts.extend(imp.fns.iter().map(|f| self.func(f)));
+                format!("({})", parts.join(" "))
+            }
+            Item::Trait(t) => {
+                let mut parts = vec![format!("trait {}", self.name(t.name.sym))];
+                parts.extend(t.fns.iter().map(|f| self.func(f)));
                 format!("({})", parts.join(" "))
             }
             Item::Fn(f) => self.func(f),
@@ -113,13 +120,14 @@ impl Dumper<'_> {
             .as_ref()
             .map(|t| format!(" -> {}", self.ty(t)))
             .unwrap_or_default();
+        let body = f.body.as_ref().map(|b| format!(" {}", self.block(b)));
         format!(
-            "(fn {}{} ({}){} {})",
+            "(fn {}{} ({}){}{})",
             self.name(f.name.sym),
             self.generics(&f.generics),
             params.join(" "),
             ret,
-            self.block(&f.body)
+            body.unwrap_or_default()
         )
     }
 
@@ -154,6 +162,7 @@ impl Dumper<'_> {
                     .unwrap_or_default();
                 format!("{kw}({}){ret}", params.join(", "))
             }
+            TypeExprKind::Dyn(name) => format!("dyn {}", self.name(name.sym)),
         }
     }
 

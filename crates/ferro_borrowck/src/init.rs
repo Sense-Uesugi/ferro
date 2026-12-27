@@ -59,7 +59,9 @@ pub fn terminator_effects(t: &Terminator) -> Vec<Effect> {
             match callee {
                 Callee::Value(p) => use_effects(p, &mut out),
                 Callee::Fn(..)
+                | Callee::Op(..)
                 | Callee::Print { .. }
+                | Callee::Format { .. }
                 | Callee::Panic { .. }
                 | Callee::MemSwap
                 | Callee::MemReplace
@@ -423,6 +425,7 @@ mod tests {
             name: "f".into(),
             symbol: "f_f".into(),
             generics: vec![],
+            trait_method: None,
             type_args: vec![],
             param_count: 0,
             ret_ty: Ty::UNIT,

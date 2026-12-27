@@ -11,6 +11,7 @@ Small, complete Ferro programs. Each one starts with a comment that says what it
 | [`json_tokenizer.fe`](json_tokenizer.fe) | A JSON tokenizer: enums with data, a struct with methods, `match` on chars, `Result` and `Option` with `?`, building strings |
 | [`wordfreq.fe`](wordfreq.fe) | Word frequencies in a text file: `read_file`, a `Vec` of `(String, int)` pairs searched one by one, sorting by hand |
 | [`generics.fe`](generics.fe) | A priority queue for any type of item and priority: generic structs and functions, `impl` blocks with the bound `Ord`, written type arguments |
+| [`traits.fe`](traits.fe) | Tables with aligned columns for lists of different types: a trait with a default method and an associated function, impls for a struct, an enum and pairs, `Display` and `format` |
 
 Run them from the repository root, because `wordfreq.fe` reads `examples/wordfreq.txt` by that path:
 

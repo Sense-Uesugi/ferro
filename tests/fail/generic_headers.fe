@@ -44,7 +44,7 @@ impl[T: Ord] S3[T] { fn a(&self) {} } // error: E0212 @ 41
 fn f8[T: Show](x: T) {} // error: E0204 @ 44
 
 // Type as bound.
-fn f9[T: Pt](x: T) {} // error: E0204 @ 47
+fn f9[T: Pt](x: T) {} // error: E0260 @ 47
 
 // An `impl` for one instance.
 impl Cell[int] { fn q(&self) {} } // error: E0243 @ 50

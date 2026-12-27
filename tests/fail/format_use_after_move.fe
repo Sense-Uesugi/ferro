@@ -1,0 +1,24 @@
+// `format` and `{}` only read their arguments, and those must be there.
+type P struct { s: String }
+impl Display for P { fn to_string(&self) -> String { self.s.clone() } }
+fn take(p: P) -> int { p.s.len() }
+fn generic[T: Display](x: T) {
+    let a = x
+    println("{}", x) // error: E0301 @ 7:19
+    println("{} {}", a, format("{}", a))
+}
+fn main() {
+    let p = P { s: "a" }
+    println("{} {}", format("{}", p), p)
+    println("{}", take(p))
+    println("{}", format("{}", p)) // error: E0301 @ 14:32
+    generic(1)
+}
+fn printed(p: P) {
+    let _ = take(p)
+    println("{}", p) // error: E0301 @ 19:19
+}
+fn called(p: P) {
+    let _ = take(p)
+    println("{}", p.to_string()) // error: E0301 @ 23:19
+}

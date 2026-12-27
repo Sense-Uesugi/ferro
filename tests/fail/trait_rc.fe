@@ -1,0 +1,91 @@
+// Traits and `Rc`: what an `Rc` holds can't be changed or moved out by a
+// method of a trait either, and the operators don't look into it yet.
+trait Show { fn show(&self) -> int }
+trait Grow {
+    fn grow(&mut self)
+    fn eat(self) -> int
+}
+type P struct { x: int }
+type W struct { r: Rc[P] }
+impl Show for P { fn show(&self) -> int { self.x } }
+impl Grow for P {
+    fn grow(&mut self) { self.x += 1 }
+    fn eat(self) -> int { self.x }
+}
+
+fn writes(v: &Vec[Rc[P]], w: &mut W) {
+    var r = Rc.new(P { x: 1 })
+    r.grow() // error: E0302 @ 18
+    Grow.grow(&mut r) // error: E0241 @ 19
+    Grow.grow(&mut *r) // error: E0302 @ 20
+    w.r.grow() // error: E0302 @ 21
+    v[0].grow() // error: E0302 @ 22
+    var b = Box.new(Rc.new(P { x: 1 }))
+    b.grow() // error: E0302 @ 24
+}
+
+fn moves(r: Rc[P], b: Box[Rc[P]], w: &W) {
+    let _ = r.eat() // error: E0305 @ 28
+    let _ = b.eat() // error: E0305 @ 29
+    let _ = w.r.eat() // error: E0305 @ 30
+    let _ = Grow.eat(*r) // error: E0305 @ 31
+}
+
+// A trait that `P` has isn't one that `Rc[P]` has.
+fn needs[T: Show](x: &T) -> int { x.show() }
+fn bounds(r: &Rc[P]) {
+    let _ = needs(r) // error: E0241 @ 37
+    let _ = needs(&**r)
+}
+
+// Impls for `Rc` itself.
+trait Swap {
+    fn swap_in(&mut self)
+    fn keep(self) -> int
+}
+impl[T] Swap for Rc[T] {
+    fn swap_in(&mut self) {}
+    fn keep(self) -> int { 0 }
+}
+fn handles(r: Rc[P], n: Rc[Rc[P]], shared: &Rc[P]) {
+    r.swap_in() // error: E0302 @ 51
+    shared.swap_in() // error: E0302 @ 52
+    let _ = shared.keep() // error: E0305 @ 53
+    var n = n
+    n.swap_in()
+    (*n).swap_in() // error: E0302 @ 56
+    let _ = (*n).keep() // error: E0305 @ 57
+    let _ = n.keep()
+    let _ = r.keep()
+}
+impl Show for Rc[P] { fn show(&self) -> int { 0 } } // error: E0266 @ 61
+impl[T] Swap for Rc[T] { // error: E0265 @ 62
+    fn swap_in(&mut self) {}
+    fn keep(self) -> int { 0 }
+}
+impl[T] Eq for Rc[T] { fn eq(&self, other: &Self) -> bool { true } } // error: E0266 @ 66
+impl[T] Drop for Rc[T] { fn drop(&mut self) {} } // error: E0266 @ 67
+
+// The handle can be cloned, whatever it holds. It is compared like that.
+fn cloned[T: Clone](x: &T) -> T { x.clone() }
+fn compared[T: Eq](x: &T) {}
+fn ordered[T: Ord](x: &T) {}
+fn ops[T](r: &Rc[T], n: &Rc[int]) {
+    let _ = (cloned(r), compared(n), ordered(n))
+    let _ = cloned(&**r) // error: E0241 @ 75
+    compared(r) // error: E0241 @ 76
+    ordered(r) // error: E0241 @ 77
+}
+
+// Another value in the handle would drop the one that is borrowed.
+fn both(a: &P, r: &mut Rc[P]) {}
+fn borrowed(r: Rc[P]) {
+    var r = r
+    for i in &vec[1] { r.swap_in() }
+    match &*r {
+        p => r.swap_in() // error: E0304 @ 86
+    }
+    both(&*r, &mut r) // error: E0303 @ 88
+}
+
+fn main() {}

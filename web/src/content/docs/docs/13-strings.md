@@ -34,7 +34,7 @@ The escapes are the ones of [character literals](01-lexical-structure.md#literal
 
 Each time a literal is evaluated it makes a new string on the heap, so `var s = "a"` in a loop allocates on every iteration. Keeping literals in static memory until they change is an optimization for later.
 
-The format string of `print`, `println` and `eprintln`, and the message of `panic`, must still be literals written in place (E0215). To print a `String` you have, use a placeholder: `println("{}", s)`.
+The format string of `print`, `println`, `eprintln` and `format`, and the message of `panic`, must still be literals written in place (E0215). To print a `String` you have, use a placeholder: `println("{}", s)`.
 
 ## Printing
 
@@ -55,19 +55,38 @@ println("{:?}", s)    // "tab\there \"quoted\""
 
 Strings inside other values print with `{:?}`: `Some("x")`, `Person { name: "Ada", age: 36 }`, `("a", 'b')`.
 
+## Making strings
+
+`format` puts values into a text, by the [rules of `println`](05-printing-panics-and-overflow.md#printing), and returns it as a `String`. `x.to_string()` is what `{}` prints for `x`. It works on numbers, `bool`, `char` and `String`, and on your own types that [say how they print](20-traits.md#printing-your-own-types):
+
+```ferro
+fn main() {
+    let n = 42
+    let line = format("{} is {:?}", n, "the answer")
+    println("{}", line)                              // 42 is "the answer"
+    println("{}", n.to_string() + "!")               // 42!
+    println("{}", 2.5.to_string().len())             // 3
+}
+```
+
+In a loop, `s += x.to_string()` or `s += format(..)` adds to a string without copying what is there already.
+
 ## Operators
 
 | Operator | Operands | Result |
 |---|---|---|
 | `==` `!=` | two `String`s | `bool`: whether the texts are equal byte for byte |
+| `<` `<=` `>` `>=` | two `String`s | `bool`: which text comes first, byte by byte, which is the order of the characters: `"Zoe" < "ann"`, `"a" < "ab"` |
 | `+` | two `String`s | a new `String` holding both texts |
 | `+=` | a `String` place and a `String` | appends the right side to the place |
 
 - **`+` doesn't move its operands.** `a + b` only reads `a` and `b`, so both stay usable afterwards. This is a deliberate difference from Rust, where `a + b` consumes `a`. Building a string with `s = s + "x"` in a loop works, but makes a new string each time; `s += "x"` and `s.push_str(&x)` append in place.
-- **Operands can be read through references.** Because `+` and `==` only read, `*r + "!"` and `*r == "x"` work with `r: &String`, even though `*r` can't be moved. Operators don't look through references by themselves, so `r == "x"` is E0202.
-- **The other operators don't apply.** `<`, `-` and the rest are E0219. A `String` and a `char` don't mix: `s + '!'` is E0202; use `s.push('!')`.
-- **Aliasing.** The operands of `+`, `==` and `!=` are borrowed for the duration of the operation, so the [aliasing rules](10-ownership.md#within-one-call-e0303) apply: `s + { s = "x"; s }` is E0303.
+- **Operands can be read through references.** Because `+` and the comparisons only read, `*r + "!"` and `*r == "x"` work with `r: &String`, even though `*r` can't be moved. Operators don't look through references by themselves, so `r == "x"` is E0202.
+- **The other operators don't apply.** `-`, `*` and the rest are E0219. A `String` and a `char` don't mix: `s + '!'` is E0202; use `s.push('!')`.
+- **Aliasing.** The operands of `+`, `==`, `<` and the other comparisons are borrowed for the duration of the operation, so the [aliasing rules](10-ownership.md#within-one-call-e0303) apply: `s + { s = "x"; s }` is E0303.
 - **`+=` borrows its left side first.** `a += b` borrows `a` mutably, then evaluates `b`, then appends it, like a call to a `&mut self` method with `a` as the receiver. So the right side may read the left side (`s += s` and `v[0] += v[1]` work), but changing it, or the vector or box that holds it, is E0303: `v[i] += { v.clear(); "x" }`, `p.name += { p = q; "x" }` and `*b += { b = Box.new("q"); "x" }` would append to a string that is gone. Compute the right side into a variable first.
+
+`a.cmp(&b)` gives the order of two strings as an `Ordering`, and `s.hash()` a number for use in a table; see [comparing and hashing](20-traits.md#comparing-and-hashing).
 
 ## Methods
 
@@ -159,6 +178,6 @@ It is the shortest way to move a string out of a field or through a `&mut` refer
 
 ## Planned
 
-- Ordering (`<`, `>`, ...) and string literals as patterns in `match` (today E0101; use a guard such as `s if s == "stop"`).
+- String literals as patterns in `match` (today E0101; use a guard such as `s if s == "stop"`).
 - Unicode case mapping in `to_upper` and `to_lower`.
 - Keeping literals in static memory until they are changed.

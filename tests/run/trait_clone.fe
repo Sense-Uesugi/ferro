@@ -1,0 +1,120 @@
+// Written impls of `Clone`: every clone uses them, however deep the value
+// is, and whether or not the type owns memory.
+type Num struct { n: int }
+impl Clone for Num { fn clone(&self) -> Num { Num { n: self.n + 1 } } }
+
+type Name struct { text: String }
+impl Clone for Name {
+    fn clone(&self) -> Name { Name { text: self.text + "'" } }
+}
+
+// Field by field, asked for or not.
+type Pair struct { a: Num, b: Name, k: int }
+type Asked struct { a: Num, b: Vec[Name] }
+impl Clone for Asked {}
+type Shape enum {
+    Dot(at: Num)
+    Line(from: Num, to: Name, w: int)
+    Nothing
+}
+type Tree struct { n: Num, kids: Vec[Tree] }
+
+// The field `real` is copied as it is, `seen` is new.
+type Entry[T] struct { real: T, seen: int }
+impl[T: Clone] Clone for Entry[T] {
+    fn clone(&self) -> Self { Entry { real: self.real.clone(), seen: 0 } }
+}
+
+// Its own method, outside of a `Clone` impl: called by name, and never for
+// a part.
+type Old struct { n: Num }
+impl Old { fn clone(&self) -> int { self.n.n * 100 } }
+
+// Both: the type's own method comes first, as for any trait.
+type Both struct { n: int }
+impl Both { fn clone(&self) -> String { "own" } }
+impl Clone for Both { fn clone(&self) -> Both { Both { n: -self.n } } }
+
+fn dup[T: Clone](x: &T) -> (T, T) { (x.clone(), Clone.clone(x)) }
+fn all[T: Clone](v: &Vec[T]) -> Vec[T] { v.clone() }
+fn wrapped[T: Clone](x: &T) -> Option[Box[(T, int)]] {
+    let o = Some(Box.new((x.clone(), 1)))
+    o.clone()
+}
+
+trait Twice {
+    fn twice(&self) -> Self
+}
+impl[T: Clone] Twice for Vec[T] {
+    fn twice(&self) -> Self {
+        var v = self.clone()
+        for x in self { v.push(x.clone()) }
+        v
+    }
+}
+
+fn main() {
+    let n = Num { n: 0 }
+    println("{:?} {:?}", n.clone(), n)
+    println("{:?} {:?}", n.clone().clone(), Clone.clone(&n))
+    println("{:?}", vec[Num { n: 0 }, Num { n: 10 }].clone())
+    println("{:?}", Some(Num { n: 0 }).clone())
+    println("{:?}", Box.new(Num { n: 0 }).clone())
+    println("{:?}", (Num { n: 0 }, 5, Name { text: "t" }).clone())
+    println("{:?}", vec[Some(Box.new((Num { n: 0 }, "s")))].clone())
+    let r: Result[Num, Name] = Err(Name { text: "e" })
+    println("{:?}", r.clone())
+
+    println("{:?}", Pair { a: Num { n: 0 }, b: Name { text: "p" }, k: 7 }.clone())
+    println("{:?}", Asked { a: Num { n: 0 }, b: vec[Name { text: "q" }] }.clone())
+    let shapes = vec[Shape.Dot(Num { n: 0 }), Shape.Nothing, Shape.Line(Num { n: 0 }, Name { text: "l" }, 3)]
+    println("{:?}", shapes.clone())
+    println("{:?}", Tree { n: Num { n: 0 }, kids: vec[Tree { n: Num { n: 5 }, kids: vec[] }] }.clone())
+    println("{:?}", Entry { real: Num { n: 0 }, seen: 4 }.clone())
+    println("{:?}", vec[Entry { real: vec[Num { n: 0 }], seen: 4 }].clone())
+
+    // A handle is copied, not the value.
+    let shared = Rc.new(Num { n: 0 })
+    println("{:?} {}", vec[shared.clone()].clone(), Rc.count(&shared))
+    println("{:?}", (*shared).clone())
+
+    let old = Old { n: Num { n: 1 } }
+    println("{} {:?} {:?}", old.clone(), Clone.clone(&old), vec[old].clone())
+    let both = Both { n: 1 }
+    println("{} {:?} {:?}", both.clone(), Clone.clone(&both), Some(both).clone())
+
+    println("{:?}", dup(&Num { n: 0 }))
+    println("{:?}", dup(&vec[Some(Name { text: "d" })]))
+    println("{:?}", dup(&3))
+    println("{:?}", all(&vec[Name { text: "v" }]))
+    println("{:?}", wrapped(&Num { n: 0 }))
+    println("{:?}", wrapped(&Entry { real: "w", seen: 1 }))
+    println("{:?}", vec[Num { n: 0 }].twice())
+}
+
+// expect:
+// Num { n: 1 } Num { n: 0 }
+// Num { n: 2 } Num { n: 1 }
+// [Num { n: 1 }, Num { n: 11 }]
+// Some(Num { n: 1 })
+// Num { n: 1 }
+// (Num { n: 1 }, 5, Name { text: "t'" })
+// [Some((Num { n: 1 }, "s"))]
+// Err(Name { text: "e'" })
+// Pair { a: Num { n: 1 }, b: Name { text: "p'" }, k: 7 }
+// Asked { a: Num { n: 1 }, b: [Name { text: "q'" }] }
+// [Dot(Num { n: 1 }), Nothing, Line(Num { n: 1 }, Name { text: "l'" }, 3)]
+// Tree { n: Num { n: 1 }, kids: [Tree { n: Num { n: 6 }, kids: [] }] }
+// Entry { real: Num { n: 1 }, seen: 0 }
+// [Entry { real: [Num { n: 1 }], seen: 0 }]
+// [Num { n: 0 }] 3
+// Num { n: 1 }
+// 100 Old { n: Num { n: 2 } } [Old { n: Num { n: 2 } }]
+// own Both { n: -1 } Some(Both { n: -1 })
+// (Num { n: 1 }, Num { n: 1 })
+// ([Some(Name { text: "d'" })], [Some(Name { text: "d'" })])
+// (3, 3)
+// [Name { text: "v'" }]
+// Some((Num { n: 2 }, 1))
+// Some((Entry { real: "w", seen: 0 }, 1))
+// [Num { n: 1 }, Num { n: 1 }]

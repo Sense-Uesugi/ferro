@@ -1,0 +1,43 @@
+// Moves and borrows in calls of trait methods. A body is checked once, for
+// every type that `T` or `Self` can be, even if all of them are copied.
+trait Take {
+    fn take(self) -> int
+    fn twice(&self) -> Self { *self } // error: E0305 @ 5
+    fn both(&self) -> int { (*self).take() } // error: E0305 @ 6
+    fn call(&self) -> int { self.take() } // error: E0305 @ 7
+    fn put(&mut self, other: &Self)
+    fn add(&mut self, n: int) {}
+}
+type A struct { s: String }
+impl Take for int {
+    fn take(self) -> int { self }
+    fn put(&mut self, other: &Self) { *self = *other }
+}
+impl Take for A {
+    fn take(self) -> int { self.s.len() }
+    fn put(&mut self, other: &Self) { self.s = other.s.clone() }
+}
+impl[T: Take] Take for Box[T] {
+    fn take(self) -> int { Box.into_inner(self).take() }
+    fn put(&mut self, other: &Self) { (**self).put(other) }
+}
+trait Peek { fn peek(self) -> int }
+impl Peek for A { fn peek(self) -> int { 0 } }
+
+fn behind[T: Take](x: &T) -> int { x.take() } // error: E0305 @ 27
+fn boxes(c: Box[A], i: Box[int]) {
+    let _ = c.peek() // error: E0306 @ 29
+    let _ = i.take()
+}
+
+fn borrows[T: Take](x: T, y: T) {
+    var z = x
+    z.put(&y)
+    z.put(&z) // error: E0303 @ 36
+    z.add(z.take()) // error: E0303 @ 37
+    Take.put(&mut z, &z) // error: E0303 @ 38
+    y.put(&z) // error: E0302 @ 39
+}
+fn shared[T: Take](x: &T) { x.add(1) } // error: E0302 @ 41
+
+fn main() {}

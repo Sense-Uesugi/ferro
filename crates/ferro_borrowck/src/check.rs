@@ -48,14 +48,12 @@ fn moved_error(m: &FirModule, f: &FirFn, l: Local, used: Span, moved: Span) -> D
     let name = decl.name.as_deref().unwrap_or("value");
     let ty = m.tcx.display(decl.ty);
     let copy = format!("move a copy: `{name}.clone()`");
-    let copy = if m.tcx.satisfies(decl.ty, Bound::Clone) {
-        format!(", or {copy}")
-    } else if m.tcx.holds_fn(decl.ty) {
-        // Functions can't be cloned.
-        String::new()
-    } else {
+    let copy = match m.tcx.find_impl(Bound::Clone, decl.ty) {
+        Ok(_) => format!(", or {copy}"),
+        // It can't be copied.
+        Err(missing) if m.tcx.has_drop_impl(missing.ty) || m.tcx.holds_fn(decl.ty) => String::new(),
         // A type parameter, or a type with one inside.
-        format!(", or add the bound `Clone` to its type parameter and {copy}")
+        Err(_) => format!(", or add the bound `Clone` to its type parameter and {copy}"),
     };
     // Nothing else moves a value that is Copy.
     let closure = m.tcx.is_copy(decl.ty) || moved_by_closure(m, f, l, moved);

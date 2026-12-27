@@ -19,10 +19,11 @@ const BUILTIN_TYPES: [&str; 19] = [
 ];
 
 /// The functions every program can call.
-const BUILTIN_FNS: [&str; 6] = [
+const BUILTIN_FNS: [&str; 7] = [
     "print",
     "println",
     "eprintln",
+    "format",
     "panic",
     "read_line",
     "read_file",
@@ -134,7 +135,7 @@ impl Checker<'_> {
     /// The number of arguments of the method `sym` of `ty` (after
     /// auto-deref), if `ty` has such a method: for the hint on `v.len`
     /// written without parentheses.
-    fn method_arity(&mut self, ty: Ty, sym: Symbol) -> Option<usize> {
+    pub(crate) fn method_arity(&mut self, ty: Ty, sym: Symbol) -> Option<usize> {
         let name = self.name(sym).to_string();
         let name = name.as_str();
         let conversion = name
@@ -220,7 +221,7 @@ impl Checker<'_> {
                     }
                 })
             }
-            PlaceMut::BehindRef(false) => Some(self.read_only(e, false).hint),
+            PlaceMut::BehindRef(false) => Some(self.read_only(e, None).hint),
             _ => None,
         }
     }

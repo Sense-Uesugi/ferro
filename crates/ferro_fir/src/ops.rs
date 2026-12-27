@@ -1,0 +1,136 @@
+//! The operations that a function applies to values and that a type of the
+//! program can define itself (see `Op`): cloning, dropping, comparing,
+//! hashing and printing. The growth check and specialization both need to
+//! know which functions of the program those run, and the backends which
+//! types to generate them for.
+
+use ferro_diag::Span;
+
+use crate::fir::*;
+
+/// Every operation that `f` does on a value, with the type of the value.
+/// What an operation does in turn to the parts of the value isn't listed
+/// (see `TyCtx::op_parts`).
+pub fn ops_of(tcx: &TyCtx, f: &FirFn) -> Vec<(Op, Ty, Span)> {
+    let mut ops = vec![];
+    for bb in &f.blocks {
+        for s in &bb.stmts {
+            let op = match &s.kind {
+                StatementKind::Assign(_, rv) => rvalue_op(tcx, f, rv),
+                StatementKind::Consume(_) => None,
+                StatementKind::Drop { place, .. } => {
+                    let ty = f.place_ty(tcx, place);
+                    tcx.needs_drop(ty).then_some((Op::Drop, ty))
+                }
+            };
+            ops.extend(op.map(|(op, ty)| (op, ty, s.span)));
+        }
+        match &bb.term {
+            Terminator::Call {
+                callee, args, span, ..
+            } => {
+                let found = callee_ops(tcx, f, callee, args).into_iter();
+                ops.extend(found.map(|(op, ty)| (op, ty, *span)));
+            }
+            Terminator::Goto(_)
+            | Terminator::Branch { .. }
+            | Terminator::Return
+            | Terminator::Unreachable => {}
+        }
+    }
+    ops
+}
+
+fn rvalue_op(tcx: &TyCtx, f: &FirFn, rv: &Rvalue) -> Option<(Op, Ty)> {
+    match rv {
+        Rvalue::Clone(place) => Some((Op::Clone, f.place_ty(tcx, place))),
+        Rvalue::Binary(op, a, _) => {
+            let op = match op {
+                BinOp::Eq | BinOp::Ne => Op::Eq,
+                BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => Op::Ord,
+                BinOp::Add
+                | BinOp::Sub
+                | BinOp::Mul
+                | BinOp::Div
+                | BinOp::Rem
+                | BinOp::And
+                | BinOp::Or
+                | BinOp::BitAnd
+                | BinOp::BitOr
+                | BinOp::BitXor
+                | BinOp::Shl
+                | BinOp::Shr => return None,
+            };
+            Some((op, f.operand_ty(tcx, a)))
+        }
+        // An owned function takes its environment, which is dropped with
+        // it. The type of the function doesn't say what is in there.
+        Rvalue::Closure { env, .. } => {
+            let env = f.operand_ty(tcx, env);
+            tcx.needs_drop(env).then_some((Op::Drop, env))
+        }
+        Rvalue::Use(_)
+        | Rvalue::Unary(..)
+        | Rvalue::Cast(..)
+        | Rvalue::Aggregate(..)
+        | Rvalue::Variant(..)
+        | Rvalue::Ref(..)
+        | Rvalue::FnValue { .. }
+        | Rvalue::FnRef(..)
+        | Rvalue::Discriminant(_)
+        | Rvalue::BoxNew(_)
+        | Rvalue::BoxInner(_)
+        | Rvalue::Str(_)
+        | Rvalue::Vec(..) => None,
+    }
+}
+
+fn callee_ops(tcx: &TyCtx, f: &FirFn, callee: &Callee, args: &[Operand]) -> Vec<(Op, Ty)> {
+    match callee {
+        Callee::Op(op, ty) => vec![(*op, *ty)],
+        Callee::Print { pieces, .. } | Callee::Format { pieces } => {
+            let placeholders = pieces.iter().filter_map(|p| match p {
+                FmtPiece::Lit(_) => None,
+                FmtPiece::Arg { debug } => Some(*debug),
+            });
+            // `{:?}` shows what a value is made of, whatever its type
+            // defines.
+            placeholders
+                .zip(args)
+                .filter(|(debug, _)| !debug)
+                .map(|(_, a)| (Op::Display, f.operand_ty(tcx, a)))
+                .collect()
+        }
+        Callee::Vec(m) => {
+            let op = match m {
+                VecMethod::Clear => Op::Drop,
+                VecMethod::Contains => Op::Eq,
+                VecMethod::Len
+                | VecMethod::IsEmpty
+                | VecMethod::Push
+                | VecMethod::Pop
+                | VecMethod::Insert
+                | VecMethod::Remove
+                | VecMethod::Swap => return vec![],
+            };
+            let vec = tcx.deref_target(f.operand_ty(tcx, &args[0]));
+            let elem = vec.and_then(|v| tcx.vec_elem(v));
+            vec![(op, elem.expect("the receiver is a reference to a vector"))]
+        }
+        // What `std.mem` does to the value moves it. The functions of `Rc`
+        // move the value or leave it alone; dropping a handle is a
+        // statement like any other drop.
+        // A function value is called like one of the program, which does its
+        // operations itself.
+        Callee::Fn(..)
+        | Callee::Value(_)
+        | Callee::Panic { .. }
+        | Callee::MemSwap
+        | Callee::MemReplace
+        | Callee::MemTake
+        | Callee::String(_)
+        | Callee::Rc(_)
+        | Callee::ReadLine
+        | Callee::ReadFile => vec![],
+    }
+}

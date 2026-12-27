@@ -77,6 +77,10 @@ ferro_string ferro_string_clone(const ferro_string *s);
 /* Frees the buffer. The string must not be used again. */
 void ferro_string_drop(ferro_string *s);
 bool ferro_string_eq(const ferro_string *a, const ferro_string *b);
+/* -1, 0 or 1 if `a` comes before `b`, is equal or comes after it, byte by
+ * byte. For UTF-8 that is the order of the chars. */
+int ferro_string_cmp(const ferro_string *a, const ferro_string *b);
+uint64_t ferro_string_hash(const ferro_string *s);
 /* `a + b`: a new string; both operands are only read. */
 ferro_string ferro_string_concat(const ferro_string *a, const ferro_string *b);
 /* The length in bytes. */
@@ -98,6 +102,16 @@ bool ferro_string_parse_int(const ferro_string *s, int64_t *out, ferro_string *e
 bool ferro_string_parse_float(const ferro_string *s, double *out, ferro_string *err);
 /* Display (the text) or Debug (quoted, with escapes) of a string. */
 void ferro_write_string(FILE *f, ferro_string s, bool debug);
+/* A string that is written like a file, for `format`. `ferro_text_open`
+ * returns the stream to write to, and `ferro_text_close` closes it and
+ * returns the text. They panic when memory runs out. */
+typedef struct ferro_text {
+    FILE *file;
+    char *ptr;
+    size_t len;
+} ferro_text;
+FILE *ferro_text_open(ferro_text *t);
+ferro_string ferro_text_close(ferro_text *t);
 /* `s.chars()` and `s.split_whitespace()`: store a new buffer of chars or
  * of strings, its length and its capacity, the parts of a `Vec`. */
 void ferro_string_chars(const ferro_string *s, uint32_t **ptr, size_t *len, size_t *cap);
@@ -131,6 +145,33 @@ void *ferro_vec_grow(void *ptr, size_t len, size_t *cap, size_t size);
 _Noreturn void ferro_index_panic(size_t len, int64_t index, const char *loc);
 _Noreturn void ferro_insert_panic(size_t len, int64_t index, const char *loc);
 _Noreturn void ferro_remove_panic(size_t len, int64_t index, const char *loc);
+
+/* ----- comparing and hashing ------------------------------------------------ */
+
+/* -1, 0 or 1 if `a` is less than, equal to or greater than `b`. */
+static inline int ferro_cmp_i64(int64_t a, int64_t b) { return (a > b) - (a < b); }
+static inline int ferro_cmp_u64(uint64_t a, uint64_t b) { return (a > b) - (a < b); }
+/* NaN is equal to itself and less than every number. */
+static inline int ferro_cmp_f64(double a, double b) {
+    if (a < b) return -1;
+    if (a > b) return 1;
+    return (b != b) - (a != a);
+}
+
+/* The hash of a number, the same in every run. Each bit of `x` changes
+ * about half of the bits of the result, so the low bits alone can choose
+ * a place in a table. (This is the last step of SplitMix64.) */
+static inline uint64_t ferro_hash_u64(uint64_t x) {
+    x += UINT64_C(0x9E3779B97F4A7C15);
+    x = (x ^ (x >> 30)) * UINT64_C(0xBF58476D1CE4E5B9);
+    x = (x ^ (x >> 27)) * UINT64_C(0x94D049BB133111EB);
+    return x ^ (x >> 31);
+}
+/* The hash of the parts so far, `h`, and one more with the hash `x`. The
+ * rotation keeps equal hashes from cancelling out. */
+static inline uint64_t ferro_hash_add(uint64_t h, uint64_t x) {
+    return ferro_hash_u64((h << 23 | h >> 41) ^ x);
+}
 
 #define FERRO_OVERFLOW(cond, msg)                                              \
     do {                                                                       \

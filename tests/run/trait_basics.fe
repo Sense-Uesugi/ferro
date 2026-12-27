@@ -1,0 +1,88 @@
+// One trait on structs, enums, numbers and generic types, with a default
+// method that calls required ones.
+trait Shape {
+    fn area(&self) -> f64
+    fn name(&self) -> String {
+        "a shape"
+    }
+    fn describe(&self) -> String {
+        self.name() + " with an area"
+    }
+    fn unit() -> Self
+}
+
+type Circle struct { r: f64 }
+type Pair[A, B] struct { a: A, b: B }
+type Color enum { Red, Named(s: String) }
+
+impl Shape for Circle {
+    fn area(&self) -> f64 { self.r * self.r * 3.0 }
+    fn name(&self) -> String { "a circle" }
+    fn unit() -> Circle { Circle { r: 1.0 } }
+}
+
+impl Shape for int {
+    fn area(&self) -> f64 { (*self).as_f64() }
+    fn unit() -> int { 1 }
+}
+
+impl[A: Shape, B: Shape] Shape for Pair[A, B] {
+    fn area(&self) -> f64 { self.a.area() + self.b.area() }
+    fn unit() -> Pair[A, B] { Pair { a: A.unit(), b: B.unit() } }
+}
+
+impl Shape for Color {
+    fn area(&self) -> f64 {
+        match self { Red => 0.0, Named(s) => s.len().as_f64() }
+    }
+    fn unit() -> Self { Color.Red }
+}
+
+impl[T: Shape] Shape for Vec[T] {
+    fn area(&self) -> f64 {
+        var sum = 0.0
+        for x in self { sum += x.area() }
+        sum
+    }
+    fn unit() -> Vec[T] { vec[T.unit()] }
+}
+
+fn total[T: Shape](a: &T, b: &T) -> f64 {
+    a.area() + Shape.area(b)
+}
+
+fn show[T: Shape](x: &T) {
+    println("{} {}", x.describe(), x.area())
+}
+
+fn main() {
+    let c = Circle { r: 2.0 }
+    println("{}", total(&c, &Circle.unit()))
+    show(&c)
+    show(&5)
+    println("{}", 7.area())
+    let p = Pair { a: c, b: 3 }
+    show(&p)
+    show(&vec[p])
+    let u: Pair[int, Vec[Color]] = Shape.unit()
+    show(&u)
+    show(&Color.Named("blue"))
+    println("{}", int.unit())
+    let b = Box.new(Circle { r: 1.0 })
+    println("{}", b.area())
+    let q: Pair[int, int] = Pair.unit()
+    println("{}", q.area())
+}
+
+// expect:
+// 15
+// a circle with an area 12
+// a shape with an area 5
+// 7
+// a shape with an area 15
+// a shape with an area 15
+// a shape with an area 1
+// a shape with an area 4
+// 1
+// 3
+// 2

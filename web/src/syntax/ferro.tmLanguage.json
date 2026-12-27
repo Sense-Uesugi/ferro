@@ -58,6 +58,13 @@
             "1": { "name": "keyword.declaration.type.ferro" },
             "2": { "name": "entity.name.type.ferro" }
           }
+        },
+        {
+          "match": "\\b(trait)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "keyword.declaration.trait.ferro" },
+            "2": { "name": "entity.name.type.trait.ferro" }
+          }
         }
       ]
     },
@@ -66,6 +73,7 @@
         { "name": "constant.language.boolean.ferro", "match": "\\b(?:true|false)\\b" },
         { "name": "keyword.control.ferro", "match": "\\b(?:match|if|else|for|in|while|loop|break|continue|return)\\b" },
         { "name": "keyword.declaration.ferro", "match": "\\b(?:fn|let|var|type|struct|enum|impl)\\b" },
+        { "name": "keyword.modifier.dyn.ferro", "match": "\\bdyn\\b(?=\\s+[A-Za-z_])" },
         { "name": "variable.language.self.ferro", "match": "\\bself\\b" },
         { "match": "(&)(mut)\\b", "captures": { "1": { "name": "keyword.operator.borrow.ferro" }, "2": { "name": "keyword.modifier.mut.ferro" } } },
         { "name": "keyword.modifier.mut.ferro", "match": "\\bmut\\b(?=\\s+fn\\b)" }
@@ -90,7 +98,7 @@
     },
     "calls": {
       "patterns": [
-        { "name": "support.function.builtin.ferro", "match": "\\b(?:print|println|eprintln|panic|read_line|read_file)\\b(?=\\s*\\()" },
+        { "name": "support.function.builtin.ferro", "match": "\\b(?:print|println|eprintln|format|panic|read_line|read_file)\\b(?=\\s*\\()" },
         { "name": "support.function.builtin.ferro", "match": "\\bvec\\b(?=\\[)" },
         { "name": "entity.name.function.call.ferro", "match": "\\b[a-z_][A-Za-z0-9_]*\\b(?=\\(|(?<args>\\[(?:[^\\[\\]]|\\g<args>)*\\])\\()" }
       ]

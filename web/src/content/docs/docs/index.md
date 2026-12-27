@@ -38,7 +38,7 @@ For longer programs, see the [examples](../../../../../examples/README.md): Fizz
 2. [Values and variables](02-values-and-variables.md): types, number literals, conversions, `let` and `var`, assignment, scope
 3. [Expressions and operators](03-expressions-and-operators.md): arithmetic, comparison, logic, precedence, blocks
 4. [Functions and control flow](04-functions-and-control-flow.md): `fn`, `if`, `while`, `for` over ranges and vectors, `loop`, `break`, `continue`, `return`
-5. [Printing, panics and overflow](05-printing-panics-and-overflow.md): `print`, `println`, format strings, `panic`, runtime checks
+5. [Printing, panics and overflow](05-printing-panics-and-overflow.md): `print`, `println`, `format`, format strings, `panic`, runtime checks
 6. [Tuples](06-tuples.md): tuple values and types, `.0` access, destructuring with `let`
 7. [Structs and methods](07-structs-and-methods.md): declaring structs, literals, fields, `impl`, methods, `Self`
 8. [Enums](08-enums.md): declaring enums, variants with fields, building enum values
@@ -52,7 +52,8 @@ For longer programs, see the [examples](../../../../../examples/README.md): Fizz
 16. [The `ferro` tool](16-the-ferro-tool.md): `run`, `build`, `check`, and their flags
 17. [Error reference](17-errors.md): every compiler error code and what it means
 18. [Sharing with Rc](18-rc.md): `Rc[T]`, handles and `.clone()`, `Rc.count`, `Rc.ptr_eq`, `Rc.try_unwrap`, why shared values are read-only, shared lists. Read it after [Boxes](11-boxes.md)
-19. [Generics](19-generics.md): type parameters on functions, structs, enums and `impl` blocks, type arguments, the bounds `Copy`, `Clone`, `Eq` and `Ord`
+19. [Generics](19-generics.md): type parameters on functions, structs, enums and `impl` blocks, type arguments, the bounds `Copy`, `Clone`, `Eq`, `Ord` and `Hash`
+20. [Traits](20-traits.md): declaring and implementing traits, traits as bounds, default methods, `Self`, how a method is found, which impls are allowed, printing your own types with `{}`
 
 ## Status
 
@@ -63,7 +64,7 @@ For longer programs, see the [examples](../../../../../examples/README.md): Fizz
 | All integer widths, `f32`/`f64`, `char`, `as_` conversions | Implemented |
 | Tuples, `{:?}` debug printing | Implemented |
 | Functions, `let`/`var`, `if`/`while`/`loop` | Implemented |
-| `print`/`println`/`eprintln`, `panic` | Implemented |
+| `print`/`println`/`eprintln`, `format`, `panic` | Implemented |
 | Overflow and division checks | Implemented |
 | Structs, methods, `impl`, `Self` | Implemented |
 | Enums with data | Implemented |
@@ -82,12 +83,14 @@ For longer programs, see the [examples](../../../../../examples/README.md): Fizz
 | `for` loops over integer ranges, `&v` and `&mut v`; loop-variable borrows | Implemented |
 | `read_line`, `read_file` | Implemented |
 | Generic functions, types and `impl` blocks; the bounds `Copy`, `Clone`, `Eq` and `Ord` | Implemented |
+| Traits: `impl Trait for Type`, default methods, associated functions, traits as bounds | Implemented |
+| The built-in traits `Eq`, `Ord`, `Hash`, `Clone`, `Drop` and `Display` for your own types; `format` | Implemented |
 | Debug builds that `gdb` and sanitizers map back to `.fe` lines (`#line`) | Implemented |
 | The `ferro` tool: `run`, `build`, `check`, `--release`, `--emit=c`, `--timings`, `--cc`, `--color` | Implemented |
 | Coloured diagnostics | Implemented |
 | Example programs in `examples/` | Implemented |
 | Compile-speed benchmark in [`bench/`](../../../../../bench/README.md) | Implemented |
-| Traits, closures, `dyn`, `Rc` | Planned (v0.2) |
+| Closures, `dyn` | Planned (v0.2) |
 | Packages, `ferro test`, `ferro fmt` | Planned (v0.3) |
 | Goroutines and channels | Planned (v0.4) |
 | Native backend (debug builds faster than `go build`) | Planned (v0.5) |
@@ -122,4 +125,4 @@ Three parts of the spec are not done in v0.1, by choice:
 
 ## Roadmap
 
-Next is the rest of v0.2, described in the [v0.2 design spec](../../../../../docs/superpowers/specs/2026-12-24-ferro-v0.2-design.md): traits, closures and `dyn`. Generics and `Rc`, its first parts, work today. For the versions after that, see §7 of the [v0.1 design spec](../../../../../docs/superpowers/specs/2026-12-08-ferro-v0.1-design.md#7-roadmap-beyond-this-spec).
+Next is the rest of v0.2, described in the [v0.2 design spec](../../../../../docs/superpowers/specs/2026-12-24-ferro-v0.2-design.md): closures and `dyn`. Generics, `Rc` and traits work today. For the versions after that, see §7 of the [v0.1 design spec](../../../../../docs/superpowers/specs/2026-12-08-ferro-v0.1-design.md#7-roadmap-beyond-this-spec).

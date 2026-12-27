@@ -1,0 +1,29 @@
+// Comparing doesn't move, and what was moved can't be compared.
+type Q struct { name: String }
+impl Eq for Q {}
+impl Ord for Q {}
+impl Hash for Q {}
+fn eat[T](x: T) {}
+
+fn left(a: Q, b: Q, v: Vec[Q]) {
+    let _ = (a == b, a < b, a.eq(&b), a.hash(), v.contains(&a))
+    eat(a)
+    let _ = a == b // error: E0301 @ 11
+}
+fn right(a: Q, b: Q) {
+    eat(a)
+    let _ = b >= a // error: E0301 @ 15
+}
+fn method(a: Q, b: Q) {
+    eat(b)
+    let _ = a.cmp(&b) // error: E0301 @ 19
+}
+fn generic[T: Ord + Hash](a: T, b: T) {
+    let _ = (a < b, a.hash())
+    eat(b)
+    let _ = a < b // error: E0301 @ 24
+    eat(a)
+    let _ = a.hash() // error: E0301 @ 26
+}
+
+fn main() {}

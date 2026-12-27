@@ -1,0 +1,15 @@
+// Comparing inside an `eq` with ever larger types.
+type W[T] struct { x: T }
+impl[T: Eq + Clone] Eq for W[T] {
+    fn eq(&self, o: &Self) -> bool { W { x: vec[self.x.clone()] } == W { x: vec[o.x.clone()] } } // error: E0242 @ 4
+}
+type V[T] struct { x: T }
+impl[T: Hash + Clone] Hash for V[T] {
+    fn hash(&self) -> uint { deep(&self.x) }
+}
+fn deep[T: Hash + Clone](x: &T) -> uint { Some(V { x: (x.clone(), 1) }).hash() } // error: E0242 @ 10
+type U[T] struct { x: Vec[T], y: Option[Box[U[T]]] }
+impl[T: Ord] Ord for U[T] {
+    fn cmp(&self, o: &Self) -> Ordering { if self.y < o.y { Less } else { self.x.cmp(&o.x) } }
+}
+fn main() {}

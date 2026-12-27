@@ -10,7 +10,8 @@ use ferro_syntax::ast::*;
 use crate::check::Checker;
 use crate::expr::PlaceMut;
 use crate::generics::TypeRef;
-use crate::{Bound, FnTy, MethodRes, Ty, TyKind};
+use crate::trait_call::{CallSite, Offer};
+use crate::{Bound, FnTy, MethodRes, Op, RcFn, Ty, TyKind};
 
 /// The functions of `std`, for hints.
 const STD_FNS: &str = "call its functions by their full path: `std.mem.swap(&mut a, &mut b)`, `std.mem.replace(&mut place, value)`";
@@ -35,6 +36,15 @@ impl Checker<'_> {
         if let Some(module) = self.std_module(recv) {
             return self.std_call(e, recv, module, name, args, expected);
         }
+        let site = CallSite {
+            e,
+            name,
+            args,
+            expected,
+        };
+        if let Some(ret) = self.call_on_plain_type(site, recv) {
+            return ret;
+        }
         if self.is_builtin_name(recv, "Box") {
             self.t.expr_ty[recv.0 as usize] = Ty::UNIT;
             return self.box_call(e, name, args, expected);
@@ -55,6 +65,10 @@ impl Checker<'_> {
             self.t.expr_ty[recv.0 as usize] = Ty::UNIT;
             return self.type_call(e, owner, name, args, expected);
         }
+        if let Some(bound) = self.trait_ref(recv) {
+            self.t.expr_ty[recv.0 as usize] = Ty::UNIT;
+            return self.qualified_call(site, bound);
+        }
         let recv_ty = self.expr(recv);
         let self_ty = self.t.tcx.auto_deref(recv_ty);
         if self_ty == Ty::ERROR || self.is_lost_method(self_ty, name.sym) {
@@ -62,24 +76,21 @@ impl Checker<'_> {
             return Ty::ERROR;
         }
         let method = self.name(name.sym).to_string();
+        if let Some((ty, offers)) = self.find_offers(recv_ty, name.sym)
+            && offers[..] != [Offer::Op(Op::Clone)]
+        {
+            return self.offered_call(site, recv, ty, &offers);
+        }
         // A box is cloned as a whole, with its contents, as in Rust. The
         // clone of an `Rc` is another handle.
         let clone_ty = self.t.tcx.strip_refs(recv_ty);
         let clones_owner = method == "clone" && self.is_opaque_owner(clone_ty);
         if !clones_owner && let Some(id) = self.method_of(self_ty, name.sym) {
             let Some(receiver) = self.t.fn_info(id).receiver else {
-                self.check_args_only(args);
-                let msg = format!("`{method}` is an associated function, not a method");
-                let hint = format!("call it as `{}.{method}(...)`", self.ty_name(self_ty));
-                self.err(
-                    Diagnostic::error("E0232", msg)
-                        .primary(name.span, "")
-                        .hint(hint),
-                );
-                return Ty::ERROR;
+                return self.not_a_method(name, self_ty, args);
             };
             if receiver == ReceiverKind::RefMut {
-                self.check_mut_borrow(recv, true);
+                self.check_mut_borrow(recv, Some(self_ty));
             }
             let what = format!("method `{method}`");
             let known = self.type_args_of(self_ty);
@@ -130,6 +141,26 @@ impl Checker<'_> {
             self.t.method.insert(e, MethodRes::Cast(target));
             return target;
         }
+        if method == Op::Drop.method() && self.t.tcx.has_drop_impl(self_ty) {
+            self.check_args_only(args);
+            self.drop_called(name);
+            return Ty::ERROR;
+        }
+        if self.method_arity(self_ty, name.sym).is_none() {
+            if !self.user_offers(self_ty, name.sym, false).is_empty() {
+                return self.not_a_method(name, self_ty, args);
+            }
+            let msg = format!(
+                "no method named `{method}` found for type `{}`",
+                self.ty_name(recv_ty)
+            );
+            let d = Diagnostic::error("E0225", msg).primary(name.span, "method not found");
+            if let Ok(d) = self.trait_hint(d, self_ty, name.sym) {
+                self.check_args_only(args);
+                self.err(d);
+                return Ty::ERROR;
+            }
+        }
         if let Some(which) = self.t.tcx.builtin_enum_of(self_ty) {
             return self.builtin_enum_method(e, self_ty, which, name, args);
         }
@@ -159,13 +190,52 @@ impl Checker<'_> {
         Some((i as u32, f))
     }
 
-    /// Whether a `ty` can be copied with `.clone()`, called at `name`: a
-    /// `T` only if it has the bound (E0225 if not), and nothing that holds
-    /// a function (E0241).
-    fn can_clone(&mut self, ty: Ty, name: Ident) -> bool {
-        if self.t.tcx.satisfies(ty, Bound::Clone) {
-            return true;
+    /// E0232 for `x.name(args)` with an `x: ty`, where `name` has no
+    /// receiver.
+    fn not_a_method(&mut self, name: Ident, ty: Ty, args: &[ExprId]) -> Ty {
+        self.check_args_only(args);
+        let method = self.name(name.sym);
+        let msg = format!("`{method}` is an associated function, not a method");
+        let hint = format!("call it as `{}.{method}(...)`", self.ty_name(ty));
+        let d = Diagnostic::error("E0232", msg).primary(name.span, "");
+        self.err(d.hint(hint));
+        Ty::ERROR
+    }
+
+    /// The trait that the receiver `e` of a call names, if it isn't a
+    /// variable or a type: the `Shape` of `Shape.area(&c)`.
+    pub(crate) fn trait_ref(&self, e: ExprId) -> Option<Bound> {
+        let ExprKind::Name(sym) = self.m.expr(e).kind else {
+            return None;
+        };
+        self.find_trait(sym).filter(|_| !self.is_local(sym))
+    }
+
+    /// `int.zero()`: a function that a trait of the program gives a type
+    /// whose name is a word of the language.
+    fn call_on_plain_type(&mut self, site: CallSite<'_>, recv: ExprId) -> Option<Ty> {
+        let ExprKind::Name(sym) = self.m.expr(recv).kind else {
+            return None;
+        };
+        let ty = crate::check::plain_builtin_type(self.name(sym))?;
+        // `String.new`
+        let own = ty == Ty::STRING && self.name(site.name.sym) == "new";
+        if own || self.lookup(sym).is_some() || self.named_type(recv).is_some() {
+            return None;
         }
+        let ret = self.trait_assoc_call(site, TypeRef::Ty(ty))?;
+        self.t.expr_ty[recv.0 as usize] = Ty::UNIT;
+        Some(ret)
+    }
+
+    /// Whether a `ty` can be copied with `.clone()`, called at `name`: a
+    /// `T` only if it has the bound (E0225 if not), and a type with an impl
+    /// of `Drop` only if it has one of `Clone` too, and nothing that holds a
+    /// function (E0241).
+    fn can_clone(&mut self, ty: Ty, name: Ident) -> bool {
+        let Err(missing) = self.t.tcx.find_impl(Bound::Clone, ty) else {
+            return true;
+        };
         if self.t.tcx.holds_fn(ty) {
             let text = self.ty_name(ty);
             let label = match self.t.tcx.fn_ty(ty) {
@@ -183,6 +253,11 @@ impl Checker<'_> {
                     .note("a function may hold values that can't be cloned")
                     .hint(hint),
             );
+            return false;
+        }
+        if !matches!(self.t.tcx.kind(missing.ty), TyKind::Param(_)) || missing.bound != Bound::Clone
+        {
+            self.not_implemented(ty, Bound::Clone, missing, name);
             return false;
         }
         let msg = format!(
@@ -227,6 +302,22 @@ impl Checker<'_> {
             self.check_args_only(args);
             return Ty::ERROR;
         }
+        if !self.has_own_assoc(ty, name.sym) {
+            if self.name(name.sym) == Op::Drop.method() && self.t.tcx.has_drop_impl(ty) {
+                self.check_args_only(args);
+                self.drop_called(name);
+                return Ty::ERROR;
+            }
+            let site = CallSite {
+                e,
+                name,
+                args,
+                expected,
+            };
+            if let Some(ret) = self.trait_assoc_call(site, owner) {
+                return ret;
+            }
+        }
         if self.t.tcx.vec_elem(ty).is_some() {
             return self.vec_assoc_call(e, name, args, Some(ty));
         }
@@ -245,6 +336,19 @@ impl Checker<'_> {
             return self.qualified_variant(e, owner, name, Some(args), expected);
         }
         self.assoc_call(e, owner, name, args, expected)
+    }
+
+    /// Whether `ty` itself has an associated function or a variant called
+    /// `sym`, which hides the functions of traits.
+    fn has_own_assoc(&self, ty: Ty, sym: Symbol) -> bool {
+        let tcx = &self.t.tcx;
+        let variant = |(_, def): (_, &crate::AdtDef)| def.variant_index(sym).is_some();
+        match self.name(sym) {
+            "new" if tcx.vec_elem(ty).is_some() || tcx.box_inner(ty).is_some() => true,
+            "into_inner" if tcx.box_inner(ty).is_some() => true,
+            name if tcx.rc_inner(ty).is_some() => RcFn::named(name).is_some(),
+            _ => tcx.adt_of(ty).is_some_and(variant) || self.method_of(ty, sym).is_some(),
+        }
     }
 
     /// `Box[inner].name(args)`. Like `Box.name(args)`, but the argument
@@ -497,15 +601,10 @@ impl Checker<'_> {
         let method = self.name(name.sym).to_string();
         let ty = self.decl_ty(owner);
         let owner_name = self.decl_name(owner);
-        let Some(id) = self.method_of(ty, name.sym) else {
-            self.check_args_only(args);
-            let msg =
-                format!("no associated function named `{method}` found for type `{owner_name}`");
-            let d = Diagnostic::error("E0225", msg).primary(name.span, "not found");
-            self.err(self.similar_name_hint(d, name.sym, self.user_method_names(ty, false)));
-            return Ty::ERROR;
-        };
-        if self.t.fn_info(id).receiver.is_some() {
+        let id = self.method_of(ty, name.sym);
+        if id.is_some_and(|id| self.t.fn_info(id).receiver.is_some())
+            || (id.is_none() && !self.user_offers(ty, name.sym, true).is_empty())
+        {
             self.check_args_only(args);
             let msg = format!("`{method}` is a method, not an associated function");
             self.err(
@@ -515,6 +614,17 @@ impl Checker<'_> {
             );
             return Ty::ERROR;
         }
+        let Some(id) = id else {
+            self.check_args_only(args);
+            let msg =
+                format!("no associated function named `{method}` found for type `{owner_name}`");
+            let d = Diagnostic::error("E0225", msg).primary(name.span, "not found");
+            self.err(match self.trait_hint(d, ty, name.sym) {
+                Ok(d) => d,
+                Err(d) => self.similar_name_hint(d, name.sym, self.user_method_names(ty, false)),
+            });
+            return Ty::ERROR;
+        };
         let what = format!("function `{owner_name}.{method}`");
         let known = match owner {
             TypeRef::Ty(ty) => self.type_args_of(ty),
@@ -530,14 +640,16 @@ impl Checker<'_> {
     /// reborrowed (`r.bump()` borrows `*r`), so only the references
     /// matter. Values that aren't places (temporaries) may always be
     /// borrowed.
-    pub(crate) fn check_mut_borrow(&mut self, recv: ExprId, is_receiver: bool) {
+    pub(crate) fn check_mut_borrow(&mut self, recv: ExprId, self_ty: Option<Ty>) {
         let span = self.span(recv);
         let recv_ty = self.t.ty(recv);
-        if is_receiver && let Some(mutable) = self.t.tcx.deref_mutability(recv_ty) {
+        if let Some(ty) = self_ty
+            && let Some(mutable) = self.t.tcx.mutability_down_to(recv_ty, ty)
+        {
             // `(*q).shift()` with `q: &&mut Point` reborrows `**q`, which
             // is behind the outer `&`.
             if !mutable || self.behind_shared(recv) {
-                let why = self.read_only(recv, true);
+                let why = self.read_only(recv, self_ty);
                 let msg = format!(
                     "cannot borrow `*{}` as mutable, as it is {}",
                     self.place_text(recv),
@@ -573,7 +685,7 @@ impl Checker<'_> {
                 );
             }
             PlaceMut::BehindRef(false) => {
-                let why = self.read_only(recv, false);
+                let why = self.read_only(recv, None);
                 let msg = format!(
                     "cannot borrow `{}` as mutable, as it is {}",
                     self.place_text(recv),

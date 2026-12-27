@@ -74,9 +74,20 @@ while let Some(top) = stack.pop() {
 ```
 
 - **Receivers.** The methods work on a vector, through references and boxes, and on vector elements and fields (`grid[0].push(1)`, `t.kids.len()`). The `&mut self` methods need a mutable place (E0302), as for any `&mut self` method.
-- **`contains`** needs an element type that has `==`: the numbers, `bool`, `char`, `()` and `String`. On any other element type it is E0219; compare what matters, such as a field, in a loop instead.
+- **`contains`** needs an element type that has `==` (E0219 otherwise). For a struct or enum that takes an `impl` of `Eq`. To look for something else, such as one field, compare in a loop.
 - **Bad indices panic.** `insert` with an index above `len()`, and `remove` or `swap` with one at or past `len()` or below 0, panic with Rust's messages: `insertion index (is 5) should be <= len (is 2)`, `removal index (is 2) should be < len (is 2)`, and, for `swap`, the [indexing message](#bounds-checks).
 - **Other methods** are E0225. `Vec` has no `{}`, so `println("{}", v)` is E0218: print it with `{:?}`.
+
+## Comparing
+
+Two vectors of the same type can be compared if their elements can. They are equal if they have the same length and equal elements. `<` and the others go by the first element that differs, and a vector that ends first is less:
+
+```ferro
+println("{} {}", vec[1, 2] == vec[1, 2], vec[1, 2] < vec[1, 2, 0])    // true true
+println("{}", vec["b"] < vec["a", "z"])                                // false
+```
+
+See [chapter 20](20-traits.md#comparing-and-hashing).
 
 ## Indexing
 

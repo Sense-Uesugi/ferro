@@ -1,0 +1,37 @@
+// Methods of traits that take `self` move it, whatever `Self` is.
+trait Take {
+    fn take(self) -> int
+    fn again(self) -> int { self.take() + self.take() } // error: E0301 @ 4
+}
+type A struct { s: String }
+impl Take for int { fn take(self) -> int { self } }
+impl Take for A { fn take(self) -> int { self.s.len() } }
+impl[T: Take] Take for Box[T] {
+    fn take(self) -> int { Box.into_inner(self).take() }
+}
+trait Name { fn name(&self) -> String }
+impl Name for int { fn name(&self) -> String { "int" } }
+
+fn moved[T: Take + Name](x: T) -> int {
+    let a = x
+    let _ = x.name() // error: E0301 @ 17
+    a.take()
+}
+fn twice[T: Take](x: T) -> int { x.take() + x.take() } // error: E0301 @ 20
+fn qualified[T: Take](x: T) -> int { Take.take(x) + Take.take(x) } // error: E0301 @ 21
+// A `T` that is copied can be used again, also behind a reference.
+fn copied[T: Take + Copy](x: &T, y: T) -> int { x.take() + x.take() + y.take() + y.take() }
+
+fn boxes(b: Box[A], i: Box[int]) {
+    let _ = b.take()
+    let _ = b.take() // error: E0301 @ 27
+    let _ = i.take()
+    let _ = i.take() // error: E0301 @ 29
+}
+
+fn main() {
+    let a = A { s: "x" }
+    let _ = a.take()
+    let _ = a.take() // error: E0301 @ 35
+    let _ = copied(&5, 6) + moved(7)
+}

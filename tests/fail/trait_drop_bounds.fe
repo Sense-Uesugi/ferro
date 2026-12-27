@@ -1,0 +1,26 @@
+// A bound of a type's parameter is checked with all fields known: the
+// types below are used in fields before they are declared, or before
+// their own fields are.
+type A struct { k: Keep[Hold] } // error: E0241 @ 4
+type Keep[T: Clone] struct { x: T }
+type Hold struct { f: File }
+type File struct { fd: int }
+impl Drop for File { fn drop(&mut self) {} }
+type B enum { V(k: Keep[Hold]), W } // error: E0241 @ 9
+
+// Around a circle: a `Ring` holds a `File`, but at the end only.
+type Ring struct { next: Option[Box[Ring]], k: Vec[Keep[Ring]], f: Hold } // error: E0241 @ 12
+
+// Through type parameters.
+type S[T] struct { v: Vec[T] }
+type C struct { k: Keep[S[File]] } // error: E0241 @ 16
+type D[T: Clone] struct { k: Keep[S[T]] }
+type E[T] struct { k: Keep[S[T]] } // error: E0241 @ 18
+type F struct { d: D[Hold] } // error: E0241 @ 19
+
+// Fine: a handle is copied without the value, and `Safe` can be cloned.
+type G struct { k: Keep[Rc[Hold]], s: Keep[Safe], d: D[Safe] }
+type Safe struct { f: File }
+impl Clone for Safe { fn clone(&self) -> Safe { Safe { f: File { fd: self.f.fd } } } }
+
+fn main() {}

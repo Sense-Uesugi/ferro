@@ -207,6 +207,7 @@ impl FnLowerer<'_> {
         FirFn {
             name: format!("{}.closure", self.fn_name(self.id)),
             symbol: format!("c{n}_{}", self.interner.get(parent.name)),
+            trait_method: None,
             generics: parent.generics.clone(),
             type_args: vec![],
             param_count,
@@ -318,7 +319,12 @@ fn f(name: String, n: int) { run(fn() { println(\"{} {}\", name, n) }) }";
         let (e, id) = closures.get(0).unwrap();
         let l = FnLowerer::new(&m, &t, &mut tcx, &mut closures, &interner, id);
         fns.push(l.lower_closure_body(e, 0));
-        let m = FirModule { fns, main: 1, tcx };
+        let m = FirModule {
+            fns,
+            main: 1,
+            tcx,
+            ops: Default::default(),
+        };
         crate::validate(&m).unwrap();
         let text: Vec<String> = [2, 3].map(|i| crate::pretty_fn(&m, &m.fns[i])).into();
         assert_eq!(

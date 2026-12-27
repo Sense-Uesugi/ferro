@@ -53,6 +53,7 @@ pub enum Item {
     Struct(StructDecl),
     Enum(EnumDecl),
     Impl(ImplDecl),
+    Trait(TraitDecl),
 }
 
 /// `T` or `T: A + B` in the brackets of `fn f[..]`, `type S[..]` or
@@ -79,13 +80,31 @@ pub struct VariantDecl {
     pub fields: Vec<FieldDecl>,
 }
 
-/// `impl Name { fn ... }` or `impl[T] Name[T] { fn ... }`
+/// `trait Name { fn ... }`
+#[derive(Debug)]
+pub struct TraitDecl {
+    pub name: Ident,
+    /// A function without a body is one that every impl must have.
+    pub fns: Vec<FnDecl>,
+    /// Set if the parser had to leave something out, after an error. Then
+    /// it isn't an error that something is missing here.
+    pub incomplete: bool,
+    pub span: Span,
+}
+
+/// `impl Name { fn ... }`, `impl[T] Name[T] { fn ... }` or
+/// `impl Trait for Type { fn ... }`
 #[derive(Debug)]
 pub struct ImplDecl {
     pub generics: Vec<GenericParam>,
-    /// Always `Named` or `Generic`, and never `Self`.
+    /// The trait before `for`.
+    pub trait_name: Option<Ident>,
+    /// Any type after `for`. Without a trait, always `Named` or `Generic`,
+    /// and never `Self`.
     pub ty: TypeExpr,
     pub fns: Vec<FnDecl>,
+    /// As in `TraitDecl`.
+    pub incomplete: bool,
     pub span: Span,
 }
 
@@ -113,7 +132,8 @@ pub struct FnDecl {
     pub receiver: Option<Receiver>,
     pub params: Vec<Param>,
     pub ret: Option<TypeExpr>,
-    pub body: Block,
+    /// `None` only in a `trait`.
+    pub body: Option<Block>,
     pub span: Span,
 }
 
@@ -162,6 +182,8 @@ pub enum TypeExprKind {
         params: Vec<TypeExpr>,
         ret: Option<Box<TypeExpr>>,
     },
+    /// `dyn Trait`
+    Dyn(Ident),
 }
 
 #[derive(Debug)]
@@ -299,8 +321,8 @@ pub enum ExprKind {
     /// expressions stay expressions: `Vec[int]` is an `Index`, `&T` a `Ref`,
     /// `(A, B)` a `Tuple` and `()` is `Unit`.
     TypeArgs(ExprId, Vec<ExprId>),
-    /// A type argument that can't be an expression: `fn(int) -> int` in
-    /// `f[fn(int) -> int]`.
+    /// A type argument that can't be an expression, such as `dyn Shape`, or
+    /// `fn(int) -> int` in `f[fn(int) -> int]`.
     Type(TypeExpr),
     /// `fn(x) => x + 1` or `fn(x: int) -> int { x + 1 }`
     Closure(Closure),

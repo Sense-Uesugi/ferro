@@ -1,3 +1,7 @@
+/* `open_memstream` is from POSIX, and hidden by -std=c11 without this. It
+ * must come before the first header. */
+#define _POSIX_C_SOURCE 200809L
+
 #include "ferro_rt.h"
 
 #include <errno.h>
@@ -12,15 +16,17 @@ void ferro_panic(const char *msg, const char *loc) {
     _Exit(101);
 }
 
+static _Noreturn void out_of_memory(void) {
+    fflush(stdout);
+    fputs("panic: out of memory\n", stderr);
+    fflush(stderr);
+    _Exit(101);
+}
+
 void *ferro_alloc(size_t size) {
     /* malloc(0) may return NULL; every allocation gets at least a byte. */
     void *p = malloc(size == 0 ? 1 : size);
-    if (p == NULL) {
-        fflush(stdout);
-        fputs("panic: out of memory\n", stderr);
-        fflush(stderr);
-        _Exit(101);
-    }
+    if (p == NULL) out_of_memory();
     return p;
 }
 
@@ -203,6 +209,25 @@ void ferro_string_drop(ferro_string *s) { ferro_free(s->ptr); }
 
 bool ferro_string_eq(const ferro_string *a, const ferro_string *b) {
     return a->len == b->len && (a->len == 0 || memcmp(a->ptr, b->ptr, a->len) == 0);
+}
+
+int ferro_string_cmp(const ferro_string *a, const ferro_string *b) {
+    size_t n = a->len < b->len ? a->len : b->len;
+    int c = n == 0 ? 0 : memcmp(a->ptr, b->ptr, n);
+    return c != 0 ? (c > 0) - (c < 0) : ferro_cmp_u64(a->len, b->len);
+}
+
+uint64_t ferro_string_hash(const ferro_string *s) {
+    /* Eight bytes at a time, read so that the byte order of the machine
+     * doesn't matter. The length tells "a" and "a\0" apart. */
+    uint64_t h = s->len;
+    for (size_t i = 0; i < s->len; i += 8) {
+        size_t n = s->len - i < 8 ? s->len - i : 8;
+        uint64_t word = 0;
+        for (size_t j = 0; j < n; j++) word |= (uint64_t)(unsigned char)s->ptr[i + j] << (8 * j);
+        h = ferro_hash_add(h, word);
+    }
+    return ferro_hash_u64(h);
 }
 
 ferro_string ferro_string_concat(const ferro_string *a, const ferro_string *b) {
@@ -466,6 +491,24 @@ void ferro_write_string(FILE *f, ferro_string s, bool debug) {
         }
     }
     fputc('"', f);
+}
+
+FILE *ferro_text_open(ferro_text *t) {
+    t->ptr = NULL;
+    t->len = 0;
+    t->file = open_memstream(&t->ptr, &t->len);
+    if (t->file == NULL) out_of_memory();
+    return t->file;
+}
+
+ferro_string ferro_text_close(ferro_text *t) {
+    /* A write only fails for want of memory. Closing sets `ptr` and `len`. */
+    bool failed = ferror(t->file) != 0;
+    if (fclose(t->file) != 0 || failed) out_of_memory();
+    /* A copy, because the buffer may be much larger than the text. */
+    ferro_string s = ferro_string_from(t->ptr, t->len);
+    free(t->ptr);
+    return s;
 }
 
 void ferro_string_chars(const ferro_string *s, uint32_t **ptr, size_t *len, size_t *cap) {

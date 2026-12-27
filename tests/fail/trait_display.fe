@@ -1,0 +1,33 @@
+// Impls of `Display` that don't fit, and values that `{}` can't print.
+type A struct { x: int }
+type B struct { a: A }
+type G[T] struct { x: T }
+type W[T] struct { x: T }
+impl Display for A { fn to_string(&self) -> int { 1 } } // error: E0263 @ 6
+impl Display for B {} // error: E0261 @ 7
+impl Display for int { fn to_string(&self) -> String { "" } } // error: E0266 @ 8
+impl[T: Display] Display for W[T] { fn to_string(&self) -> String { self.x.to_string() } }
+
+type P struct { x: int }
+fn needs[T: Display](x: &T) {}
+fn no_bound[T](x: &T, w: &W[T]) {
+    println("{}", x) // error: E0218 @ 14
+    let _ = x.to_string() // error: E0225 @ 15
+    println("{}", w) // error: E0218 @ 16
+    needs(x) // error: E0241 @ 17
+}
+
+fn main() {
+    let p = P { x: 1 }
+    println("{:?} {}", p, p) // error: E0218 @ 22
+    let _ = format("{}", Box.new(P { x: 2 })) // error: E0218 @ 23
+    let _ = p.to_string() // error: E0225 @ 24
+    let _ = Display.to_string(&p) // error: E0241 @ 25
+    needs(&p) // error: E0241 @ 26
+    needs(&G { x: 1 }) // error: E0241 @ 27
+    print("{}", W { x: W { x: p.clone() } }) // error: E0218 @ 28
+    eprintln("{}", W { x: vec[1] }) // error: E0218 @ 29
+    println("{}", Some(1)) // error: E0218 @ 30
+    println("{}", vec[1].to_string()) // error: E0225 @ 31
+    println("{}", ().to_string()) // error: E0225 @ 32
+}

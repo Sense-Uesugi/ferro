@@ -18,6 +18,8 @@ use std::fmt::Write;
 use ferro_fir::*;
 use ferro_sema::{BuiltinEnum, FnTy};
 
+use crate::ops::{self, OpFns, eq_expr};
+
 /// The C type that represents `ty`.
 pub(crate) fn c_type(m: &FirModule, ty: Ty) -> String {
     match m.tcx.kind(ty) {
@@ -135,9 +137,9 @@ fn components(m: &FirModule, ty: Ty) -> Vec<Ty> {
 }
 
 /// Types that are C structs made for the program: tuples, structs, enums,
-/// vectors, functions and environments. A vector holds only a pointer to its elements,
-/// and a function a pointer to C code that has its parameters, so they
-/// have no components that must be defined first.
+/// vectors, functions and environments. A vector holds only a pointer to
+/// its elements, and a function a pointer to C code that has its
+/// parameters, so they have no components that must be defined first.
 fn is_compound(m: &FirModule, ty: Ty) -> bool {
     is_fn(m, ty)
         || matches!(
@@ -162,9 +164,9 @@ fn is_heap_ptr(m: &FirModule, ty: Ty) -> bool {
 }
 
 /// Types whose clones are made by a generated function: compound types,
-/// boxes and `Rc`s, unless they hold a function, which can't be cloned.
+/// boxes and `Rc`s.
 fn has_clone_fn(m: &FirModule, ty: Ty) -> bool {
-    (is_compound(m, ty) || is_heap_ptr(m, ty)) && !m.tcx.holds_fn(ty)
+    is_compound(m, ty) || is_heap_ptr(m, ty)
 }
 
 /// Every compound type in the program, each after the types it contains
@@ -221,14 +223,41 @@ pub(crate) fn box_inner_fn(m: &FirModule, ty: Ty) -> String {
     format!("ferro_unbox_{}", type_ident(m, ty))
 }
 
-/// A C expression for a clone of the lvalue `v` of type `ty`.
+/// Whether the program runs `op` on a `ty`. Only then is there a function
+/// for it, if the program defines `op` for some type: a function for any
+/// other type couldn't know what the program's version is.
+fn is_used(m: &FirModule, op: Op, ty: Ty) -> bool {
+    // A function value leaves its drop to the C function in it. (Two types
+    // of functions can share one in C, and `ops` may have the other.)
+    !m.tcx.has_user_op(op) || is_fn(m, ty) || m.ops.contains_key(&(op, ty))
+}
+
+/// A C expression for a clone of the lvalue `v` of type `ty`. Everything
+/// that clones a value asks this.
 pub(crate) fn clone_value(m: &FirModule, v: &str, ty: Ty) -> String {
-    if has_clone_fn(m, ty) {
+    if let Some(f) = m.user_op(Op::Clone, ty) {
+        // `v` can be `const`, but `f` only reads it.
+        format!("{}(({} *)&{v})", f.symbol, c_type(m, ty))
+    } else if has_clone_fn(m, ty) {
         format!("{}(&{v})", clone_fn(m, ty))
     } else if ty == Ty::STRING {
         format!("ferro_string_clone(&{v})")
     } else {
         v.to_string()
+    }
+}
+
+/// A C expression for the result of `op`, called like a method, for the
+/// type `ty`. `args` are pointers to its operands. The program doesn't
+/// define this operation itself (see `Callee::Op`).
+pub(crate) fn op_value(m: &FirModule, op: Op, ty: Ty, args: &[String]) -> String {
+    match op {
+        Op::Clone => clone_value(m, &format!("(*{})", args[0]), ty),
+        Op::Eq => ops::eq_value(m, &args[0], &args[1], ty),
+        Op::Ord => ops::cmp_value(m, &args[0], &args[1], ty),
+        Op::Hash => ops::hash_value(m, &args[0], ty),
+        Op::Display => unreachable!("`Display.to_string` is written like `format`"),
+        Op::Drop => unreachable!("a program can't call `drop`"),
     }
 }
 
@@ -241,19 +270,6 @@ pub(crate) fn vec_fn(m: &FirModule, ty: Ty, op: &str) -> String {
 /// A C expression for an empty vector of type `ty`.
 pub(crate) fn empty_vec(m: &FirModule, ty: Ty) -> String {
     format!("(({}){{ NULL, 0, 0 }})", c_type(m, ty))
-}
-
-/// A C expression that is true if the lvalues `a` and `b` of type `ty`
-/// are `==`, for the types that have `==` (see `contains`).
-fn eq_expr(m: &FirModule, a: &str, b: &str, ty: Ty) -> Option<String> {
-    match m.tcx.kind(ty) {
-        TyKind::Int(_) | TyKind::Float(_) | TyKind::Char | TyKind::Bool => {
-            Some(format!("{a} == {b}"))
-        }
-        TyKind::Unit => Some("true".to_string()),
-        TyKind::String => Some(format!("ferro_string_eq(&{a}, &{b})")),
-        _ => None,
-    }
 }
 
 /// A C expression for the value that `std.mem.take` leaves behind in a
@@ -273,13 +289,13 @@ pub(crate) fn empty_value(m: &FirModule, ty: Ty) -> String {
     }
 }
 
-/// The parameter declaration `p` of a function that reads a value of type
-/// `ty` through a pointer, without changing it.
-fn const_ptr_param(m: &FirModule, ty: Ty) -> String {
+/// The declaration of the parameter `name` of a function that reads a
+/// value of type `ty` through a pointer, without changing it.
+pub(crate) fn const_ptr(m: &FirModule, ty: Ty, name: &str) -> String {
     match m.tcx.kind(ty) {
         // `const T **` would make the pointee const, not the pointer.
-        TyKind::Box(_) | TyKind::Rc(_) => format!("{} const *p", c_type(m, ty)),
-        _ => format!("const {} *p", c_type(m, ty)),
+        TyKind::Box(_) | TyKind::Rc(_) => format!("{} const *{name}", c_type(m, ty)),
+        _ => format!("const {} *{name}", c_type(m, ty)),
     }
 }
 
@@ -293,10 +309,13 @@ pub(crate) struct GenTypes {
     printed: Vec<Ty>,
     /// The boxes and `Rc`s.
     boxes: Vec<Ty>,
-    /// The types of `compound`, then `boxes`, with a clone function.
+    /// Types with a clone function: `compound`, then `boxes`, without
+    /// those that can't be cloned or have a function of the program.
     cloned: Vec<Ty>,
-    /// The types of `compound`, then `boxes`, with a drop function.
+    /// The types of `compound` and `boxes` with a drop function.
     dropped: Vec<Ty>,
+    /// The types with functions that compare or hash them.
+    ops: OpFns,
 }
 
 impl GenTypes {
@@ -308,15 +327,23 @@ impl GenTypes {
             .copied()
             .filter(|&ty| !is_fn(m, ty) && !is_env(m, ty));
         let printed = printed.collect();
-        let all = || compound.iter().chain(&boxes).copied();
-        let cloned = all().filter(|&ty| has_clone_fn(m, ty)).collect();
-        let dropped = all().filter(|&ty| m.tcx.needs_drop(ty)).collect();
+        let all: Vec<Ty> = compound.iter().chain(&boxes).copied().collect();
+        let can_clone = |ty| m.tcx.all_clone() || m.tcx.satisfies(ty, Bound::Clone);
+        let cloned = all.iter().copied().filter(|&ty| {
+            is_used(m, Op::Clone, ty) && m.user_op(Op::Clone, ty).is_none() && can_clone(ty)
+        });
+        let cloned = cloned.collect();
+        let dropped = all
+            .into_iter()
+            .filter(|&ty| m.tcx.needs_drop(ty) && is_used(m, Op::Drop, ty))
+            .collect();
         GenTypes {
             compound,
             printed,
             boxes,
             cloned,
             dropped,
+            ops: OpFns::new(m),
         }
     }
 }
@@ -499,12 +526,13 @@ pub(crate) fn emit_helper_prototypes(m: &FirModule, types: &GenTypes, out: &mut 
             "static {} {}({});",
             c_type(m, ty),
             clone_fn(m, ty),
-            const_ptr_param(m, ty)
+            const_ptr(m, ty, "p")
         );
     }
     for &ty in &types.dropped {
         let _ = writeln!(out, "static void {}({} *p);", drop_fn(m, ty), c_type(m, ty));
     }
+    types.ops.emit_prototypes(m, out);
 }
 
 /// Emits the generated functions of all types.
@@ -514,7 +542,7 @@ pub(crate) fn emit_helpers(m: &FirModule, types: &GenTypes, out: &mut String) {
     }
     for &ty in &types.compound {
         if m.tcx.vec_elem(ty).is_some() {
-            emit_vec_fns(m, ty, out);
+            emit_vec_fns(m, ty, types, out);
         }
     }
     for &ty in &types.printed {
@@ -526,7 +554,8 @@ pub(crate) fn emit_helpers(m: &FirModule, types: &GenTypes, out: &mut String) {
     for &ty in &types.dropped {
         emit_drop_fn(m, ty, out);
     }
-    if !types.cloned.is_empty() {
+    types.ops.emit(m, out);
+    if !types.compound.is_empty() || !types.boxes.is_empty() {
         out.push('\n');
     }
 }
@@ -555,7 +584,7 @@ fn emit_box_fns(m: &FirModule, ty: Ty, out: &mut String) {
 /// The functions of the vector type `ty`, for literals, indexing and the
 /// methods that aren't written in place. An index out of range panics
 /// with Rust's message, at the location `loc`.
-fn emit_vec_fns(m: &FirModule, ty: Ty, out: &mut String) {
+fn emit_vec_fns(m: &FirModule, ty: Ty, types: &GenTypes, out: &mut String) {
     let elem = m.tcx.vec_elem(ty).expect("a vector type");
     let v = c_type(m, ty);
     let t = c_type(m, elem);
@@ -623,6 +652,27 @@ fn emit_vec_fns(m: &FirModule, ty: Ty, out: &mut String) {
         f("at"),
         f("at")
     );
+    if is_used(m, Op::Drop, elem) {
+        emit_clear_fn(m, ty, elem, out);
+    }
+    if types.ops.can_eq(m, elem) {
+        let eq = eq_expr(m, "v->ptr[i]", "(*x)", elem);
+        let x = const_ptr(m, elem, "x");
+        let _ = writeln!(
+            out,
+            "static bool {}(const {v} *v, {x}) {{
+    for (size_t i = 0; i < v->len; i++) {{
+        if ({eq}) return true;
+    }}
+    return false;
+}}",
+            f("contains")
+        );
+    }
+}
+
+/// The function that drops every element of a vector of type `ty`.
+fn emit_clear_fn(m: &FirModule, ty: Ty, elem: Ty, out: &mut String) {
     // The length is reset first: the vector holds no elements while they
     // are dropped.
     let drop_elems = if m.tcx.needs_drop(elem) {
@@ -638,31 +688,27 @@ fn emit_vec_fns(m: &FirModule, ty: Ty, out: &mut String) {
     };
     let _ = writeln!(
         out,
-        "static void {}({v} *v) {{
+        "static void {}({} *v) {{
     size_t n = v->len;
     v->len = 0;{drop_elems}
 }}",
-        f("clear")
+        vec_fn(m, ty, "clear"),
+        c_type(m, ty),
     );
-    if let Some(eq) = eq_expr(m, "v->ptr[i]", "(*x)", elem) {
-        let _ = writeln!(
-            out,
-            "static bool {}(const {v} *v, const {t} *x) {{
-    for (size_t i = 0; i < v->len; i++) {{
-        if ({eq}) return true;
-    }}
-    return false;
-}}",
-            f("contains")
-        );
-    }
 }
 
-/// The fields of a value of type `ty` (a struct, tuple or enum) that need
-/// dropping, so also more than a bitwise clone. Each is the enum variant
-/// it belongs to (`None` for a struct or tuple), its C lvalue through the
-/// pointer `p`, and its type.
-fn owned_parts(m: &FirModule, ty: Ty) -> Vec<(Option<u32>, String, Ty)> {
+/// Whether a clone of a field of type `ty` can be anything but a copy of
+/// its bytes. That is so if it owns something, and if the program defines
+/// `Clone` for a type: one without anything to drop can be such a type, or
+/// contain one.
+fn clone_has_work(m: &FirModule, ty: Ty) -> bool {
+    m.tcx.needs_drop(ty) || (m.tcx.has_user_op(Op::Clone) && has_clone_fn(m, ty))
+}
+
+/// The fields of a value of type `ty` (a struct, tuple or enum) whose types
+/// have `work` to do. Each is the enum variant it belongs to (`None` for a
+/// struct or tuple), its C lvalue through the pointer `p`, and its type.
+fn parts_with(m: &FirModule, ty: Ty, work: impl Fn(Ty) -> bool) -> Vec<(Option<u32>, String, Ty)> {
     let tcx = &m.tcx;
     let mut parts = vec![];
     match tcx.kind(ty) {
@@ -680,19 +726,20 @@ fn owned_parts(m: &FirModule, ty: Ty) -> Vec<(Option<u32>, String, Ty)> {
             }
         }
     }
-    parts.retain(|(_, _, t)| tcx.needs_drop(*t));
+    parts.retain(|(_, _, t)| work(*t));
     parts
 }
 
-/// Adds `line(lvalue, type)` to `body` for each owned field of `ty`,
-/// inside a `switch` on the tag for an enum.
+/// Adds `line(lvalue, type)` to `body` for each field of `ty` whose type
+/// has `work` to do, inside a `switch` on the tag for an enum.
 fn per_part(
     m: &FirModule,
     ty: Ty,
     body: &mut Vec<String>,
+    work: impl Fn(Ty) -> bool,
     mut line: impl FnMut(&str, Ty) -> String,
 ) {
-    let parts = owned_parts(m, ty);
+    let parts = parts_with(m, ty, work);
     if enum_def(m, ty).is_none() {
         for (_, lvalue, t) in &parts {
             body.push(line(lvalue, *t));
@@ -719,15 +766,16 @@ fn per_part(
 }
 
 /// `ferro_clone_<ty>`: a deep copy. Boxes are copied with their contents
-/// and vectors with their elements. An `Rc` is shared: its copy is one
-/// more handle. Everything else is copied bitwise.
+/// and vectors with their elements, and values of a type with an impl of
+/// `Clone` by its function. An `Rc` is shared: its copy is one more handle.
+/// Everything else is copied bitwise.
 fn emit_clone_fn(m: &FirModule, ty: Ty, out: &mut String) {
     let name = c_type(m, ty);
     let _ = writeln!(
         out,
         "static {name} {}({}) {{",
         clone_fn(m, ty),
-        const_ptr_param(m, ty)
+        const_ptr(m, ty, "p")
     );
     let mut body = vec![];
     if let TyKind::Box(inner) = *m.tcx.kind(ty) {
@@ -749,7 +797,8 @@ fn emit_clone_fn(m: &FirModule, ty: Ty, out: &mut String) {
         ));
     } else {
         body.push(format!("{name} r = *p;"));
-        per_part(m, ty, &mut body, |lvalue, t| {
+        let work = |t| clone_has_work(m, t);
+        per_part(m, ty, &mut body, work, |lvalue, t| {
             let r = lvalue.replacen("p->", "r.", 1);
             format!("{r} = {};", clone_value(m, lvalue, t))
         });
@@ -761,7 +810,8 @@ fn emit_clone_fn(m: &FirModule, ty: Ty, out: &mut String) {
     out.push_str("}\n");
 }
 
-/// `ferro_drop_<ty>`: frees every box in the value at `p`. The fields of
+/// `ferro_drop_<ty>`: runs the `drop` of the program for the value at `p`,
+/// if its type has one, then drops what is in it. The fields of
 /// a struct or tuple are dropped in declaration order; a box drops its
 /// contents, then frees its memory; a vector drops its elements in order,
 /// then frees its buffer; a function drops its environment, if it has one.
@@ -774,6 +824,9 @@ fn emit_drop_fn(m: &FirModule, ty: Ty, out: &mut String) {
         c_type(m, ty)
     );
     let mut body = vec![];
+    if let Some(f) = m.user_op(Op::Drop, ty) {
+        body.push(format!("{}(p);", f.symbol));
+    }
     if let TyKind::Box(inner) = *m.tcx.kind(ty) {
         if m.tcx.needs_drop(inner) {
             body.push(format!("{}(*p);", drop_fn(m, inner)));
@@ -796,7 +849,8 @@ fn emit_drop_fn(m: &FirModule, ty: Ty, out: &mut String) {
     } else if is_fn(m, ty) {
         body.push("if (p->drop) p->drop(p->env);".to_string());
     } else {
-        per_part(m, ty, &mut body, |lvalue, t| {
+        let work = |t| m.tcx.needs_drop(t);
+        per_part(m, ty, &mut body, work, |lvalue, t| {
             format!("{}(&{lvalue});", drop_fn(m, t))
         });
     }
@@ -912,6 +966,20 @@ fn emit_debug_fn(m: &FirModule, ty: Ty, out: &mut String) {
     out.push_str("}\n");
 }
 
+/// A C expression for the `String` that the program's `to_string` makes of
+/// the lvalue `v` of type `ty`, for `{}`. `None` if the program doesn't say
+/// how to print it: `write_value` does.
+pub(crate) fn user_string(m: &FirModule, v: &str, ty: Ty) -> Option<String> {
+    let (mut v, mut ty) = (v.to_string(), ty);
+    loop {
+        if let Some(f) = m.user_op(Op::Display, ty) {
+            return Some(format!("{}(&{v})", f.symbol));
+        }
+        ty = m.tcx.deref_target(ty)?;
+        v = format!("(*{v})");
+    }
+}
+
 /// A C statement that prints the C expression `v` of type `ty` to
 /// `stream`, with `{}` (`debug: false`) or `{:?}` formatting.
 pub(crate) fn write_value(m: &FirModule, stream: &str, v: &str, ty: Ty, debug: bool) -> String {
@@ -980,6 +1048,7 @@ mod tests {
             fns: vec![],
             main: 0,
             tcx,
+            ops: Default::default(),
         };
         let types = GenTypes::new(&m);
         assert_eq!(types.compound, [vec_bool, bools]);

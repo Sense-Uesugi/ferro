@@ -1,0 +1,207 @@
+// What `drop` can do with the value, and values that are shared, cloned
+// or generic.
+
+// Shared: once, with the last handle.
+type File struct { fd: int }
+impl Drop for File { fn drop(&mut self) { println("close {}", self.fd) } }
+
+fn shared() {
+    let a = Rc.new(File { fd: 1 })
+    let b = vec[a.clone(), a.clone()]
+    drop(a)
+    println("{} handles", Rc.count(&b[0]))
+}
+
+fn unwrapped() {
+    let a = Rc.new(File { fd: 2 })
+    let b = a.clone()
+    match Rc.try_unwrap(a) {
+        Ok(f) => println("alone {}", f.fd)
+        Err(r) => println("shared {}", r.fd)
+    }
+    match Rc.try_unwrap(b) {
+        Ok(f) => println("alone {}", f.fd)
+        Err(r) => println("shared {}", r.fd)
+    }
+    println("done")
+}
+
+// An own function called `drop` is an ordinary one.
+fn drop[T](x: T) {}
+
+type Door struct { n: int }
+impl Door { fn drop(self) { println("door {}", self.n) } }
+
+// Cloned: each copy is dropped.
+type Lock struct { name: String, copies: int }
+impl Drop for Lock { fn drop(&mut self) { println("unlock {}", self.name) } }
+impl Clone for Lock {
+    fn clone(&self) -> Lock {
+        println("copy {}", self.name)
+        Lock { name: self.name + "'", copies: self.copies + 1 }
+    }
+}
+type Plain struct { f: Lock }
+impl Drop for Plain { fn drop(&mut self) { println("plain {}", self.f.copies) } }
+impl Clone for Plain {}
+
+fn cloned() {
+    let v = vec[Lock { name: "a", copies: 0 }]
+    let w = v.clone()
+    drop(v)
+    let p = Plain { f: w[0].clone() }
+    let q = Some(p).clone()
+    println("end of cloned")
+}
+
+// The parts can be taken out, changed or replaced: what is left in them is
+// dropped after `drop`.
+type Batch struct { items: Vec[File], last: Option[File], one: File }
+impl Drop for Batch {
+    fn drop(&mut self) {
+        let items = std.mem.take(&mut self.items)
+        println("batch of {}", items.len())
+        while let Some(f) = self.items.pop() { println("never") }
+        self.last = Some(File { fd: 30 })
+        self.one.fd += 1
+        self.items.push(File { fd: 31 })
+    }
+}
+
+fn parts() {
+    let b = Batch {
+        items: vec[File { fd: 20 }, File { fd: 21 }],
+        last: Some(File { fd: 22 }),
+        one: File { fd: 23 }
+    }
+}
+
+// A `drop` that puts a new value in place of its own: the old one is
+// dropped too, before it is over.
+type Count struct { n: int, s: String }
+impl Drop for Count {
+    fn drop(&mut self) {
+        if self.n == 0 { return }
+        let next = Count { n: self.n - 1, s: self.s + "!" }
+        let old = std.mem.replace(self, next)
+        println("{} becomes {}, {}", old.n, self.n, self.s)
+        var quiet = old
+        quiet.n = 0
+    }
+}
+
+// Generic types: `drop` runs for each instance.
+type Bag[T] struct { items: Vec[T], name: String }
+impl[T] Drop for Bag[T] {
+    fn drop(&mut self) { println("bag {}: {}", self.name, self.items.len()) }
+}
+fn bags() {
+    let a = Bag { items: vec[1, 2], name: "ints" }
+    let b = Bag { items: vec[Bag { items: vec[File { fd: 40 }], name: "in" }], name: "out" }
+    let c: Bag[File] = Bag { items: vec[], name: "none" }
+}
+
+// No field needs a drop, and the value has no fields at all.
+type Mark struct {}
+impl Drop for Mark { fn drop(&mut self) { println("mark") } }
+type Empty enum { Yes, No }
+impl Drop for Empty {
+    fn drop(&mut self) {
+        match self { Yes => println("yes")
+            No => println("no") }
+    }
+}
+fn small() {
+    let m = vec[Mark {}, Mark {}]
+    var e = Empty.Yes
+    e = Empty.No
+    let o = Some(Box.new((e, 1)))
+}
+
+// Taken apart next to a value with a `drop`, or only looked at.
+fn looked(o: Option[(File, String)]) -> String {
+    match o {
+        Some((File { fd }, s)) if fd > 50 => s
+        Some((f, s)) => s + "?"
+        None => "none"
+    }
+}
+
+// Swapped, and called in the middle of other work.
+fn swapped() {
+    var a = File { fd: 60 }
+    var b = File { fd: 61 }
+    std.mem.swap(&mut a, &mut b)
+    let c = std.mem.replace(&mut a, File { fd: 62 })
+    println("{} {} {}", a.fd, b.fd, c.fd)
+}
+
+fn text() -> String {
+    let f = File { fd: 70 }
+    "text " + { let g = File { fd: 71 }
+        "of" }
+}
+
+fn main() {
+    shared()
+    unwrapped()
+    Door { n: 1 }.drop()
+    cloned()
+    parts()
+    drop(Count { n: 2, s: "c" })
+    bags()
+    small()
+    println("{}", looked(Some((File { fd: 51 }, "big"))))
+    println("{}", looked(Some((File { fd: 50 }, "small"))))
+    println("{}", looked(None))
+    swapped()
+    println("{}", text())
+}
+
+// expect:
+// 2 handles
+// close 1
+// shared 2
+// alone 2
+// close 2
+// done
+// door 1
+// copy a
+// unlock a
+// copy a'
+// copy a''
+// plain 2
+// unlock a''
+// end of cloned
+// plain 3
+// unlock a'''
+// unlock a'
+// batch of 2
+// close 22
+// close 20
+// close 21
+// close 31
+// close 30
+// close 24
+// 2 becomes 1, c!
+// bag none: 0
+// bag out: 1
+// bag in: 1
+// close 40
+// bag ints: 2
+// yes
+// no
+// mark
+// mark
+// close 51
+// big
+// close 50
+// small?
+// none
+// 62 60 61
+// close 61
+// close 60
+// close 62
+// close 71
+// close 70
+// text of

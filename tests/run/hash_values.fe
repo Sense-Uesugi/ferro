@@ -1,0 +1,135 @@
+// `.hash()`: equal values have equal hashes, the numbers are the same in
+// every run and on every machine, and they spread over a table.
+type Id struct { n: int }
+impl Eq for Id {}
+impl Hash for Id {}
+
+type Key enum { Num(n: int), Text(s: String), Pair(a: int, b: int), Rest }
+impl Eq for Key {}
+impl Hash for Key {}
+
+type Empty struct {}
+impl Hash for Empty {}
+
+type Tree enum { Leaf, Node(left: Box[Tree], value: int, right: Box[Tree]) }
+impl Eq for Tree {}
+impl Hash for Tree {}
+
+fn same[T: Hash](a: &T, b: &T) -> bool { a.hash() == b.hash() }
+
+// The most values in one of the 256 places that the lowest or highest
+// eight bits of the hash choose.
+fn fullest[T: Hash](keys: &Vec[T]) -> int {
+    var low: Vec[int] = vec[]
+    for _ in 0..256 { low.push(0) }
+    var high = low.clone()
+    for k in keys {
+        low[(k.hash() & 255).as_int()] += 1
+        high[(k.hash() >> 56).as_int()] += 1
+    }
+    var most = 0
+    for n in &low { if *n > most { most = *n } }
+    for n in &high { if *n > most { most = *n } }
+    most
+}
+
+// Whether a value in the table has the hash of another one.
+fn repeated[T: Hash](keys: &Vec[T]) -> bool {
+    var seen: Vec[Vec[uint]] = vec[]
+    for _ in 0..1024 { seen.push(vec[]) }
+    for k in keys {
+        let h = k.hash()
+        let place = (h & 1023).as_int()
+        if seen[place].contains(&h) { return true }
+        seen[place].push(h)
+    }
+    false
+}
+
+// About 10 keys share a place, and never more than 30.
+fn check[T: Hash](what: &String, keys: Vec[T]) {
+    println("{}: {} keys, spread: {}, repeated: {}", what, keys.len(), fullest(&keys) <= 30, repeated(&keys))
+}
+
+fn main() {
+    println("-- fixed")
+    println("{} {} {}", 0.hash(), 1.hash(), (-1).hash())
+    println("{} {} {}", 'a'.hash(), true.hash(), ().hash())
+    println("{} {} {}", "".hash(), "a".hash(), "a longer text, of 33 bytes: é ß!".hash())
+    println("{} {}", (1, "a").hash(), vec[1, 2, 3].hash())
+    println("{} {}", Some(1).hash(), Id { n: 1 }.hash())
+    println("{} {}", Key.Rest.hash(), Empty {}.hash())
+
+    println("-- equal")
+    println("{} {}", same(&"ab", &("a" + "b")), same(&vec[1], &{ var v: Vec[int] = vec[]; v.push(1); v }))
+    println("{} {}", same(&5.as_i32(), &5), 5.as_u8().hash() == 5.hash())
+    println("{} {}", Box.new(7).hash() == 7.hash(), Rc.new("s").hash() == "s".hash())
+    println("{} {}", Hash.hash(&Rc.new(7)) == 7.hash(), Hash.hash(&vec[Box.new(1)]) == vec[1].hash())
+    let t = Tree.Node(Box.new(Leaf), 1, Box.new(Tree.Node(Box.new(Leaf), 2, Box.new(Leaf))))
+    println("{} {}", t.hash() == t.clone().hash(), t.hash() == Tree.Leaf.hash())
+
+    println("-- different")
+    println("{} {}", same(&"a", &"a\0"), same(&"", &"\0"))
+    println("{} {}", same(&(vec[1], vec[2, 3]), &(vec[1, 2], vec[3])), same(&("ab", "c"), &("a", "bc")))
+    println("{} {}", same(&(1, 2), &(2, 1)), same(&Key.Num(0), &Key.Rest))
+    println("{} {}", same(&None, &Some(0)), same(&vec[()], &vec[(), ()]))
+    println("{} {}", same(&(1, (1,)), &(2, (2,))), same(&(0, 0), &(0, 1)))
+
+    println("-- spread")
+    check(&"numbers", { var v: Vec[int] = vec[]; for i in 0..2560 { v.push(i) }; v })
+    check(&"multiples", { var v: Vec[int] = vec[]; for i in 0..2560 { v.push(i * 4096) }; v })
+    check(&"negative", { var v: Vec[int] = vec[]; for i in 0..2560 { v.push(-i * 1000003) }; v })
+    check(&"pairs", { var v: Vec[(int, int)] = vec[]; for i in 0..2560 { v.push((i % 50, i / 50)) }; v })
+    check(&"twice", { var v: Vec[(int, int)] = vec[]; for i in 0..2560 { v.push((i, i)) }; v })
+    check(&"structs", { var v: Vec[Id] = vec[]; for i in 0..2560 { v.push(Id { n: i * 8 }) }; v })
+    check(&"variants", { var v: Vec[Key] = vec[]; for i in 0..1280 { v.push(Key.Num(i)); v.push(Key.Pair(i, 0)) }; v })
+    let letters = "abcdefghijklmnopqrstuvwxyz".chars()
+    check(&"words", {
+        var v: Vec[String] = vec[]
+        for i in 0..2560 {
+            var s = "word"
+            s.push(letters[i % 26])
+            s.push(letters[i / 26 % 26])
+            s.push(letters[i / 676])
+            v.push(s)
+        }
+        v
+    })
+    check(&"long texts", {
+        var v: Vec[String] = vec[]
+        var s = ""
+        for _ in 0..2560 { s.push('a'); v.push(s.clone()) }
+        v
+    })
+}
+
+// expect:
+// -- fixed
+// 16294208416658607535 10451216379200822465 16490336266968443936
+// 5718913436695043505 10451216379200822465 16294208416658607535
+// 16294208416658607535 5285254051656680204 8050835693210350159
+// 2960343622861222050 1995895403964253882
+// 10105947146252834613 11729625043022094485
+// 2092789425003139053 16294208416658607535
+// -- equal
+// true true
+// true true
+// true true
+// true true
+// true false
+// -- different
+// false false
+// false false
+// false false
+// false false
+// false false
+// -- spread
+// numbers: 2560 keys, spread: true, repeated: false
+// multiples: 2560 keys, spread: true, repeated: false
+// negative: 2560 keys, spread: true, repeated: false
+// pairs: 2560 keys, spread: true, repeated: false
+// twice: 2560 keys, spread: true, repeated: false
+// structs: 2560 keys, spread: true, repeated: false
+// variants: 2560 keys, spread: true, repeated: false
+// words: 2560 keys, spread: true, repeated: false
+// long texts: 2560 keys, spread: true, repeated: false

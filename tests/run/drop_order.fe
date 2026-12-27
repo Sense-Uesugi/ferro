@@ -1,0 +1,514 @@
+// The order in which values are dropped, as the guide gives it: `+1` is
+// where a value is made, `-1` where its `drop` runs.
+type G struct {
+    n: int
+}
+
+impl Drop for G {
+    fn drop(&mut self) {
+        print("-{} ", self.n)
+    }
+}
+
+// Its own `drop` runs before those of its fields.
+type Two struct {
+    name: String
+    a: G
+    b: G
+}
+
+impl Drop for Two {
+    fn drop(&mut self) {
+        print("{}[", self.name)
+    }
+}
+
+type Shape enum {
+    Pair(a: G, b: G)
+    One(a: G, n: int)
+    Empty
+}
+
+type Loud enum {
+    Full(a: G, n: int)
+    Bare
+}
+
+impl Drop for Loud {
+    fn drop(&mut self) {
+        match self {
+            Full(a, n) => print("full{}{}: ", a.n, n)
+            Bare => print("bare ")
+        }
+    }
+}
+
+type Plain struct {
+    a: G
+    n: int
+    b: G
+}
+
+fn g(n: int) -> G {
+    print("+{} ", n)
+    G { n }
+}
+
+fn say(text: String) {
+    print("{} ", text)
+}
+
+fn id(x: G) -> G {
+    x
+}
+
+fn sink(x: G) {
+    say("sink")
+}
+
+fn look(a: &G, b: &G) -> int {
+    print("look ")
+    a.n + b.n
+}
+
+// Variables in reverse order, an inner block before the outer one.
+fn variables() {
+    let a = g(1)
+    let b = g(2)
+    {
+        let c = g(3)
+        let d = g(4)
+        say("inner")
+    }
+    let a = g(5)
+    say("end")
+}
+
+fn params(a: G, b: G) {
+    let c = g(3)
+    say("body")
+}
+
+// Parameters like variables, after those of the body.
+fn parameters() {
+    params(g(1), g(2))
+    say("back")
+}
+
+// A type's own `drop` first, then its fields in the order of the declaration.
+fn fields() {
+    let t = Two { b: g(2), a: g(1), name: "t" }
+    let v = vec[Two { name: "u", a: g(3), b: g(4) }, Two { name: "v", a: g(5), b: g(6) }]
+    let p = (g(7), Box.new(g(8)), Some(g(9)))
+    say("end")
+}
+
+// Temporaries at the end of the statement, the last one first.
+fn temporaries() {
+    g(1)
+    let _ = g(2)
+    let n = look(&g(3), &g(4))
+    let m = (g(5), g(6)).1.n + g(7).n
+    let x = id(g(8))
+    let _ = x
+    println(".")
+    say("end")
+}
+
+// A variable that is a statement moves.
+fn statement_moves() {
+    let a = g(1)
+    let b = g(2)
+    a
+    sink(b)
+    say("end")
+}
+
+// A block's temporaries go before its variables, and the value stays.
+fn block_values() {
+    let x = {
+        let a = g(1)
+        let b = g(2)
+        id(g(look(&a, &g(3)) + 10))
+    }
+    say("end")
+}
+
+// Temporaries of a condition go before the branch starts.
+fn conditions() {
+    if g(1).n == 1 && g(2).n == 2 {
+        say("then")
+    }
+    var i = 0
+    while g(i).n < 1 {
+        let a = g(10)
+        i += 1
+    }
+    say("end")
+}
+
+// The old value goes once the new one is there.
+fn assignment() {
+    var a = g(1)
+    a = g(2)
+    var t = Plain { a: g(3), n: 0, b: g(4) }
+    t.b = g(5)
+    var v = vec[g(6), g(7)]
+    v[1] = g(8)
+    var b = Box.new(g(9))
+    *b = g(10)
+    a = a
+    say("end")
+}
+
+// A variable that moved has nothing to drop.
+fn assigned_again() {
+    var a = g(1)
+    sink(a)
+    a = g(2)
+    for i in 0..2 {
+        if i == 0 {
+            sink(a)
+        }
+        a = g(i + 3)
+    }
+    say("end")
+}
+
+fn jump() -> int {
+    let a = g(1)
+    for i in 0..5 {
+        let b = g(10)
+        let c = g(11)
+        if i == 0 {
+            continue
+        }
+        break
+    }
+    say("out")
+    return g(2).n
+}
+
+// `break`, `continue` and `return` drop what they leave.
+fn jumps() {
+    let n = jump()
+    say("back")
+}
+
+// `break` with a value takes it along.
+fn loop_values() {
+    let x = loop {
+        let a = g(1)
+        let b = g(2)
+        break b
+    }
+    say("end")
+}
+
+fn early(go_on: bool) -> Option[(G, G, Two)] {
+    let t = (g(1), g(2), Two { name: "t", a: g(3), b: if go_on { g(4) } else { return None } })
+    let (a, b, c) = t
+    Some((b, a, c))
+}
+
+// An early return in the middle of an expression drops what was made for it.
+fn early_return() {
+    let a = early(false)
+    say("then")
+    let b = early(true)
+    say("end")
+}
+
+fn some(n: int) -> Option[G] {
+    if n == 0 { None } else { Some(g(n)) }
+}
+
+fn both(a: int, b: int) -> Option[(G, G)] {
+    Some((some(a)?, some(b)?))
+}
+
+// `?` returns early in the same way.
+fn question_mark() {
+    let a = both(1, 0)
+    say("then")
+    let b = both(3, 4)
+    say("end")
+}
+
+// The parts that no variable takes go when the arm starts.
+fn patterns() {
+    let t = Plain { a: g(1), n: 0, b: g(2) }
+    let Plain { b, .. } = t
+    say("let")
+    match Shape.Pair(g(3), g(4)) {
+        Pair(_, x) => say("arm")
+        One(_, _) => {}
+        Empty => {}
+    }
+    let (x, y) = (g(5), g(6))
+    say("end")
+}
+
+// A pattern that takes nothing leaves the value alone.
+fn patterns_that_look() {
+    let s = Shape.One(g(1), 7)
+    match s {
+        One(_, n) => print("{} ", n)
+        _ => {}
+    }
+    match Shape.One(g(2), 8) {
+        One(_, n) => print("{} ", n)
+        _ => {}
+    }
+    let Plain { n, .. } = Plain { a: g(3), n: 9, b: g(4) }
+    say("end")
+}
+
+// What has its own `drop` goes in one piece, even if a pattern reads a number in it.
+fn whole_parts() {
+    let p = (Loud.Full(g(1), 5), g(2))
+    match p {
+        (Full(_, n), x) => print("{} ", n)
+        (Bare, x) => say("no")
+    }
+    match (Loud.Bare, g(3)) {
+        (Full(_, n), x) => say("no")
+        (Bare, x) => say("yes")
+    }
+    let (Full(_, _) | Bare, x) = (Loud.Full(g(4), 6), g(5))
+    say("end")
+}
+
+// A guard that fails drops nothing.
+fn guards() {
+    let s = Shape.Pair(g(1), g(2))
+    let r = match s {
+        Pair(a, _) if a.n == g(2).n => a
+        Pair(_, b) if b.n == 2 => b
+        Pair(a, b) => b
+        _ => g(3)
+    }
+    say("end")
+}
+
+// The value that is matched lives until the end of the statement.
+fn if_let() {
+    if let Some(x) = Some(g(1)) {
+        say("some")
+    }
+    if let Pair(_, _) = Shape.One(g(2), 0) {
+        say("pair")
+    } else {
+        say("else")
+    }
+    say("end")
+}
+
+// For `while let`, until the end of each time around.
+fn while_let() {
+    var v = vec[g(1), g(2)]
+    while let Some(x) = v.pop() {
+        say("got")
+    }
+    var i = 0
+    while let One(_, n) = (if i == 0 { Shape.One(g(3), 1) } else { Shape.Pair(g(4), g(5)) }) {
+        say("one")
+        i += 1
+    }
+    say("end")
+}
+
+// A `for` loop drops the vector that it made at its end.
+fn for_loops() {
+    for x in &vec[g(1), g(2)] {
+        let a = g(x.n + 10)
+    }
+    say("end")
+}
+
+// What the methods of a vector drop.
+fn vectors() {
+    var v = vec[g(1), g(2), g(3)]
+    v.remove(0)
+    v.push(g(4))
+    v.pop()
+    v.insert(0, g(5))
+    v.swap(0, 1)
+    v.clear()
+    say("clear")
+    v.push(g(6))
+    v = vec[]
+    say("end")
+}
+
+// What the methods of `Option` and `Result` drop.
+fn options() {
+    let a = Some(g(1)).unwrap_or(g(2))
+    let none: Option[G] = None
+    let b = none.unwrap_or(g(3))
+    let r: Result[G, G] = Err(g(4))
+    let c = r.ok()
+    let r: Result[G, G] = Err(g(5))
+    let d = r.err()
+    let r: Result[G, G] = Err(g(6))
+    let e = r.unwrap_or(g(7))
+    let f = Some(g(8)).unwrap()
+    say("end")
+}
+
+// Boxes and `Rc`s drop what they hold.
+fn boxes() {
+    let b = Box.new(g(1))
+    let x = Box.into_inner(Box.new(g(2)))
+    let r = Rc.new(g(3))
+    let s = r.clone()
+    {
+        let t = s
+    }
+    say("one left")
+    match Rc.try_unwrap(r) {
+        Ok(y) => say("mine")
+        Err(_) => say("shared")
+    }
+    let r = Rc.new(g(4))
+    let s = r.clone()
+    let e = Rc.try_unwrap(r)
+    say("end")
+}
+
+// `std.mem` moves values and drops nothing.
+fn memory() {
+    var a = g(1)
+    var b = g(2)
+    std.mem.swap(&mut a, &mut b)
+    let c = std.mem.replace(&mut a, g(3))
+    std.mem.replace(&mut b, g(4))
+    var o = Some(g(5))
+    let p = std.mem.take(&mut o)
+    std.mem.take(&mut o)
+    var v = vec[g(6)]
+    std.mem.take(&mut v)
+    say("end")
+}
+
+// The program keeps track of what may have moved.
+fn maybe_moved() {
+    for i in 0..3 {
+        let a = g(i)
+        let b = g(i + 10)
+        if i == 1 {
+            sink(a)
+        } else if i == 2 {
+            sink(b)
+            continue
+        }
+        say("|")
+    }
+    say("end")
+}
+
+// What `&&` and `||` skip is never made.
+fn short_circuit() {
+    if g(1).n == 0 && g(2).n == 2 || g(3).n == 3 {
+        say("then")
+    }
+    let x = g(4).n == 4 || g(5).n == 5
+    say("end")
+}
+
+// An arm's temporaries and variables go at its end.
+fn match_arms() {
+    let n = match Shape.Pair(g(1), g(2)) {
+        Pair(a, b) => look(&g(3), &a)
+        One(a, _) | Pair(a, _) => 0
+        Empty => 1
+    }
+    say("end")
+}
+
+fn main() {
+    variables()
+    println(".")
+    parameters()
+    println(".")
+    fields()
+    println(".")
+    temporaries()
+    println(".")
+    statement_moves()
+    println(".")
+    block_values()
+    println(".")
+    conditions()
+    println(".")
+    assignment()
+    println(".")
+    assigned_again()
+    println(".")
+    jumps()
+    println(".")
+    loop_values()
+    println(".")
+    early_return()
+    println(".")
+    question_mark()
+    println(".")
+    patterns()
+    println(".")
+    patterns_that_look()
+    println(".")
+    whole_parts()
+    println(".")
+    guards()
+    println(".")
+    if_let()
+    println(".")
+    while_let()
+    println(".")
+    for_loops()
+    println(".")
+    vectors()
+    println(".")
+    options()
+    println(".")
+    boxes()
+    println(".")
+    memory()
+    println(".")
+    maybe_moved()
+    println(".")
+    short_circuit()
+    println(".")
+    match_arms()
+    println(".")
+}
+
+// expect:
+// +1 +2 +3 +4 inner -4 -3 +5 end -5 -2 -1 .
+// +1 +2 +3 body -3 -2 -1 back .
+// +2 +1 +3 +4 +5 +6 +7 +8 +9 end -7 -8 -9 u[-3 -4 v[-5 -6 t[-1 -2 .
+// +1 -1 +2 -2 +3 +4 look -4 -3 +5 +6 +7 -7 -5 -6 +8 .
+// end -8 .
+// +1 +2 -1 sink -2 end .
+// +1 +2 +3 look +14 -3 -2 -1 end -14 .
+// +1 +2 -2 -1 then +0 -0 +10 -10 +1 -1 end .
+// +1 +2 -1 +3 +4 +5 -4 +6 +7 +8 -7 +9 +10 -9 end -10 -6 -8 -3 -5 -2 .
+// +1 sink -1 +2 sink -2 +3 +4 -3 end -4 .
+// +1 +10 +11 -11 -10 +10 +11 -11 -10 out +2 -2 -1 back .
+// +1 +2 -1 end -2 .
+// +1 +2 +3 -3 -2 -1 then +1 +2 +3 +4 end -2 -1 t[-3 -4 .
+// +1 -1 then +3 +4 end -3 -4 .
+// +1 +2 -1 let +3 +4 -3 arm -4 +5 +6 end -6 -5 -2 .
+// +1 7 +2 8 -2 +3 +4 -3 -4 end -1 .
+// +1 +2 full15: -1 5 -2 +3 bare yes -3 +4 +5 full46: -4 end -5 .
+// +1 +2 +2 -2 -1 end -2 .
+// +1 some -1 +2 else -2 end .
+// +1 +2 got -2 got -1 +3 one -3 +4 +5 -4 -5 end .
+// +1 +2 +11 -11 +12 -12 -1 -2 end .
+// +1 +2 +3 -1 +4 -4 +5 -2 -5 -3 clear +6 -6 end .
+// +1 +2 -2 +3 +4 -4 +5 +6 +7 -6 +8 end -8 -7 -5 -3 -1 .
+// +1 +2 +3 one left mine -3 +4 end -4 -2 -1 .
+// +1 +2 +3 +4 -1 +5 +6 -6 end -5 -2 -4 -3 .
+// +0 +10 | -10 -0 +1 +11 sink -1 | -11 +2 +12 sink -12 -2 end .
+// +1 +3 -3 -1 then +4 -4 end .
+// +1 +2 +3 look -3 -2 -1 end .

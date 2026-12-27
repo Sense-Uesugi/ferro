@@ -1,0 +1,51 @@
+// Impls of `Clone` and `Drop` in a wrong form.
+type A struct { x: int }
+type G[T] struct { x: T }
+impl Drop for A { fn drop(&mut self) {} }
+impl[T] Clone for G[T] {} // error: E0241 @ 5
+impl[T] Drop for G[T] { fn drop(self) {} } // error: E0263 @ 6
+impl Drop for int { fn drop(&mut self) {} } // error: E0266 @ 7
+impl Drop for Vec[A] { fn drop(&mut self) {} } // error: E0266 @ 8
+
+// `clone` can be called with the trait's name.
+fn calls[T, U: Clone](a: &G[int], x: &T, y: &U) -> U {
+    let _ = Clone.clone(a)
+    let _ = Clone.clone(x) // error: E0241 @ 13
+    Clone.clone(y)
+}
+
+// Nobody calls `drop`: it would run twice.
+fn drops(a: A) {
+    var b = a
+    Drop.drop(&mut b) // error: E0270 @ 20
+    A.drop(&mut b) // error: E0270 @ 21
+    b.drop() // error: E0270 @ 22
+}
+fn bound[T: Drop](x: T) {} // error: E0270 @ 24
+
+type B struct { n: int }
+impl Drop for B {
+    fn drop(&mut self) {
+        self.drop() // error: E0270 @ 29
+        Self.drop(self) // error: E0270 @ 30
+    }
+}
+
+// A `drop` for some instances only.
+trait Named { fn name(&self) -> String }
+type Stack[T] struct { items: Vec[T] }
+impl[T: Named] Drop for Stack[T] { fn drop(&mut self) {} } // error: E0271 @ 37
+type Pair[T, U] struct { a: T, b: U }
+impl[T] Drop for Pair[T, T] { fn drop(&mut self) {} } // error: E0266 @ 39
+type One[T] struct { a: T }
+impl Drop for One[int] { fn drop(&mut self) {} } // error: E0266 @ 41
+type Sorted[T: Ord + Copy] struct { items: Vec[T] }
+impl[T: Ord + Copy + Hash] Drop for Sorted[T] { fn drop(&mut self) {} } // error: E0271 @ 43
+
+// These cover every instance: `Copy` includes `Clone`.
+type Fine[T: Ord + Copy] struct { items: Vec[T] }
+impl[X: Copy + Ord + Clone] Drop for Fine[X] { fn drop(&mut self) {} }
+type Any[T: Ord] struct { items: Vec[T] }
+impl[T: Ord] Drop for Any[T] { fn drop(&mut self) {} }
+
+fn main() {}

@@ -146,6 +146,7 @@ pub fn pretty_fn(m: &FirModule, f: &FirFn) -> String {
                 let name = match callee {
                     Callee::Fn(i, _) => m.fns[*i].name.clone(),
                     Callee::Value(p) => format!("({})", place(p)),
+                    Callee::Op(op, ty) => format!("{op:?}[{}]", m.tcx.display(*ty)),
                     Callee::Print {
                         pieces,
                         newline,
@@ -158,6 +159,7 @@ pub fn pretty_fn(m: &FirModule, f: &FirFn) -> String {
                         };
                         format!("{kind}[{} pieces]", pieces.len())
                     }
+                    Callee::Format { pieces } => format!("format[{} pieces]", pieces.len()),
                     Callee::Panic { message } => format!("panic[{message:?}]"),
                     Callee::MemSwap => "std.mem.swap".to_string(),
                     Callee::MemReplace => "std.mem.replace".to_string(),
