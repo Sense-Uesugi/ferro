@@ -217,15 +217,10 @@ impl<'a> FnLowerer<'a> {
     /// at the end of the innermost variable scope. The alternatives of an
     /// or-pattern share their locals.
     fn local_for(&mut self, id: LocalId) -> Place {
-        if let Some(&local) = self.local_map.get(&id) {
-            return Place::local(local);
+        if let Some(place) = self.local_map.get(&id) {
+            return place.clone();
         }
-        let info = self.t.local(id);
-        let name = self.interner.get(info.name).to_string();
-        let local = self.new_local(info.ty, Some(name));
-        self.local_map.insert(id, local);
-        self.register(local, ScopeKind::Vars);
-        Place::local(local)
+        self.variable(id)
     }
 
     pub(super) fn place_ty(&self, place: &Place) -> Ty {

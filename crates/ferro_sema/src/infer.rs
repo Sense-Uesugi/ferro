@@ -391,6 +391,7 @@ impl Checker<'_> {
                 return true;
             }
             TyKind::Tuple(a) => matches!(b, TyKind::Tuple(b) if a.len() == b.len()),
+            TyKind::Env(a) => matches!(b, TyKind::Env(b) if a.len() == b.len()),
             TyKind::Ref(a, _) => matches!(b, TyKind::Ref(b, _) if a == b),
             TyKind::Box(_) => matches!(b, TyKind::Box(_)),
             TyKind::Vec(_) => matches!(b, TyKind::Vec(_)),

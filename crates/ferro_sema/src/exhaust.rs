@@ -155,6 +155,7 @@ impl Cx<'_> {
             | TyKind::Param(_)
             | TyKind::Fn { .. }
             | TyKind::FnRef { .. }
+            | TyKind::Env(_)
             | TyKind::Error => {
                 vec![Ctor::Opaque]
             }

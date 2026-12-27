@@ -108,7 +108,8 @@ fn rvalue_effects(rv: &Rvalue, out: &mut Vec<Effect>) {
         | Rvalue::Unary(_, a)
         | Rvalue::Cast(a, _)
         | Rvalue::BoxNew(a)
-        | Rvalue::BoxInner(a) => operand_effect(a, out),
+        | Rvalue::BoxInner(a)
+        | Rvalue::Closure { env: a, .. } => operand_effect(a, out),
         Rvalue::Binary(_, a, b) => {
             operand_effect(a, out);
             operand_effect(b, out);

@@ -81,7 +81,11 @@ impl Checker<'_> {
         };
         let (params, ret, changed) = self.check_body(e, c, wanted.as_ref(), silent);
         let info = &self.t.closures[&e];
-        let (mutable, borrowed) = (info.mutable, info.mode == ClosureMode::Borrow);
+        let mutable = info.mutable;
+        let borrowed = match info.mode {
+            ClosureMode::Borrow | ClosureMode::Once => true,
+            ClosureMode::Own => false,
+        };
         if params.contains(&Ty::ERROR) || ret == Ty::ERROR {
             return Ty::ERROR;
         }
@@ -441,27 +445,6 @@ impl Checker<'_> {
                 )),
         );
     }
-
-    // ----- not supported yet ---------------------------------------------
-
-    /// Rejects every closure: how it owns or borrows its captures isn't
-    /// checked yet, and it can't be compiled. A program that has another
-    /// error is rejected for that.
-    pub(crate) fn reject_closures(&mut self) {
-        if self.diags.has_errors() {
-            return;
-        }
-        let mut found: Vec<ExprId> = self.t.closures.keys().copied().collect();
-        found.retain(|e| self.t.closures[e].depth == 1);
-        found.sort();
-        for e in found {
-            self.err(
-                Diagnostic::error("E0207", "closures are not supported yet")
-                    .primary(self.span(e), "this closure can't be compiled")
-                    .hint("use a named function: its name is a value, as in `apply(double, 4)`"),
-            );
-        }
-    }
 }
 
 #[cfg(test)]
@@ -483,8 +466,7 @@ fn set(x: &mut int) {}
 ";
 
     /// For each closure in the body of `f`, in the order of the source: its
-    /// type, how it holds its captures, and the captures. The only errors
-    /// must be about closures that aren't supported.
+    /// type, how it holds its captures, and the captures.
     fn closures(body: &str) -> Vec<String> {
         let src = format!(
             "{DECLS}fn f(r: &P, m: &mut P, g: &fn(), h: &mut fn(), q: P) {{ var n = 1\n var p = q\n let k = 2\n{body} }}\nfn main() {{}}"
@@ -495,9 +477,8 @@ fn set(x: &mut int) {}
         let m = parse(&file, &mut interner, &mut diags);
         assert!(!diags.has_errors(), "parse errors in:\n{src}");
         let t = check(&m, &interner, &mut diags);
-        for d in diags.iter() {
-            assert_eq!(d.code, "E0207", "{}\n{body}", d.message);
-        }
+        let errors: Vec<_> = diags.iter().map(|d| &d.message).collect();
+        assert!(errors.is_empty(), "{errors:?}\n{body}");
         let mut found: Vec<_> = t.closures.iter().collect();
         found.sort_by_key(|(e, _)| m.expr(**e).span.lo);
         found
@@ -650,10 +631,10 @@ fn set(x: &mut int) {}
             closures("run(fn() { run(fn() { p.look(); }) })"),
             ["&fn() Borrow: Ref p", "&fn() Borrow: Ref p"]
         );
-        // The inner one changes a number that it owns, not the outer one's.
+        // The inner one changes a number that it owns, not the one outside.
         assert_eq!(
-            closures("run(fn() { let c = fn() { n += 1 } })"),
-            ["&fn() Borrow: Copy n", "mut fn() Own mutable: Move n"]
+            closures("run(fn() { var m = n\n let c = fn() { m += 1 } })"),
+            ["&fn() Borrow: Copy n", "mut fn() Own mutable: Move m"]
         );
         assert_eq!(
             closures("let c = fn(a: int) => fn(b: int) => a + b + k"),

@@ -34,7 +34,7 @@
 //! `ferro_borrowck` removes those, and guards the uncertain ones with
 //! flags.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use ferro_diag::Span;
 use ferro_sema::{Builtin, CallRes, Coercion, FnId, LocalId, MethodRes, Res, Tables};
@@ -42,7 +42,9 @@ use ferro_syntax::ast::{self, ExprId, ExprKind, Module, ReceiverKind};
 use ferro_syntax::{Interner, Symbol};
 
 use crate::fir::*;
+use closure::Closures;
 
+mod closure;
 mod for_loop;
 mod option;
 mod pat;
@@ -52,13 +54,20 @@ mod vec;
 
 pub fn lower_module(m: &Module, t: &Tables, interner: &Interner) -> FirModule {
     let mut tcx = t.tcx.clone();
-    let fns = (0..t.fns.len())
+    let mut closures = Closures::new(t);
+    let mut fns: Vec<FirFn> = (0..t.fns.len())
         .map(|i| {
             let id = FnId(i as u32);
             let decl = t.fn_info(id).source.decl(m);
-            FnLowerer::new(m, t, &mut tcx, interner, id).lower(decl)
+            FnLowerer::new(m, t, &mut tcx, &mut closures, interner, id).lower(decl)
         })
         .collect();
+    let mut n = 0;
+    while let Some((e, id)) = closures.get(n) {
+        let l = FnLowerer::new(m, t, &mut tcx, &mut closures, interner, id);
+        fns.push(l.lower_closure_body(e, n));
+        n += 1;
+    }
     let main = t.main_fn.expect("lowering requires a checked `main`").0 as usize;
     FirModule { fns, main, tcx }
 }
@@ -100,12 +109,19 @@ struct FnLowerer<'a> {
     t: &'a Tables,
     /// The types of `t`, and those that lowering makes itself.
     tcx: &'a mut TyCtx,
+    closures: &'a mut Closures,
     interner: &'a Interner,
+    /// The function that is lowered, or that the closure is in.
     id: FnId,
     locals: Vec<LocalDecl>,
     blocks: Vec<BasicBlock>,
     cur: BlockId,
-    local_map: HashMap<LocalId, Local>,
+    /// Where each variable is: a local, or for a capture of the closure, a
+    /// place in its environment.
+    local_map: HashMap<LocalId, Place>,
+    /// The variables that some closure takes. One that is Copy is taken
+    /// because the closure changes it.
+    taken: HashSet<Local>,
     loops: Vec<LoopFrame>,
     scopes: Vec<DropScope>,
 }
@@ -119,6 +135,7 @@ impl<'a> FnLowerer<'a> {
         m: &'a Module,
         t: &'a Tables,
         tcx: &'a mut TyCtx,
+        closures: &'a mut Closures,
         interner: &'a Interner,
         id: FnId,
     ) -> Self {
@@ -126,12 +143,14 @@ impl<'a> FnLowerer<'a> {
             m,
             t,
             tcx,
+            closures,
             interner,
             id,
             locals: vec![],
             blocks: vec![],
             cur: BlockId(0),
             local_map: HashMap::new(),
+            taken: HashSet::new(),
             loops: vec![],
             scopes: vec![],
         }
@@ -145,22 +164,19 @@ impl<'a> FnLowerer<'a> {
         });
         self.push_scope(ScopeKind::Vars);
         for &p in &info.params {
-            let l = self.t.local(p);
-            let local = self.new_local(l.ty, Some(self.interner.get(l.name).to_string()));
-            self.local_map.insert(p, local);
-            self.register(local, ScopeKind::Vars);
+            self.variable(p);
         }
         self.cur = self.new_block();
         self.lower_block_into(&return_place(), &decl.body);
         self.pop_scope(decl.body.span);
         self.terminate(Terminator::Return);
-        let base = self.interner.get(info.name).to_string();
-        let (name, symbol) = match info.owner.and_then(|t| self.tcx.adt_of(t)) {
-            Some((adt, def)) => (format!("{}.{base}", def.name), format!("m{}_{base}", adt.0)),
-            None => (base.clone(), format!("f_{base}")),
+        let base = self.interner.get(info.name);
+        let symbol = match info.owner.and_then(|t| self.tcx.adt_of(t)) {
+            Some((adt, _)) => format!("m{}_{base}", adt.0),
+            None => format!("f_{base}"),
         };
         FirFn {
-            name,
+            name: self.fn_name(self.id),
             symbol,
             generics: info.generics.clone(),
             type_args: vec![],
@@ -171,7 +187,32 @@ impl<'a> FnLowerer<'a> {
         }
     }
 
+    /// The name of a function of the program: `area`, or `Rect.area`.
+    fn fn_name(&self, id: FnId) -> String {
+        let info = self.t.fn_info(id);
+        let base = self.interner.get(info.name);
+        match info.owner.and_then(|t| self.tcx.adt_of(t)) {
+            Some((_, def)) => format!("{}.{base}", def.name),
+            None => base.to_string(),
+        }
+    }
+
     // ----- builders ------------------------------------------------------
+
+    /// A new local for the variable `id`, dropped at the end of the
+    /// innermost variable scope.
+    fn variable(&mut self, id: LocalId) -> Place {
+        let info = self.t.local(id);
+        let name = self.interner.get(info.name).to_string();
+        let local = self.new_local(info.ty, Some(name));
+        self.register(local, ScopeKind::Vars);
+        if self.closures.takes(id) {
+            self.taken.insert(local);
+        }
+        let place = Place::local(local);
+        self.local_map.insert(id, place.clone());
+        place
+    }
 
     fn new_local(&mut self, ty: Ty, name: Option<String>) -> Local {
         self.locals.push(LocalDecl { ty, name });
@@ -366,7 +407,7 @@ impl<'a> FnLowerer<'a> {
         }
         match &self.m.expr(e).kind {
             ExprKind::Name(_) => match self.t.res.get(&e) {
-                Some(Res::Local(id)) => Place::local(self.local_map[id]),
+                Some(Res::Local(id)) => self.local_map[id].clone(),
                 other => panic!("name expression {e:?} does not resolve to a local: {other:?}"),
             },
             ExprKind::TupleField(base, index, _) => {
@@ -478,9 +519,11 @@ impl<'a> FnLowerer<'a> {
     }
 
     /// True if `place` is part of a local that can be moved: one whose
-    /// type isn't Copy (`s`, `c.name`, `c.age`).
+    /// type isn't Copy (`s`, `c.name`, `c.age`), or a number that a closure
+    /// takes.
     fn in_movable_local(&self, place: &Place) -> bool {
         !self.tcx.is_copy(self.locals[place.local.0 as usize].ty)
+            || self.taken.contains(&place.local)
     }
 
     /// Like `operand`, but a place in a local that can be moved is read
@@ -898,10 +941,8 @@ impl<'a> FnLowerer<'a> {
                 self.diverge(Terminator::Return);
             }
             ExprKind::Str(text) => self.assign(dest, Rvalue::Str(text.clone()), span),
-            ExprKind::TypeArgs(..)
-            | ExprKind::Type(_)
-            | ExprKind::Closure { .. }
-            | ExprKind::Error => {
+            ExprKind::Closure(_) => self.lower_closure(dest, e, span),
+            ExprKind::TypeArgs(..) | ExprKind::Type(_) | ExprKind::Error => {
                 panic!(
                     "unexpected expression in lowering at {span:?}; type checking should have rejected it"
                 )

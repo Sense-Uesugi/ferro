@@ -16,7 +16,8 @@ pub struct BlockId(pub u32);
 /// One step from a value to a part of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Proj {
-    /// The n-th field of a tuple or struct (in declaration order).
+    /// The n-th field of a tuple or struct (in declaration order), or the
+    /// n-th capture of an environment.
     Field(u32),
     /// The value a reference points to, or the contents of a box or an
     /// `Rc`.
@@ -113,7 +114,8 @@ pub enum Rvalue {
     Unary(UnOp, Operand),
     /// A primitive conversion (`x.as_T()`) to the given type.
     Cast(Operand, Ty),
-    /// Builds a value of type `ty` (a tuple or struct) from its fields, in
+    /// Builds a value of type `ty` (a tuple, a struct or an environment)
+    /// from its fields, in
     /// declaration order.
     Aggregate(Ty, Vec<Operand>),
     /// Builds variant `variant` of the enum `ty` from the variant's fields,
@@ -130,6 +132,18 @@ pub enum Rvalue {
     FnValue {
         func: usize,
         args: Vec<Ty>,
+        ty: Ty,
+    },
+    /// A closure as a value of type `ty`: `func` is the function with its
+    /// body, and `args` its type arguments. `env` is what it captured, an
+    /// `Env`: a reference to it for a borrowed function, and the
+    /// environment itself, which moves to the heap, for an owned one. It is
+    /// the first argument of `func`, by reference. A closure that captures
+    /// nothing is a `FnValue`.
+    Closure {
+        func: usize,
+        args: Vec<Ty>,
+        env: Operand,
         ty: Ty,
     },
     /// The index of the variant an enum place holds, as a `u32`.
@@ -152,11 +166,36 @@ pub enum Rvalue {
 }
 
 impl Rvalue {
-    /// The function of the program that becomes a value, and its type
-    /// arguments. It is asked for like one that is called.
+    /// The function of the program or the closure that becomes a value, and
+    /// its type arguments. It is asked for like one that is called.
     pub fn function(&self) -> Option<(usize, &[Ty])> {
         match self {
-            Rvalue::FnValue { func, args, .. } => Some((*func, args)),
+            Rvalue::FnValue { func, args, .. } | Rvalue::Closure { func, args, .. } => {
+                Some((*func, args))
+            }
+            Rvalue::Use(_)
+            | Rvalue::Binary(..)
+            | Rvalue::Unary(..)
+            | Rvalue::Cast(..)
+            | Rvalue::Aggregate(..)
+            | Rvalue::Variant(..)
+            | Rvalue::Ref(..)
+            | Rvalue::FnRef(..)
+            | Rvalue::Discriminant(_)
+            | Rvalue::Clone(_)
+            | Rvalue::BoxNew(_)
+            | Rvalue::BoxInner(_)
+            | Rvalue::Str(_)
+            | Rvalue::Vec(..) => None,
+        }
+    }
+
+    /// `function`, to change it.
+    pub fn function_mut(&mut self) -> Option<(&mut usize, &mut Vec<Ty>)> {
+        match self {
+            Rvalue::FnValue { func, args, .. } | Rvalue::Closure { func, args, .. } => {
+                Some((func, args))
+            }
             Rvalue::Use(_)
             | Rvalue::Binary(..)
             | Rvalue::Unary(..)
@@ -337,12 +376,13 @@ pub struct LocalDecl {
 
 #[derive(Clone, Debug)]
 pub struct FirFn {
-    /// The name for humans: `area`, or `Rect.area` for a method.
+    /// The name for humans: `area`, `Rect.area` for a method, or
+    /// `area.closure` for a closure in `area`.
     pub name: String,
     /// A name for the function that is unique in the program and a valid C
     /// identifier: `f_area` for a free function, `m0_area` for a method of
-    /// the first user-defined type, `g0_first` for the first instance of a
-    /// generic function.
+    /// the first user-defined type, `c0_area` for the first closure, `g0_first`
+    /// for the first instance of a generic function.
     pub symbol: String,
     /// The type parameters that the types below may mention. None are
     /// left after `mono::specialize`.
@@ -369,6 +409,15 @@ impl FirFn {
         })
     }
 
+    /// Whether this is the body of a closure that is called through its
+    /// value: its first parameter is a reference to the environment, which
+    /// a caller doesn't know the type of.
+    pub fn takes_env(&self, tcx: &TyCtx) -> bool {
+        let first = self.locals[1..=self.param_count].first();
+        let env = first.and_then(|l| tcx.pointee(l.ty));
+        env.is_some_and(|(ty, _)| matches!(tcx.kind(ty), TyKind::Env(_)))
+    }
+
     /// The name with the type arguments of an instance: `first[String]`.
     pub fn full_name(&self, tcx: &TyCtx) -> String {
         if self.type_args.is_empty() {
@@ -391,7 +440,9 @@ pub fn project_ty(tcx: &TyCtx, ty: Ty, p: Proj) -> Option<Ty> {
     match (tcx.kind(ty), p) {
         // `*panic("..")`: there is never a value to take a part of.
         (TyKind::Never, _) => Some(ty),
-        (TyKind::Tuple(elems), Proj::Field(i)) => elems.get(i as usize).copied(),
+        (TyKind::Tuple(elems) | TyKind::Env(elems), Proj::Field(i)) => {
+            elems.get(i as usize).copied()
+        }
         (TyKind::Adt(id), Proj::Field(i)) => tcx.adt(*id).fields().get(i as usize).map(|f| f.ty),
         (TyKind::Ref(_, inner) | TyKind::Box(inner) | TyKind::Rc(inner), Proj::Deref) => {
             Some(*inner)
@@ -405,10 +456,11 @@ pub fn project_ty(tcx: &TyCtx, ty: Ty, p: Proj) -> Option<Ty> {
     }
 }
 
-/// The field types of a tuple or struct, in declaration order.
+/// The field types of a tuple, a struct or an environment, in declaration
+/// order.
 pub fn field_tys(tcx: &TyCtx, ty: Ty) -> Option<Vec<Ty>> {
     match tcx.kind(ty) {
-        TyKind::Tuple(elems) => Some(elems.clone()),
+        TyKind::Tuple(elems) | TyKind::Env(elems) => Some(elems.clone()),
         TyKind::Adt(id) if !tcx.adt(*id).is_enum() => {
             Some(tcx.adt(*id).fields().iter().map(|f| f.ty).collect())
         }

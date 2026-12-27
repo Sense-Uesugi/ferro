@@ -71,7 +71,6 @@ pub fn check_with(
     {
         cx.err(d);
     }
-    cx.reject_closures();
     cx.t
 }
 

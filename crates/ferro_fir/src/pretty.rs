@@ -48,6 +48,10 @@ fn rvalue(m: &FirModule, rv: &Rvalue) -> String {
         Rvalue::FnValue { func, ty, .. } => {
             format!("{} as {}", m.fns[*func].name, m.tcx.display(*ty))
         }
+        Rvalue::Closure { func, env, ty, .. } => {
+            let (name, ty) = (&m.fns[*func].name, m.tcx.display(*ty));
+            format!("{name} with {} as {ty}", operand(env))
+        }
         Rvalue::Aggregate(ty, ops) => {
             let ops: Vec<String> = ops.iter().map(operand).collect();
             format!("{} {{ {} }}", m.tcx.display(*ty), ops.join(", "))
@@ -217,6 +221,123 @@ fn add(_1: i64, _2: i64) -> i64 {
     _3 = _4 + _2
     _5 = _3
     _0 = _5 * 2
+    return
+}
+";
+        assert_eq!(got, expected);
+    }
+
+    /// The functions of `src` from `first` on.
+    fn all_pretty(src: &str, first: usize) -> String {
+        let m = lower(src);
+        let fns: Vec<String> = m.fns[first..].iter().map(|f| pretty_fn(&m, f)).collect();
+        fns.join("\n")
+    }
+
+    #[test]
+    fn closures_that_borrow() {
+        let got = all_pretty(
+            "fn run(f: &mut fn(int)) {}\nfn main() { var n = 1\n let k = 2\n let s = \"\"\n run(fn(x) { n += x + k + s.len() }) }",
+            1,
+        );
+        let expected = "\
+fn main() -> () {
+    let _1: i64 // n
+    let _2: i64 // k
+    let _3: String // s
+    let _4: &mut fn(i64)
+    let _5: i64
+    let _6: &String
+    let _7: &mut i64
+    let _8: captures(i64, &String, &mut i64)
+    let _9: &mut captures(i64, &String, &mut i64)
+  bb0:
+    _1 = 1
+    _2 = 2
+    _3 = \"\"
+    _5 = _2
+    _6 = &_3
+    _7 = &mut _1
+    _8 = captures(i64, &String, &mut i64) { _5, _6, _7 }
+    _9 = &mut _8
+    _4 = main.closure with _9 as &mut fn(i64)
+    _0 = run(_4) -> bb1
+  bb1:
+    drop _3
+    return
+}
+
+fn main.closure(_1: &mut captures(i64, &String, &mut i64), _2: i64) -> () {
+    let _3: i64
+    let _4: i64
+    let _5: i64
+    let _6: i64
+    let _7: &String
+  bb0:
+    _5 = _2
+    _4 = _5 + (*_1).0
+    _7 = &(*(*_1).1)
+    _6 = String.len(_7) -> bb1
+  bb1:
+    _3 = _4 + _6
+    (*(*_1).2) = (*(*_1).2) + _3
+    _0 = ()
+    return
+}
+";
+        assert_eq!(got, expected);
+    }
+
+    #[test]
+    fn closures_that_own() {
+        let got = all_pretty(
+            "fn f(s: String) -> mut fn() -> int { var n = 0\n fn() { n += s.len()\n n } }\nfn main() { let g = fn(x: int) => x }",
+            0,
+        );
+        let expected = "\
+fn f(_1: String) -> mut fn() -> i64 {
+    let _2: i64 // n
+    let _3: String
+    let _4: i64
+    let _5: captures(String, i64)
+  bb0:
+    _2 = 0
+    _3 = move _1
+    _4 = move _2
+    _5 = captures(String, i64) { move _3, _4 }
+    _0 = f.closure with move _5 as mut fn() -> i64
+    drop _5
+    drop _3
+    drop _1
+    return
+}
+
+fn main() -> () {
+    let _1: fn(i64) -> i64 // g
+  bb0:
+    _1 = main.closure as fn(i64) -> i64
+    _0 = ()
+    drop _1
+    return
+}
+
+fn f.closure(_1: &mut captures(String, i64)) -> i64 {
+    let _2: ()
+    let _3: i64
+    let _4: &String
+  bb0:
+    _4 = &(*_1).0
+    _3 = String.len(_4) -> bb1
+  bb1:
+    (*_1).1 = (*_1).1 + _3
+    _2 = ()
+    _0 = (*_1).1
+    return
+}
+
+fn main.closure(_1: i64) -> i64 {
+  bb0:
+    _0 = _1
     return
 }
 ";

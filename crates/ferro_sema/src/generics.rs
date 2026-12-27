@@ -411,7 +411,8 @@ impl Checker<'_> {
                 | TyKind::Adt(_)
                 | TyKind::Box(_)
                 | TyKind::Vec(_)
-                | TyKind::Rc(_) => {}
+                | TyKind::Rc(_)
+                | TyKind::Env(_) => {}
             }
             let parts = self.t.tcx.parts(kind).iter();
             todo.extend(parts.map(|&t| (t, parts_in_sig)));

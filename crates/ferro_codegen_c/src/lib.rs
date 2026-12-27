@@ -10,8 +10,8 @@ mod types;
 
 use ferro_sema::BuiltinEnum;
 use types::{
-    GenTypes, box_inner_fn, box_new_fn, c_type, clone_value, drop_fn, empty_value, empty_vec,
-    field_name, fn_value, int_c_type, variant_field_name, vec_fn, write_value,
+    GenTypes, box_inner_fn, box_new_fn, c_type, clone_value, closure_value, drop_fn, empty_value,
+    empty_vec, field_name, fn_value, int_c_type, variant_field_name, vec_fn, write_value,
 };
 
 pub struct CodegenOptions {
@@ -37,6 +37,7 @@ pub fn generate(m: &FirModule, file: &SourceFile, opts: &CodegenOptions) -> Stri
     types::emit_helper_prototypes(m, &types, &mut out);
     out.push('\n');
     types::emit_helpers(m, &types, &mut out);
+    types::emit_env_fns(m, &mut out);
     types::emit_value_fns(m, &mut out);
     for f in &m.fns {
         FnGen {
@@ -128,9 +129,15 @@ fn float_const(ft: FloatTy, v: f64) -> String {
     }
 }
 
+/// The body of a closure takes its environment as a `void *`, as whoever
+/// calls it through a function value passes it. C doesn't allow calling it
+/// as if it took one, if it had another type.
 fn signature(m: &FirModule, f: &FirFn) -> String {
     let params: Vec<String> = (1..=f.param_count)
-        .map(|i| format!("{} _{i}", c_type(m, f.locals[i].ty)))
+        .map(|i| match i {
+            1 if f.takes_env(&m.tcx) => "void *env".to_string(),
+            _ => format!("{} _{i}", c_type(m, f.locals[i].ty)),
+        })
         .collect();
     let params = if params.is_empty() {
         "void".to_string()
@@ -184,6 +191,10 @@ impl FnGen<'_> {
             let _ = writeln!(self.out, "/* {name} */");
         }
         let _ = writeln!(self.out, "{} {{", signature(self.m, self.f));
+        if self.f.takes_env(&self.m.tcx) {
+            let ty = c_type(self.m, self.f.locals[1].ty);
+            let _ = writeln!(self.out, "    {ty} _1 = env;");
+        }
         for (i, l) in self.f.locals.iter().enumerate() {
             if i >= 1 && i <= self.f.param_count {
                 continue;
@@ -333,6 +344,10 @@ impl FnGen<'_> {
                 format!("(({}){{ {f}.call, {f}.env }})", c_type(self.m, ty))
             }
             Rvalue::FnValue { func, ty, .. } => fn_value(self.m, &self.m.fns[*func], *ty),
+            Rvalue::Closure { func, env, ty, .. } => {
+                let f = &self.m.fns[*func];
+                closure_value(self.m, f, &self.operand(env), self.ty(env), *ty)
+            }
             Rvalue::Aggregate(ty, ops) => {
                 // A compound literal evaluates every operand before the
                 // assignment, so `t = (t.1, t.0)` works.

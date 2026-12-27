@@ -288,27 +288,16 @@ impl Validator<'_> {
                     })
             }
             Rvalue::FnValue { func, args, ty } => {
-                let Some(g) = self.m.fns.get(*func) else {
-                    return Err(format!("value of missing function #{func}"));
-                };
-                self.type_args(g, args)?;
-                let Some(f) = self.m.tcx.fn_ty(*ty) else {
-                    return Err(format!("`{}` as a `{}`", g.name, self.ty_name(*ty)));
-                };
-                let params = &g.locals[1..=g.param_count];
-                let fits = f.params.len() == params.len()
-                    && f.params
-                        .iter()
-                        .zip(params)
-                        .all(|(p, l)| *p == self.subst(l.ty, g, args))
-                    && f.ret == self.subst(g.ret_ty, g, args);
-                if !fits {
-                    return Err(format!(
-                        "`{}` as a `{}`, which has another signature",
-                        g.name,
-                        self.ty_name(*ty)
-                    ));
-                }
+                self.fn_value(*func, args, *ty, None)?;
+                Ok(*ty)
+            }
+            Rvalue::Closure {
+                func,
+                args,
+                env,
+                ty,
+            } => {
+                self.fn_value(*func, args, *ty, Some(self.operand_ty(env)?))?;
                 Ok(*ty)
             }
             Rvalue::Aggregate(ty, ops) => {
@@ -608,6 +597,68 @@ impl Validator<'_> {
         Ok(())
     }
 
+    /// The function `func` as a value of type `ty`, with an environment of
+    /// type `env` for a closure that has one. The body of such a closure
+    /// takes a reference to it first, and nothing else can call that.
+    fn fn_value(&self, func: usize, args: &[Ty], ty: Ty, env: Option<Ty>) -> Result<(), String> {
+        let tcx = &self.m.tcx;
+        let Some(g) = self.m.fns.get(func) else {
+            return Err(format!("value of missing function #{func}"));
+        };
+        self.type_args(g, args)?;
+        let Some(f) = tcx.fn_ty(ty) else {
+            return Err(format!("`{}` as a `{}`", g.name, self.ty_name(ty)));
+        };
+        let mut params = g.locals[1..=g.param_count].iter();
+        let env_param = params
+            .as_slice()
+            .first()
+            .filter(|_| g.takes_env(tcx))
+            .map(|l| self.subst(l.ty, g, args));
+        if env_param.is_some() {
+            params.next();
+        }
+        let env_fits = match (env, env_param) {
+            (None, None) => true,
+            (Some(env), Some(param)) => {
+                let (inner, mutable) = tcx.pointee(param).expect("a reference");
+                let fits = if f.borrowed {
+                    env == param
+                } else {
+                    env == inner
+                };
+                fits && (f.mutable || !mutable)
+            }
+            (Some(_), None) | (None, Some(_)) => false,
+        };
+        if !env_fits {
+            let name = |ty: Option<Ty>, none: &str| {
+                ty.map_or(none.into(), |ty| format!("`{}`", self.ty_name(ty)))
+            };
+            return Err(format!(
+                "`{}` as a `{}` with {} environment, but it takes {}",
+                g.name,
+                self.ty_name(ty),
+                name(env, "no"),
+                name(env_param, "none")
+            ));
+        }
+        let fits = f.params.len() == params.len()
+            && f.params
+                .iter()
+                .zip(params)
+                .all(|(p, l)| *p == self.subst(l.ty, g, args))
+            && f.ret == self.subst(g.ret_ty, g, args);
+        if !fits {
+            return Err(format!(
+                "`{}` as a `{}`, which has another signature",
+                g.name,
+                self.ty_name(ty)
+            ));
+        }
+        Ok(())
+    }
+
     /// The destination of a call that returns a `ret`.
     fn expect_dest(&self, dest_ty: Ty, ret: Ty) -> Result<(), String> {
         if dest_ty == Ty::NEVER || dest_ty == ret || self.m.tcx.same_fn(ret, dest_ty) {
@@ -756,6 +807,12 @@ impl Validator<'_> {
                             ));
                         }
                         self.type_args(g, type_args)?;
+                        if g.takes_env(&self.m.tcx) {
+                            return Err(format!(
+                                "call to `{}`, a closure, without its value",
+                                g.name
+                            ));
+                        }
                         for (k, a) in args.iter().enumerate() {
                             let what = format!("argument {k} to `{}`", g.name);
                             let param_ty = self.subst(g.locals[k + 1].ty, g, type_args);
@@ -1084,6 +1141,77 @@ mod tests {
         assert_eq!(
             error(assign(1, Rvalue::Clone(l(2)))),
             "clone of a `fn(i64) -> i64`"
+        );
+    }
+
+    #[test]
+    fn checks_closures() {
+        // `main` with the environment `_6` and the references `_7` and `_8`
+        // to it, `reads(&env, i64) -> i64` with index 2 and `changes(&mut
+        // env, i64) -> i64` with index 3.
+        let (mut m, [f, mf, rf, rmf]) = functions();
+        let env = m.tcx.intern(TyKind::Env(vec![Ty::STRING]));
+        let shared = m.tcx.intern(TyKind::Ref(false, env));
+        let unshared = m.tcx.intern(TyKind::Ref(true, env));
+        for ty in [env, shared, unshared] {
+            m.fns[0].locals.push(LocalDecl { ty, name: None });
+        }
+        for (name, ty) in [("reads", shared), ("changes", unshared)] {
+            let mut g = m.fns[1].clone();
+            g.name = name.into();
+            g.param_count = 2;
+            g.locals.insert(1, LocalDecl { ty, name: None });
+            m.fns.push(g);
+        }
+        let l = |i| Place::local(Local(i));
+        let value = |func, env: Operand, ty| Rvalue::Closure {
+            func,
+            args: vec![],
+            env,
+            ty,
+        };
+        let mut check = |s: Statement| {
+            m.fns[0].blocks[0].stmts = vec![s];
+            let e = validate(&m).map_err(|e| {
+                e.strip_prefix("invalid FIR in `main`: bb0: ")
+                    .unwrap()
+                    .to_string()
+            });
+            e.err().unwrap_or_default()
+        };
+        // An owned closure takes the environment, a borrowed one a
+        // reference to it.
+        for (func, env, to, ty) in [
+            (2, Operand::Move(l(6)), 2, f),
+            (2, Operand::Move(l(6)), 3, mf),
+            (3, Operand::Move(l(6)), 3, mf),
+            (2, Operand::Copy(l(7)), 4, rf),
+            (2, Operand::Copy(l(7)), 5, rmf),
+            (3, Operand::Copy(l(8)), 5, rmf),
+        ] {
+            assert_eq!(check(assign(to, value(func, env, ty))), "");
+        }
+        // One that changes what it captured is no `fn`.
+        assert_eq!(
+            check(assign(2, value(3, Operand::Move(l(6)), f))),
+            "`changes` as a `fn(i64) -> i64` with `captures(String)` environment, but it takes `&mut captures(String)`"
+        );
+        assert_eq!(
+            check(assign(4, value(2, Operand::Move(l(6)), rf))),
+            "`reads` as a `&fn(i64) -> i64` with `captures(String)` environment, but it takes `&captures(String)`"
+        );
+        assert_eq!(
+            check(assign(2, value(1, Operand::Move(l(6)), f))),
+            "`double` as a `fn(i64) -> i64` with `captures(String)` environment, but it takes none"
+        );
+        let no_env = Rvalue::FnValue {
+            func: 2,
+            args: vec![],
+            ty: f,
+        };
+        assert_eq!(
+            check(assign(2, no_env)),
+            "`reads` as a `fn(i64) -> i64` with no environment, but it takes `&captures(String)`"
         );
     }
 

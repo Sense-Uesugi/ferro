@@ -57,22 +57,65 @@ fn moved_error(m: &FirModule, f: &FirFn, l: Local, used: Span, moved: Span) -> D
         // A type parameter, or a type with one inside.
         format!(", or add the bound `Clone` to its type parameter and {copy}")
     };
+    // Nothing else moves a value that is Copy.
+    let closure = m.tcx.is_copy(decl.ty) || moved_by_closure(m, f, l, moved);
     // A move by the use itself, or after it in the source, reached it
     // around a loop. (A move inside the use, as in `(p, p)`, didn't.)
+    let into = if closure { " into the closure" } else { "" };
     let moved_label = if moved == used || moved.lo >= used.hi {
-        "value moved here, in an earlier iteration of the loop"
+        format!("value moved{into} here, in an earlier iteration of the loop")
     } else {
-        "value moved here"
+        format!("value moved{into} here")
     };
-    Diagnostic::error("E0301", format!("use of moved value `{name}`"))
+    let d = Diagnostic::error("E0301", format!("use of moved value `{name}`"))
         .primary(used, "value used here after move")
-        .secondary(moved, moved_label)
-        .note(format!(
-            "`{name}` has type `{ty}`, which is moved, not copied"
-        ))
-        .hint(format!(
-            "borrow it with `&{name}` instead of moving it{copy}"
-        ))
+        .secondary(moved, moved_label);
+    if m.tcx.is_copy(decl.ty) {
+        return d
+            .note(format!(
+                "the closure changes `{name}`, so it takes it: otherwise it would change a copy of its own"
+            ))
+            .hint(format!(
+                "to use both, give the closure a variable of its own, made before it: `var x = {name}`"
+            ));
+    }
+    let d = d.note(format!(
+        "`{name}` has type `{ty}`, which is moved, not copied"
+    ));
+    if closure {
+        let d = d.note("a closure takes what it uses, unless it is passed straight to a function that takes a `&fn(..)` or `&mut fn(..)`");
+        if !m.tcx.satisfies(decl.ty, Bound::Clone) {
+            return d;
+        }
+        return d.hint(format!(
+            "to use both, give the closure a copy, made before it: `let x = {name}.clone()`"
+        ));
+    }
+    d.hint(format!(
+        "borrow it with `&{name}` instead of moving it{copy}"
+    ))
+}
+
+/// Whether the move of `l` at `moved` is into a new closure: a temporary
+/// takes it there, which is then a part of an environment.
+fn moved_by_closure(m: &FirModule, f: &FirFn, l: Local, moved: Span) -> bool {
+    f.blocks.iter().any(|bb| {
+        let mut taken = bb.stmts.iter().filter_map(|s| match &s.kind {
+            StatementKind::Assign(to, Rvalue::Use(Operand::Move(from))) => {
+                (from.local == l && s.span == moved).then_some(to.local)
+            }
+            _ => None,
+        });
+        taken.any(|tmp| {
+            bb.stmts.iter().any(|s| match &s.kind {
+                StatementKind::Assign(_, Rvalue::Aggregate(ty, ops)) => {
+                    matches!(m.tcx.kind(*ty), TyKind::Env(_))
+                        && ops.contains(&Operand::Move(Place::local(tmp)))
+                }
+                _ => false,
+            })
+        })
+    })
 }
 
 #[cfg(test)]

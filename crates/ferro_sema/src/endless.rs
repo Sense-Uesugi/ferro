@@ -305,7 +305,7 @@ impl TyCtx {
     /// The types of the values directly inside a value of type `ty`.
     fn held_by_value(&self, ty: Ty) -> Vec<Ty> {
         match self.kind(ty) {
-            TyKind::Tuple(elems) => elems.clone(),
+            TyKind::Tuple(elems) | TyKind::Env(elems) => elems.clone(),
             TyKind::Adt(id) => self.adt(*id).all_field_tys(),
             TyKind::Int(_)
             | TyKind::Float(_)

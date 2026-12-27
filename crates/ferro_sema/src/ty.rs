@@ -147,6 +147,9 @@ pub enum TyKind {
     /// `Rc[T]`: a handle to a `T` on the heap that other handles may
     /// share. The `T` can't change, and is dropped with the last handle.
     Rc(Ty),
+    /// What a closure captures, in the order of `ClosureInfo::captures`: a
+    /// reference for a variable that it borrows. Only lowering makes these.
+    Env(Vec<Ty>),
     Never,
     Error,
 }
@@ -557,6 +560,7 @@ impl TyCtx {
             // that would can't be made (E0310).
             TyKind::Fn { .. } => false,
             TyKind::Tuple(_)
+            | TyKind::Env(_)
             | TyKind::Adt(_)
             | TyKind::Box(_)
             | TyKind::Vec(_)
@@ -593,7 +597,7 @@ impl TyCtx {
     /// the type holds values of its parts, except for functions.
     pub(crate) fn parts<'a>(&'a self, kind: &'a TyKind) -> &'a [Ty] {
         match kind {
-            TyKind::Tuple(elems) => elems,
+            TyKind::Tuple(elems) | TyKind::Env(elems) => elems,
             TyKind::Fn { sig, .. } | TyKind::FnRef { sig, .. } => sig,
             TyKind::Ref(_, inner) | TyKind::Box(inner) | TyKind::Vec(inner) | TyKind::Rc(inner) => {
                 std::slice::from_ref(inner)
@@ -859,6 +863,12 @@ impl TyCtx {
                 done.insert(ty, new);
                 new
             }
+            TyKind::Env(captures) => {
+                let captures = self.subst_all(captures, map, done);
+                let new = self.intern(TyKind::Env(captures));
+                done.insert(ty, new);
+                new
+            }
             TyKind::Adt(id) => {
                 let (t, args) = self.adt(id).generic.clone().expect("an instance");
                 let args = self.subst_all(args, map, done);
@@ -953,6 +963,7 @@ impl TyCtx {
                 | TyKind::Vec(_)
                 | TyKind::Fn { .. }
                 | TyKind::FnRef { .. }
+                | TyKind::Env(_)
                 | TyKind::Never
                 | TyKind::Error => false,
             },
@@ -970,6 +981,7 @@ impl TyCtx {
                 | TyKind::Vec(_)
                 | TyKind::Fn { .. }
                 | TyKind::FnRef { .. }
+                | TyKind::Env(_)
                 | TyKind::Never
                 | TyKind::Error => false,
             },
@@ -990,7 +1002,8 @@ impl TyCtx {
                 continue;
             }
             match self.kind(ty) {
-                TyKind::Fn { .. } | TyKind::FnRef { .. } => return true,
+                // A function's captures are cloned as little as itself.
+                TyKind::Fn { .. } | TyKind::FnRef { .. } | TyKind::Env(_) => return true,
                 TyKind::Tuple(elems) => todo.extend(elems),
                 TyKind::Adt(id) => todo.extend(self.adt(*id).all_field_tys()),
                 TyKind::Box(inner) | TyKind::Vec(inner) => todo.push(*inner),
@@ -1023,7 +1036,11 @@ impl TyCtx {
             }
             match self.kind(ty) {
                 TyKind::Param(_) => params.push(ty),
-                TyKind::Ref(..) | TyKind::Rc(_) | TyKind::Fn { .. } | TyKind::FnRef { .. } => {}
+                TyKind::Ref(..)
+                | TyKind::Rc(_)
+                | TyKind::Fn { .. }
+                | TyKind::FnRef { .. }
+                | TyKind::Env(_) => {}
                 kind @ (TyKind::Tuple(_) | TyKind::Adt(_) | TyKind::Box(_) | TyKind::Vec(_)) => {
                     todo.extend(self.parts(kind))
                 }
@@ -1140,6 +1157,7 @@ impl TyCtx {
             | TyKind::Vec(_)
             | TyKind::Rc(_)
             | TyKind::Fn { .. }
+            | TyKind::Env(_)
             | TyKind::Never
             | TyKind::Error => None,
         }
@@ -1314,7 +1332,7 @@ impl TyCtx {
             // search would have stopped there) or is being looked at: a
             // type that contains itself does so through a box, a vector or
             // an `Rc`, which answers the question on its own.
-            TyKind::Tuple(elems) => {
+            TyKind::Tuple(elems) | TyKind::Env(elems) => {
                 seen.insert(ty) && elems.iter().any(|t| self.find_drop(*t, seen))
             }
             TyKind::Adt(id) => {
@@ -1380,7 +1398,8 @@ impl TyCtx {
             | TyKind::String
             | TyKind::Vec(_)
             | TyKind::Rc(_)
-            | TyKind::Fn { .. } => false,
+            | TyKind::Fn { .. }
+            | TyKind::Env(_) => false,
         }
     }
 
@@ -1468,6 +1487,8 @@ impl TyCtx {
             TyKind::String => ("String", ""),
             TyKind::Vec(_) => ("Vec[", "]"),
             TyKind::Rc(_) => ("Rc[", "]"),
+            // Never in a message: no program can name it.
+            TyKind::Env(_) => ("captures(", ")"),
             TyKind::Never => ("!", ""),
             TyKind::Error => ("{error}", ""),
         };

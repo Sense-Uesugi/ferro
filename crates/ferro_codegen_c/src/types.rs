@@ -28,6 +28,7 @@ pub(crate) fn c_type(m: &FirModule, ty: Ty) -> String {
         TyKind::Char => "uint32_t".to_string(),
         TyKind::Unit | TyKind::Never | TyKind::Error => "ferro_unit".to_string(),
         TyKind::Tuple(_) => format!("ferro_tup{}", type_num(ty)),
+        TyKind::Env(_) => format!("ferro_env{}", type_num(ty)),
         // `Option[i64]` is `ferro_adt3_Option`: the id tells instances apart.
         TyKind::Adt(id) => {
             format!("ferro_adt{}_{}", id.0, m.tcx.adt(*id).name)
@@ -134,15 +135,20 @@ fn components(m: &FirModule, ty: Ty) -> Vec<Ty> {
 }
 
 /// Types that are C structs made for the program: tuples, structs, enums,
-/// vectors and functions. A vector holds only a pointer to its elements,
+/// vectors, functions and environments. A vector holds only a pointer to its elements,
 /// and a function a pointer to C code that has its parameters, so they
 /// have no components that must be defined first.
 fn is_compound(m: &FirModule, ty: Ty) -> bool {
     is_fn(m, ty)
         || matches!(
             m.tcx.kind(ty),
-            TyKind::Tuple(_) | TyKind::Adt(_) | TyKind::Vec(_)
+            TyKind::Tuple(_) | TyKind::Adt(_) | TyKind::Vec(_) | TyKind::Env(_)
         )
+}
+
+/// The environments of closures.
+fn is_env(m: &FirModule, ty: Ty) -> bool {
+    matches!(m.tcx.kind(ty), TyKind::Env(_))
 }
 
 /// The types of function values, owned or borrowed.
@@ -283,7 +289,7 @@ pub(crate) struct GenTypes {
     /// a C definition.
     compound: Vec<Ty>,
     /// The types of `compound` with a `{:?}` printer: all but functions,
-    /// which all print as `<fn>`.
+    /// which all print as `<fn>`, and environments, which nothing prints.
     printed: Vec<Ty>,
     /// The boxes and `Rc`s.
     boxes: Vec<Ty>,
@@ -297,7 +303,10 @@ impl GenTypes {
     pub(crate) fn new(m: &FirModule) -> GenTypes {
         let compound = compound_types_in_order(m);
         let boxes: Vec<Ty> = c_types(m).filter(|&ty| is_heap_ptr(m, ty)).collect();
-        let printed = compound.iter().copied().filter(|&ty| !is_fn(m, ty));
+        let printed = compound
+            .iter()
+            .copied()
+            .filter(|&ty| !is_fn(m, ty) && !is_env(m, ty));
         let printed = printed.collect();
         let all = || compound.iter().chain(&boxes).copied();
         let cloned = all().filter(|&ty| has_clone_fn(m, ty)).collect();
@@ -356,7 +365,8 @@ pub(crate) fn emit_types(m: &FirModule, types: &GenTypes, out: &mut String) {
 /// The members of the C struct for a function value: the C function that
 /// runs it, what it owns or borrows (its environment), and for an owned
 /// function the C function that drops the environment. A function of the
-/// program has no environment: `env` and `drop` are null.
+/// program and a closure without captures have no environment: `env` and
+/// `drop` are null.
 fn emit_fn_body(m: &FirModule, f: &FnTy, out: &mut String) {
     let params: String = f
         .params
@@ -383,6 +393,63 @@ pub(crate) fn fn_value(m: &FirModule, f: &FirFn, ty: Ty) -> String {
     format!("(({}){{ {}, NULL{drop} }})", c_type(m, ty), value_fn(f))
 }
 
+/// The name of the C function that moves an environment of type `ty` to
+/// the heap.
+fn env_new_fn(m: &FirModule, ty: Ty) -> String {
+    format!("ferro_new_{}", c_type(m, ty))
+}
+
+/// The name of the C function that drops an environment of type `ty` on
+/// the heap and frees it.
+fn env_free_fn(m: &FirModule, ty: Ty) -> String {
+    format!("ferro_free_{}", c_type(m, ty))
+}
+
+/// A C expression for the closure with the body `f` as a value of type
+/// `ty`. `env` is its environment, of type `env_ty`: a pointer to it, if
+/// the value is borrowed.
+pub(crate) fn closure_value(m: &FirModule, f: &FirFn, env: &str, env_ty: Ty, ty: Ty) -> String {
+    let (c_ty, call) = (c_type(m, ty), &f.symbol);
+    if m.tcx.fn_ty(ty).expect("checked by validate").borrowed {
+        return format!("(({c_ty}){{ {call}, {env} }})");
+    }
+    let (new, free) = (env_new_fn(m, env_ty), env_free_fn(m, env_ty));
+    format!("(({c_ty}){{ {call}, {new}({env}), {free} }})")
+}
+
+/// Emits the functions of the environments that owned closures have on the
+/// heap. A function value doesn't say what it holds, so the one that frees
+/// it takes a `void *`.
+pub(crate) fn emit_env_fns(m: &FirModule, out: &mut String) {
+    let mut owned = BTreeSet::new();
+    for f in &m.fns {
+        for s in f.blocks.iter().flat_map(|bb| &bb.stmts) {
+            if let StatementKind::Assign(_, Rvalue::Closure { env, .. }) = &s.kind {
+                owned.insert(f.operand_ty(&m.tcx, env));
+            }
+        }
+    }
+    owned.retain(|&ty| is_env(m, ty));
+    for ty in owned {
+        let t = c_type(m, ty);
+        let _ = writeln!(
+            out,
+            "static void *{}({t} v) {{\n    {t} *p = ferro_alloc(sizeof({t}));\n    *p = v;\n    return p;\n}}",
+            env_new_fn(m, ty)
+        );
+        let drop = if m.tcx.needs_drop(ty) {
+            format!("    {}(p);\n", drop_fn(m, ty))
+        } else {
+            String::new()
+        };
+        let _ = writeln!(
+            out,
+            "static void {}(void *p) {{\n{drop}    ferro_free(p);\n}}",
+            env_free_fn(m, ty)
+        );
+    }
+}
+
 /// Emits a C function for each function of the program that is used as a
 /// value. It takes the environment, which there is none of, so that every
 /// function value can be called in the same way.
@@ -390,10 +457,8 @@ pub(crate) fn emit_value_fns(m: &FirModule, out: &mut String) {
     let mut used = BTreeSet::new();
     for bb in m.fns.iter().flat_map(|f| &f.blocks) {
         for s in &bb.stmts {
-            if let StatementKind::Assign(_, rv) = &s.kind
-                && let Some((i, _)) = rv.function()
-            {
-                used.insert(i);
+            if let StatementKind::Assign(_, Rvalue::FnValue { func, .. }) = &s.kind {
+                used.insert(*func);
             }
         }
     }
@@ -867,6 +932,7 @@ pub(crate) fn write_value(m: &FirModule, stream: &str, v: &str, ty: Ty, debug: b
             write_value(m, stream, &format!("(*{v})"), *inner, debug)
         }
         TyKind::Fn { .. } | TyKind::FnRef { .. } => write_lit(stream, "<fn>"),
+        TyKind::Env(_) => unreachable!("no program can print an environment"),
         TyKind::Param(_) => unreachable!("a type parameter in C"),
     }
 }

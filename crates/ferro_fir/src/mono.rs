@@ -134,7 +134,9 @@ impl Specializer {
     fn queue_calls(&mut self, f: &mut FirFn) -> Result<(), Box<Diagnostic>> {
         for bb in &mut f.blocks {
             for s in &mut bb.stmts {
-                if let StatementKind::Assign(_, Rvalue::FnValue { func, args, .. }) = &mut s.kind {
+                if let StatementKind::Assign(_, rv) = &mut s.kind
+                    && let Some((func, args)) = rv.function_mut()
+                {
                     *func = self.target(*func, std::mem::take(args), s.span)?;
                 }
             }
@@ -254,6 +256,11 @@ fn rvalue_tys(rv: &mut Rvalue, g: &mut impl FnMut(&mut Ty)) {
         }
         Rvalue::FnValue { args, ty, .. } => {
             args.iter_mut().for_each(&mut *g);
+            g(ty);
+        }
+        Rvalue::Closure { args, env, ty, .. } => {
+            args.iter_mut().for_each(&mut *g);
+            operand_ty(env, g);
             g(ty);
         }
         Rvalue::Ref(..)
