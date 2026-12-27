@@ -157,6 +157,32 @@ fn too_many_copies_of_a_generic_function() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The methods of impls count too, whichever type each call is on. Here
+/// each impl calls the next one with twice as many types.
+#[test]
+fn too_many_copies_of_the_method_of_an_impl() {
+    let mut src = String::from("trait Go { fn go() }\nfn main() { S0[int].go() }\n");
+    for i in 0..20 {
+        let next = i + 1;
+        src += &format!(
+            "type S{i}[T] struct {{ x: T }} impl[T] Go for S{i}[T] {{ fn go() {{ S{next}[Vec[T]].go(); S{next}[Rc[T]].go() }} }}\n"
+        );
+    }
+    src += "type S20[T] struct { x: T } impl[T] Go for S20[T] { fn go() {} }\n";
+    let dir = project(&[("many.fe", &src)]);
+    let out = ferro(&dir, &["check", "many.fe"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let out = ferro(&dir, &["build", "many.fe"]);
+    let err = stderr(&out);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(
+        err.contains("error[E0242]: the program needs more than 10000 copies of `S14.go`"),
+        "{err}"
+    );
+    assert!(err.contains("--> many.fe:16:"), "{err}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn build_refuses_to_overwrite_a_link_to_the_input() {
     let dir = project(&[("a.fe", HELLO)]);

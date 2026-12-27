@@ -485,5 +485,12 @@ mod tests {
             p.m.tcx.intern(TyKind::Box(opt))
         };
         assert_eq!(reported(&program(hidden)), [10]);
+        // The last handle to a value drops it.
+        let shared = |p: &mut Program, d, t| {
+            let vec_t = p.vec(t);
+            let d_vec = p.m.tcx.instance(d, vec![vec_t]);
+            p.m.tcx.intern(TyKind::Rc(d_vec))
+        };
+        assert_eq!(reported(&program(shared)), [10]);
     }
 }

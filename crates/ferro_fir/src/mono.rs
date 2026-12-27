@@ -724,6 +724,95 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_clone_of_an_rc_copies_only_the_handle() {
+        // `File` has a `Clone` and a `Drop`. `main` clones and drops an
+        // `Rc[File]`: only the drop can reach the file.
+        let mut p = Program::new();
+        let file = p.m.tcx.add_adt(AdtDef {
+            name: "File".into(),
+            span: Span::default(),
+            kind: struct_kind(&[Ty::STRING]),
+            builtin: None,
+            generic: None,
+        });
+        let rc = p.m.tcx.intern(TyKind::Rc(file));
+        p.func("main", &[], &[rc, rc], &[]);
+        p.func("File.drop", &[], &[], &[]);
+        p.func("File.clone", &[], &[], &[]);
+        add_impl(&mut p, Bound::Drop, &[], file, Some(1));
+        add_impl(&mut p, Bound::Clone, &[], file, Some(2));
+        let stmt = |kind| Statement {
+            kind,
+            span: Span::default(),
+        };
+        let (a, b) = (Place::local(Local(1)), Place::local(Local(2)));
+        p.m.fns[0].blocks[0].stmts = vec![
+            stmt(StatementKind::Assign(b, Rvalue::Clone(a.clone()))),
+            stmt(StatementKind::Drop {
+                place: a,
+                flag: None,
+            }),
+        ];
+        crate::validate(&p.m).unwrap();
+        let m = specialize(p.m).unwrap();
+        assert_eq!(m.ops.get(&(Op::Clone, rc)), Some(&None));
+        assert_eq!(m.ops.get(&(Op::Clone, file)), None);
+        assert_eq!(m.ops.get(&(Op::Drop, file)), Some(&Some(1)));
+    }
+
+    #[test]
+    fn copies_of_impls_have_a_limit() {
+        // Each `S[i]` has a `Drop` that drops an `S[i + 1]` of two other
+        // types. The drop with too many copies is reported at the
+        // statement that asks for it.
+        let mut p = Program::new();
+        let n = 20;
+        let mut types = vec![];
+        for i in 0..n {
+            let (qp, q) = p.param("Q", &[]);
+            types.push(p.m.tcx.add_template(AdtTemplate {
+                name: format!("S{i}"),
+                span: Span::default(),
+                params: vec![qp],
+                kind: struct_kind(&[q, Ty::STRING]),
+                builtin: None,
+            }));
+        }
+        let drops = |p: &mut Program, i: usize, tys: &[Ty]| {
+            let f = &mut p.m.fns[i];
+            for &ty in tys {
+                f.locals.push(LocalDecl { ty, name: None });
+                let place = Place::local(Local(f.locals.len() as u32 - 1));
+                f.blocks[0].stmts.push(Statement {
+                    kind: StatementKind::Drop { place, flag: None },
+                    span: Span::new(i as u32, i as u32 + 1),
+                });
+            }
+        };
+        p.func("main", &[], &[], &[]);
+        let first = p.m.tcx.instance(types[0], vec![Ty::I64]);
+        drops(&mut p, 0, &[first]);
+        for i in 0..n {
+            let (tp, t) = p.param("T", &[]);
+            let this = p.m.tcx.instance(types[i], vec![t]);
+            p.func(&format!("S{i}.drop"), &[tp], &[], &[]);
+            add_impl(&mut p, Bound::Drop, &[tp], this, Some(i as u32 + 1));
+            if let Some(&next) = types.get(i + 1) {
+                let parts = [p.vec(t), p.m.tcx.intern(TyKind::Rc(t))];
+                let next = parts.map(|a| p.m.tcx.instance(next, vec![a]));
+                drops(&mut p, i + 1, &next);
+            }
+        }
+        crate::validate(&p.m).unwrap();
+        let (msg, at) = refused(p);
+        assert_eq!(
+            msg,
+            "the program needs more than 10000 copies of `S14.drop`"
+        );
+        assert_eq!(at, 14);
+    }
+
+    #[test]
     fn a_called_operation_becomes_a_call() {
         // `Clone.clone(&x)` for a `File` with an impl, and for an `int`.
         let mut p = Program::new();
