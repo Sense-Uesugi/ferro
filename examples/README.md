@@ -12,6 +12,7 @@ Small, complete Ferro programs. Each one starts with a comment that says what it
 | [`wordfreq.fe`](wordfreq.fe) | Word frequencies in a text file: `read_file`, a `Vec` of `(String, int)` pairs searched one by one, sorting by hand |
 | [`generics.fe`](generics.fe) | A priority queue for any type of item and priority: generic structs and functions, `impl` blocks with the bound `Ord`, written type arguments |
 | [`traits.fe`](traits.fe) | Tables with aligned columns for lists of different types: a trait with a default method and an associated function, impls for a struct, an enum and pairs, `Display` and `format` |
+| [`pipeline.fe`](pipeline.fe) | A chain of text filters put together at run time: `Box[dyn Step]` in a vector, a `&mut dyn` parameter, a struct with a function in it |
 
 Run them from the repository root, because `wordfreq.fe` reads `examples/wordfreq.txt` by that path:
 
