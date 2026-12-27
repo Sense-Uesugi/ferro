@@ -130,7 +130,6 @@ fn deeply_nested_expressions_do_not_overflow_the_stack() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[cfg(unix)]
 /// `ferro check` doesn't make the copies of generic functions, so only a
 /// build finds out that there are too many. Not a compiler bug either.
 #[test]
@@ -183,6 +182,7 @@ fn too_many_copies_of_the_method_of_an_impl() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+#[cfg(unix)]
 #[test]
 fn build_refuses_to_overwrite_a_link_to_the_input() {
     let dir = project(&[("a.fe", HELLO)]);
