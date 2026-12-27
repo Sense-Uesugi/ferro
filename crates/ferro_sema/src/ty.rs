@@ -398,6 +398,7 @@ impl AdtDef {
 struct TyInfo {
     kind: TyKind,
     has_param: bool,
+    has_error: bool,
     contains_ref: bool,
     /// The answer of `needs_drop`, once it has been asked.
     needs_drop: Cell<Option<bool>>,
@@ -578,6 +579,7 @@ impl TyCtx {
         };
         let info = TyInfo {
             has_param: matches!(kind, TyKind::Param(_)) || parts.iter().any(|t| self.has_param(*t)),
+            has_error: matches!(kind, TyKind::Error) || parts.iter().any(|t| self.has_error(*t)),
             contains_ref,
             needs_drop: Cell::new(None),
             kind: kind.clone(),
@@ -919,6 +921,12 @@ impl TyCtx {
     /// True if `ty` mentions a type parameter.
     pub fn has_param(&self, ty: Ty) -> bool {
         self.info(ty).has_param
+    }
+
+    /// Whether `ty` is or mentions `Ty::ERROR`. In a hint that is a part
+    /// which isn't known, and no value has such a type.
+    pub fn has_error(&self, ty: Ty) -> bool {
+        self.info(ty).has_error
     }
 
     /// Every type inside `ty`, itself included, that mentions a parameter.
