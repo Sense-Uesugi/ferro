@@ -1003,7 +1003,7 @@ impl Generic {
         })
     }
 
-    fn arity(self) -> usize {
+    pub(crate) fn arity(self) -> usize {
         match self {
             Generic::Box | Generic::Vec | Generic::Rc | Generic::Option => 1,
             Generic::Result => 2,

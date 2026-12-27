@@ -11,7 +11,7 @@ use ferro_diag::{Diagnostic, Span};
 use ferro_syntax::Symbol;
 use ferro_syntax::ast::*;
 
-use crate::check::{Checker, is_builtin_type_name, is_reserved_type_name};
+use crate::check::{Checker, Generic, is_builtin_type_name, is_reserved_type_name};
 use crate::own::TypePos;
 use crate::{Bound, ParamDef, ParamId, TemplateId, Ty, TyKind};
 
@@ -225,8 +225,13 @@ impl Checker<'_> {
                 let msg = format!("cannot define methods for the built-in type `{text}`");
                 let d = Diagnostic::error("E0230", msg).primary(imp.ty.span, "");
                 let d = self.similar_name_hint(d, name.sym, self.type_names());
+                let header = match Generic::named(&text).map(Generic::arity) {
+                    None => format!("impl Trait for {text}"),
+                    Some(1) => format!("impl[T] Trait for {text}[T]"),
+                    Some(_) => format!("impl[T, E] Trait for {text}[T, E]"),
+                };
                 self.err(d.hint(format!(
-                    "a trait of your own can have an impl for it: `impl Trait for {text}`"
+                    "a trait of your own can have an impl for it: `{header}`"
                 )));
                 return Ty::ERROR;
             }
