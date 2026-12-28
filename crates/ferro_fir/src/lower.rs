@@ -38,7 +38,7 @@ use std::collections::{HashMap, HashSet};
 
 use ferro_diag::Span;
 use ferro_sema::{Builtin, CallRes, Coercion, FnId, LocalId, MethodRes, Res, Tables, TraitItem};
-use ferro_syntax::ast::{self, ExprId, ExprKind, Module, ReceiverKind};
+use ferro_syntax::ast::{self, ExprId, ExprKind, Module, PackageId, ReceiverKind};
 use ferro_syntax::{Interner, Symbol};
 
 use crate::fir::*;
@@ -68,7 +68,7 @@ pub fn lower_module(m: &Module, t: &Tables, interner: &Interner) -> FirModule {
         fns.push(l.lower_closure_body(e, n));
         n += 1;
     }
-    let main = t.main_fn.expect("lowering requires a checked `main`").0 as usize;
+    let main = t.main_fn.map(|id| id.0 as usize);
     FirModule {
         fns,
         main,
@@ -188,7 +188,11 @@ impl<'a> FnLowerer<'a> {
                 let (adt, _) = self.tcx.adt_of(owner).expect("a struct or enum");
                 (format!("m{}_{base}", adt.0), None)
             }
-            (None, None) => (format!("f_{base}"), None),
+            // Two packages can have a function with the same name.
+            (None, None) => match self.m.origins[info.source.item()].package {
+                PackageId::ROOT => (format!("f_{base}"), None),
+                PackageId(p) => (format!("f{p}_{base}"), None),
+            },
         };
         FirFn {
             name: self.fn_name(self.id),

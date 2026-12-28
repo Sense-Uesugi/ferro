@@ -37,6 +37,15 @@ pub enum TraitItem {
 }
 
 impl FnSource {
+    /// The index in `Module::items` of the item that holds the declaration.
+    pub fn item(self) -> usize {
+        match self {
+            FnSource::Item(item) | FnSource::Method { item, .. } | FnSource::Trait { item, .. } => {
+                item
+            }
+        }
+    }
+
     pub fn decl(self, m: &Module) -> &FnDecl {
         match self {
             FnSource::Item(i) => match &m.items[i] {

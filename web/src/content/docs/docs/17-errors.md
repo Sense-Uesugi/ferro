@@ -17,6 +17,21 @@ error[E0201]: cannot find value `x` in this scope
 
 The `^^^` label points at the problem itself: for a value used after a move, the variable or field where it is used (`c.name` inside `println("{}", c.name)`), not the whole call. Other labels, marked `---`, give context, such as where the value moved.
 
+In a program of [several files](16-the-ferro-tool.md#files-and-directories), a label can be in another file than the problem. Its file follows a `:::`:
+
+```
+error[E0212]: the function `area` is defined multiple times
+ --> shapes.fe:1:4
+  |
+1 | fn area(side: int) -> int { side * side }
+  |    ^^^^ redefined here
+  |
+ ::: main.fe:3:4
+  |
+3 | fn area(w: int, h: int) -> int { w * h }
+  |    ---- first defined here
+```
+
 When there is a mechanical fix, a `hint` line says what to write:
 
 | Problem | Hint |
@@ -66,8 +81,8 @@ Warnings (codes starting with `W`) print the same way, but with `warning[...]`. 
 | E0208 | Assignment to a `let` variable; declare it with `var` to make it mutable. Parameters and `self` can't be `var`: copy them into one first (`var s = self`) |
 | E0209 | `break` or `continue` outside a loop. Also inside a closure, for a loop around it: a closure can only end its own call, with `return` |
 | E0210 | `break` with a value inside `while`, `while let` or `for` (only `loop` can produce a value) |
-| E0211 | No `fn main()`, or `main` has parameters, type parameters or a return type |
-| E0212 | Two functions, or two types, with the same name, or a type named after a built-in type (`type int struct`, `type Box struct`, `type Option enum`, `type String struct`, `type Vec struct`). Also two methods of one type with the same name, even in `impl` blocks with different bounds; and a type parameter that is declared twice (`fn f[T, T]()`) or is named like a type or a trait (`fn f[int](x: int)`). Also a trait with the name of a type or of another trait, built-in ones included (`trait Eq { .. }`), two functions of one trait with the same name, and a function that an `impl` of a trait defines twice. Also a method with the name of a field of the same type that holds a function: `b.go(1)` could be either |
+| E0211 | No `fn main()` in a program (`ferro check` of a directory doesn't ask for one), or `main` has parameters, type parameters or a return type |
+| E0212 | Two functions, or two types, with the same name, in one file or in two files of a directory, or a type named after a built-in type (`type int struct`, `type Box struct`, `type Option enum`, `type String struct`, `type Vec struct`). Also two methods of one type with the same name, even in `impl` blocks with different bounds; and a type parameter that is declared twice (`fn f[T, T]()`) or is named like a type or a trait (`fn f[int](x: int)`). Also a trait with the name of a type or of another trait, built-in ones included (`trait Eq { .. }`), two functions of one trait with the same name, and a function that an `impl` of a trait defines twice. Also a method with the name of a field of the same type that holds a function: `b.go(1)` could be either |
 | E0213 | The left side of `=` is not a variable, or a field or vector element of one |
 | E0214 | Calling something that isn't a function, such as a number. Also type arguments after a method name (`s.label[int](1)`): a method's type arguments always follow from the call |
 | E0215 | `print`/`println`/`eprintln`/`format`/`panic` whose first argument isn't a string literal, including a `String` variable (`println(s)`; write `println("{}", s)`) |
