@@ -68,7 +68,7 @@ The built-in formats match what Rust prints for the same values.
 panic at main.fe:3:9: message
 ```
 
-The message goes to stderr, anything already printed to stdout is flushed first, and the process exits with status **101** at once, without dropping the values that are still alive. `panic` takes exactly one string literal; to panic with a `String` you built, print it with `eprintln("{}", s)` first.
+The position is that of the `panic` in its file. The message goes to stderr, anything already printed to stdout is flushed first, and the process exits with status **101** at once, without dropping the values that are still alive. `panic` takes exactly one string literal; to panic with a `String` you built, print it with `eprintln("{}", s)` first.
 
 ## Runtime checks
 
