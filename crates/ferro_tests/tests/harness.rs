@@ -116,8 +116,8 @@ fn load(path: &Path) -> Program {
     Program::load(path).unwrap_or_else(|e| panic!("{e}"))
 }
 
-/// The text of all files of `program`. The line between two files ends a
-/// comment block.
+/// The text of all files of `program`. The empty line between two
+/// files ends an `// expect:` block.
 fn all_text(program: &Program) -> String {
     let files = program.sources.files().iter();
     let texts: Vec<&str> = files.map(|f| f.text.as_str()).collect();
@@ -172,8 +172,8 @@ fn parse_expect(src: &str) -> Expect {
 }
 
 /// A diagnostic, or an annotation that expects one: its code, and where
-/// its primary label starts (in the first file if it has none). An annotation without a column matches any
-/// column on its line.
+/// its primary label starts (line 0 of the first file if it has none). An
+/// annotation without a column matches any column on its line.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Reported {
     code: String,
