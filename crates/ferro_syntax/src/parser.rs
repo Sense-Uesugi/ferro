@@ -7,13 +7,27 @@
 use ferro_diag::{Diagnostic, Diagnostics, SourceFile, Span};
 
 use crate::ast::*;
-use crate::lexer::lex;
+use crate::lexer::lex_at;
 use crate::token::{Token, TokenKind};
 use crate::{Interner, Symbol};
 
-/// Lex and parse a whole file.
+/// Lex and parse a program of one file.
 pub fn parse(file: &SourceFile, interner: &mut Interner, diags: &mut Diagnostics) -> Module {
-    let tokens = lex(&file.text, interner, diags);
+    let mut module = Module::default();
+    parse_into(&mut module, PackageId::ROOT, file, interner, diags);
+    module
+}
+
+/// Lex and parse a file of the package `package`, and add its items to
+/// `module`.
+pub fn parse_into(
+    module: &mut Module,
+    package: PackageId,
+    file: &SourceFile,
+    interner: &mut Interner,
+    diags: &mut Diagnostics,
+) {
+    let tokens = lex_at(&file.text, file.start(), interner, diags);
     let underscore = interner.intern("_");
     let self_value = interner.intern("self");
     let self_type = interner.intern("Self");
@@ -21,10 +35,10 @@ pub fn parse(file: &SourceFile, interner: &mut Interner, diags: &mut Diagnostics
     let vec_sym = interner.intern("vec");
     let trait_sym = interner.intern("trait");
     let dyn_sym = interner.intern("dyn");
-    Parser {
+    let parser = Parser {
         tokens,
         pos: 0,
-        module: Module::default(),
+        module: std::mem::take(module),
         diags,
         underscore,
         self_value,
@@ -35,13 +49,19 @@ pub fn parse(file: &SourceFile, interner: &mut Interner, diags: &mut Diagnostics
         dyn_sym,
         no_struct_lit: false,
         in_brackets: false,
-    }
-    .parse_module()
+    };
+    *module = parser.parse_module();
+    let origin = Origin {
+        package,
+        file: file.id(),
+    };
+    module.origins.resize(module.items.len(), origin);
 }
 
 struct Parser<'a> {
     tokens: Vec<Token>,
     pos: usize,
+    /// The program so far. The items of this file are added to it.
     module: Module,
     diags: &'a mut Diagnostics,
     /// The symbol for `_`, which is a wildcard pattern rather than a name.
@@ -1987,6 +2007,8 @@ fn second_amp(span: Span) -> Span {
 
 #[cfg(test)]
 mod tests {
+    use ferro_diag::SourceMap;
+
     use super::*;
     use crate::dump::dump_module;
 
@@ -2757,5 +2779,41 @@ v"
         assert_eq!(parse_str("42\nfn main() {}").1, vec!["E0101"]);
         // Two expressions on one line.
         assert_eq!(parse_str("fn f() { a b }").1, vec!["E0101"]);
+    }
+
+    #[test]
+    fn files_share_one_tree() {
+        let mut sources = SourceMap::new();
+        let mut interner = Interner::new();
+        let mut diags = Diagnostics::new();
+        let mut m = Module::default();
+        for (package, name, src) in [
+            (0, "a.fe", "fn a() { 1 }\ntype T struct {}\n"),
+            (0, "empty.fe", ""),
+            (1, "b.fe", "// b\nfn a() { 1 }\n"),
+            (1, "bad.fe", "fn b() {}\nfn c("),
+        ] {
+            let id = sources.add(SourceFile::new(name, src)).unwrap();
+            let package = PackageId(package);
+            let file = sources.file(id);
+            parse_into(&mut m, package, file, &mut interner, &mut diags);
+        }
+        let origins: Vec<(u32, u32)> = m.origins.iter().map(|o| (o.package.0, o.file.0)).collect();
+        assert_eq!(origins, [(0, 0), (0, 0), (1, 2), (1, 3)]);
+        assert_eq!(
+            dump_module(&m, &interner),
+            "(fn a () (block => 1))\n(struct T)\n(fn a () (block => 1))\n(fn b () (block))"
+        );
+        // The two `1`s are different expressions, each in its own file.
+        let at: Vec<String> = m
+            .exprs
+            .iter()
+            .map(|e| sources.location(e.span.lo))
+            .collect();
+        assert_eq!(at, ["a.fe:1:10", "b.fe:2:10"]);
+        // Errors at the end of a file stay in it.
+        let error = diags.iter().next().unwrap();
+        let end = error.primary_span().unwrap();
+        assert_eq!(sources.location(end.lo), "bad.fe:2:6");
     }
 }

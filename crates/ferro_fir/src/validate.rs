@@ -16,8 +16,8 @@ use crate::fir::*;
 /// Checks every function in `m`. The error names the function and the
 /// first problem found.
 pub fn validate(m: &FirModule) -> Result<(), String> {
-    if m.main >= m.fns.len() {
-        return Err(format!("main index {} out of range", m.main));
+    if let Some(main) = m.main.filter(|&i| i >= m.fns.len()) {
+        return Err(format!("main index {main} out of range"));
     }
     let subst_tcx = m.has_generics().then(|| RefCell::new(m.tcx.clone()));
     for f in &m.fns {
@@ -1118,7 +1118,7 @@ mod tests {
     fn module(f: FirFn) -> FirModule {
         FirModule {
             fns: vec![f],
-            main: 0,
+            main: Some(0),
             tcx: TyCtx::new(),
             ops: Default::default(),
             dyn_fns: Default::default(),
