@@ -22,8 +22,9 @@ pub fn check(module: &Module, interner: &Interner, diags: &mut Diagnostics) -> T
     check_with(module, interner, diags, true)
 }
 
-/// Like [`check`]; `require_main` controls the "no `main` function" check
-/// (skipped when parse errors may have dropped `main`).
+/// Like [`check`]; `require_main` controls whether it is an error that there
+/// is no `main` function: not in a package for others, or when parse errors
+/// may have dropped it.
 pub fn check_with(
     module: &Module,
     interner: &Interner,
@@ -68,9 +69,7 @@ pub fn check_with(
     cx.collect_types();
     cx.collect_fns();
     cx.check_trait_impls();
-    if require_main {
-        cx.check_main();
-    }
+    cx.check_main(require_main);
     for i in 0..cx.t.fns.len() {
         cx.check_fn(FnId(i as u32));
     }
@@ -867,7 +866,7 @@ impl Checker<'_> {
         id
     }
 
-    fn check_main(&mut self) {
+    fn check_main(&mut self, required: bool) {
         self.package = PackageId::ROOT;
         let main = self
             .names()
@@ -876,10 +875,12 @@ impl Checker<'_> {
             .find(|(s, _)| self.interner.get(**s) == "main")
             .map(|(_, &id)| id);
         let Some(id) = main else {
-            self.err(
-                Diagnostic::error("E0211", "no `main` function found")
-                    .hint("add `fn main() { ... }`"),
-            );
+            if required {
+                self.err(
+                    Diagnostic::error("E0211", "no `main` function found")
+                        .hint("add `fn main() { ... }`"),
+                );
+            }
             return;
         };
         let info = &self.t.fns[id.0 as usize];
