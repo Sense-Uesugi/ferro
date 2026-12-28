@@ -46,6 +46,7 @@ $ ferro check main.fe     # only main.fe: it doesn't know Counter
 - Directories inside it aren't part of the program, and neither are files whose names start with a `.`.
 - Files whose names end in `_test.fe` are left out. They are for `ferro test`, which is *planned* for v0.3.
 - `run` and `build` need one `main` function. `ferro check` of a directory doesn't. A file on its own is always a whole program, so `ferro check counter.fe` reports that `main` is missing (E0211).
+- A directory that holds separate programs, each with a `main`, doesn't compile as a whole: `main` is declared several times (E0212). Name the file: `ferro run fizzbuzz.fe`.
 - Errors and panics name a file relative to the directory: `panic at counter.fe:12:9`.
 - `ferro build wordcount` from the directory above can't write an executable called `wordcount` there, because the directory has that name. Give it another one with `-o`.
 
