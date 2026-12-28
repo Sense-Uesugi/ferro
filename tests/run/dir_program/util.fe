@@ -3,7 +3,7 @@ impl Priced for Item {
 }
 
 fn largest[T: Ord + Copy](v: Vec[T]) -> Option[T] {
-    var best = None
+    var best: Option[T] = None
     for x in &v {
         best = match best {
             Some(b) if b > *x => Some(b)
