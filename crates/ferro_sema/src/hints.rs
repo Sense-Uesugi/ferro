@@ -19,12 +19,14 @@ const BUILTIN_TYPES: [&str; 19] = [
 ];
 
 /// The functions every program can call.
-const BUILTIN_FNS: [&str; 7] = [
+const BUILTIN_FNS: [&str; 9] = [
     "print",
     "println",
     "eprintln",
     "format",
     "panic",
+    "assert",
+    "assert_eq",
     "read_line",
     "read_file",
 ];

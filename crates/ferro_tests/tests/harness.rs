@@ -146,7 +146,8 @@ fn parse_expect(src: &str) -> Expect {
         } else if line == "// mode: release" {
             release = true;
         } else if let Some(text) = line.strip_prefix("// expect-stderr:") {
-            stderr.push(text.trim().to_string());
+            // The second line of a message can start with spaces.
+            stderr.push(text.strip_prefix(' ').unwrap_or(text).to_string());
         } else if let Some(text) = line.strip_prefix("// stdin:") {
             stdin.push_str(text.strip_prefix(' ').unwrap_or(text));
             stdin.push('\n');

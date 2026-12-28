@@ -249,6 +249,19 @@ pub enum StatementKind {
     },
 }
 
+/// What a panic says after `panic at file:line:col: `.
+#[derive(Clone, Debug)]
+pub enum PanicMessage {
+    /// What `Print` with these pieces and the arguments of the call would
+    /// print. Every operation of the program that this runs is done before
+    /// anything is printed.
+    Format(Vec<FmtPiece>),
+    /// `assertion failed: ` and the condition as written: the arguments of
+    /// the call of `assert`, with their parentheses, are at this span. The
+    /// backend has the text of the program.
+    Assert(Span),
+}
+
 #[derive(Clone, Debug)]
 pub enum Callee {
     /// Index into `FirModule::fns`, and the type arguments, in the order
@@ -278,12 +291,10 @@ pub enum Callee {
     },
     /// `format("..", args)`: the `String` that `Print` with these pieces
     /// would print.
-    Format {
-        pieces: Vec<FmtPiece>,
-    },
-    Panic {
-        message: String,
-    },
+    Format { pieces: Vec<FmtPiece> },
+    /// `panic(..)`, a failed `assert` or `assert_eq`, or `unwrap()` without
+    /// a value. Never returns. The arguments are borrowed.
+    Panic { message: PanicMessage },
     /// `std.mem.swap(a, b)`: exchanges the values behind the two `&mut T`
     /// arguments. Nothing is dropped.
     MemSwap,

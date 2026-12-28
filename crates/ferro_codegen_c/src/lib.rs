@@ -7,11 +7,13 @@ use ferro_fir::*;
 
 mod dyn_;
 mod ops;
+mod panic;
 mod types;
 mod vec_fns;
 
 use dyn_::{contents, dyn_value};
 use ferro_sema::BuiltinEnum;
+use panic::PanicFns;
 use types::{
     GenTypes, box_inner_fn, box_new_fn, c_type, clone_value, closure_value, drop_fn, empty_value,
     empty_vec, field_name, fn_value, int_c_type, op_value, user_string, variant_field_name, vec_fn,
@@ -47,6 +49,7 @@ pub fn generate(m: &FirModule, sources: &SourceMap, opts: &CodegenOptions) -> St
     types::emit_env_fns(m, &mut out);
     types::emit_value_fns(m, &mut out);
     vec_fns::emit(m, &mut out);
+    let panics = PanicFns::emit(m, &mut out);
     for f in &m.fns {
         FnGen {
             m,
@@ -55,6 +58,7 @@ pub fn generate(m: &FirModule, sources: &SourceMap, opts: &CodegenOptions) -> St
             out: &mut out,
             span: Span::default(),
             paths: &lines.paths,
+            panics: &panics,
             marks: Vec::new(),
         }
         .emit();
@@ -175,6 +179,93 @@ fn comment_text(s: &str) -> String {
     s.replace("*/", "* /").replace("/*", "/ *")
 }
 
+/// Runs the program's `to_string` for the placeholders that need it,
+/// from left to right and before anything is written. So what a
+/// `to_string` prints itself can't end up in the middle of the line.
+/// Gives, for each argument, the C variable with its string, if it has
+/// one. If there are any, that opens a C block, which `drop_strings`
+/// closes.
+fn user_strings(
+    m: &FirModule,
+    pieces: &[FmtPiece],
+    values: &[(String, Ty)],
+    out: &mut String,
+) -> Vec<Option<String>> {
+    let placeholders = pieces.iter().filter_map(|p| match p {
+        FmtPiece::Lit(_) => None,
+        FmtPiece::Arg { debug } => Some(*debug),
+    });
+    let strings: Vec<Option<String>> = placeholders
+        .zip(values)
+        .map(|(debug, (v, ty))| match debug {
+            true => None,
+            false => user_string(m, v, *ty),
+        })
+        .collect();
+    if strings.iter().any(Option::is_some) {
+        let _ = writeln!(out, "    {{");
+    }
+    let mut names = vec![];
+    for (i, call) in strings.into_iter().enumerate() {
+        names.push(call.map(|call| {
+            let _ = writeln!(out, "    ferro_string ferro_s{i} = {call};");
+            format!("ferro_s{i}")
+        }));
+    }
+    names
+}
+
+/// Drops what `user_strings` made.
+fn drop_strings(strings: &[Option<String>], out: &mut String) {
+    for s in strings.iter().flatten() {
+        let _ = writeln!(out, "    ferro_string_drop(&{s});");
+    }
+    if strings.iter().any(Option::is_some) {
+        let _ = writeln!(out, "    }}");
+    }
+}
+
+/// Writes `pieces` to `stream`, with `values` in the placeholders, or
+/// the strings made for them.
+fn write_pieces(
+    m: &FirModule,
+    stream: &str,
+    pieces: &[FmtPiece],
+    values: &[(String, Ty)],
+    strings: &[Option<String>],
+    out: &mut String,
+) {
+    let mut args = values.iter().zip(strings);
+    for piece in pieces {
+        let line = match piece {
+            FmtPiece::Lit(s) => {
+                let text = c_string(s);
+                format!("ferro_write_str({stream}, {text}, {});", s.len())
+            }
+            FmtPiece::Arg { debug } => {
+                match args.next().expect("placeholder count checked by sema") {
+                    (_, Some(s)) => write_value(m, stream, s, Ty::STRING, false),
+                    ((v, ty), None) => write_value(m, stream, v, *ty, *debug),
+                }
+            }
+        };
+        let _ = writeln!(out, "    {line}");
+    }
+}
+
+/// Which blocks of `f` can be reached from the entry block.
+fn reachable(f: &FirFn) -> Vec<bool> {
+    let mut seen = vec![false; f.blocks.len()];
+    let mut work = vec![BlockId(0)];
+    while let Some(b) = work.pop() {
+        if std::mem::replace(&mut seen[b.0 as usize], true) {
+            continue;
+        }
+        work.extend(f.blocks[b.0 as usize].term.successors());
+    }
+    seen
+}
+
 struct FnGen<'a> {
     m: &'a FirModule,
     f: &'a FirFn,
@@ -185,6 +276,7 @@ struct FnGen<'a> {
     span: Span,
     /// The paths for `#line`; see `LineMap::paths`.
     paths: &'a [String],
+    panics: &'a PanicFns,
     /// `(offset in out, .fe file and line)`: the C from each offset on was
     /// generated for that line.
     marks: Vec<(usize, (FileId, usize))>,
@@ -211,7 +303,7 @@ impl FnGen<'_> {
         let body = self.out.len();
         // Code after a `!` value, as in `g(1, return n)`, is unreachable
         // and may use the never-made value; it isn't emitted.
-        let reachable = self.reachable();
+        let reachable = reachable(self.f);
         for (i, bb) in self.f.blocks.iter().enumerate() {
             if !reachable[i] {
                 continue;
@@ -253,19 +345,6 @@ impl FnGen<'_> {
             self.out.push_str(text);
             pos += text.len();
         }
-    }
-
-    /// Which blocks can be reached from the entry block.
-    fn reachable(&self) -> Vec<bool> {
-        let mut seen = vec![false; self.f.blocks.len()];
-        let mut work = vec![BlockId(0)];
-        while let Some(b) = work.pop() {
-            if std::mem::replace(&mut seen[b.0 as usize], true) {
-                continue;
-            }
-            work.extend(self.f.blocks[b.0 as usize].term.successors());
-        }
-        seen
     }
 
     /// Records that the C written next is for the `.fe` line of `span`,
@@ -423,17 +502,7 @@ impl FnGen<'_> {
                     ops.join(", "),
                 )
             }
-            Rvalue::Variant(ty, v, ops) => {
-                let c_ty = c_type(self.m, *ty);
-                if ops.is_empty() {
-                    return format!("(({c_ty}){{ .tag = {v} }})");
-                }
-                let ops: Vec<String> = ops.iter().map(|o| self.operand(o)).collect();
-                format!(
-                    "(({c_ty}){{ .tag = {v}, .u.v{v} = {{ {} }} }})",
-                    ops.join(", ")
-                )
-            }
+            Rvalue::Variant(..) => unreachable!("`statement` builds variants"),
             Rvalue::Unary(UnOp::Neg, a) => match self.int_suffix(self.ty(a)) {
                 Some(sfx) => format!("ferro_neg_{sfx}({}, {})", self.operand(a), self.loc(span)),
                 None => format!("(-{})", self.operand(a)),
@@ -516,6 +585,9 @@ impl FnGen<'_> {
         self.span = s.span;
         self.mark_line(s.span);
         match &s.kind {
+            StatementKind::Assign(place, Rvalue::Variant(ty, v, ops)) => {
+                self.variant(place, *ty, *v, ops)
+            }
             StatementKind::Assign(place, rv) => {
                 let rhs = self.rvalue(rv, place, s.span);
                 let _ = writeln!(self.out, "    {} = {rhs};", self.place(place));
@@ -531,6 +603,26 @@ impl FnGen<'_> {
                 };
             }
         }
+    }
+
+    /// Stores variant `v` of the enum type `ty` with the fields `ops` in
+    /// `dest`. A C initializer would also set every byte that only larger
+    /// variants use to 0, which costs time: C compilers don't leave that out
+    /// of a loop around `f(x).unwrap()`, whose error is rarely looked at.
+    fn variant(&mut self, dest: &Place, ty: Ty, v: u32, ops: &[Operand]) {
+        let dest = self.place(dest);
+        if ops.is_empty() {
+            let _ = writeln!(self.out, "    {dest}.tag = {v};");
+            return;
+        }
+        // The fields can come from the old value of `dest`.
+        let c_ty = c_type(self.m, ty);
+        let _ = write!(self.out, "    {{ {c_ty} ferro_v; ferro_v.tag = {v};");
+        for (i, op) in ops.iter().enumerate() {
+            let field = variant_field_name(self.m, ty, v, i as u32);
+            let _ = write!(self.out, " ferro_v.{field} = {};", self.operand(op));
+        }
+        let _ = writeln!(self.out, " {dest} = ferro_v; }}");
     }
 
     /// A call of the `String` method `m`, implemented by the runtime. The
@@ -685,76 +777,30 @@ impl FnGen<'_> {
         args.iter().map(|a| (self.operand(a), self.ty(a))).collect()
     }
 
-    /// Runs the program's `to_string` for the placeholders that need it,
-    /// from left to right and before anything is written. So what a
-    /// `to_string` prints itself can't end up in the middle of the line.
-    /// Gives, for each argument, the C variable with its string, if it has
-    /// one. If there are any, that opens a C block, which `drop_strings`
-    /// closes.
-    fn user_strings(
-        &mut self,
-        pieces: &[FmtPiece],
-        values: &[(String, Ty)],
-    ) -> Vec<Option<String>> {
-        let placeholders = pieces.iter().filter_map(|p| match p {
-            FmtPiece::Lit(_) => None,
-            FmtPiece::Arg { debug } => Some(*debug),
-        });
-        let strings: Vec<Option<String>> = placeholders
-            .zip(values)
-            .map(|(debug, (v, ty))| match debug {
-                true => None,
-                false => user_string(self.m, v, *ty),
-            })
-            .collect();
-        if strings.iter().any(Option::is_some) {
-            let _ = writeln!(self.out, "    {{");
-        }
-        let mut names = vec![];
-        for (i, call) in strings.into_iter().enumerate() {
-            names.push(call.map(|call| {
-                let _ = writeln!(self.out, "    ferro_string ferro_s{i} = {call};");
-                format!("ferro_s{i}")
-            }));
-        }
-        names
-    }
-
-    /// Drops what `user_strings` made.
-    fn drop_strings(&mut self, strings: &[Option<String>]) {
-        for s in strings.iter().flatten() {
-            let _ = writeln!(self.out, "    ferro_string_drop(&{s});");
-        }
-        if strings.iter().any(Option::is_some) {
-            let _ = writeln!(self.out, "    }}");
-        }
-    }
-
-    /// Writes `pieces` to `stream`, with `values` in the placeholders, or
-    /// the strings made for them.
-    fn write_pieces(
-        &mut self,
-        stream: &str,
-        pieces: &[FmtPiece],
-        values: &[(String, Ty)],
-        strings: &[Option<String>],
-    ) {
-        let mut args = values.iter().zip(strings);
-        for piece in pieces {
-            let line = match piece {
-                FmtPiece::Lit(s) => {
-                    let text = c_string(s);
-                    format!("ferro_write_str({stream}, {text}, {});", s.len())
+    /// Ends the program with a message. One made of values is written by a
+    /// function of its own.
+    fn panic(&mut self, message: &PanicMessage, args: &[Operand], span: Span) {
+        let loc = self.loc(span);
+        let text = match message {
+            PanicMessage::Assert(written) => {
+                let file = self.sources.file_at(written.lo);
+                let at = |pos: u32| (pos - file.start()) as usize;
+                let written = &file.text[at(written.lo)..at(written.hi)];
+                format!("assertion failed: {}", panic::condition(written))
+            }
+            PanicMessage::Format(pieces) => match pieces.as_slice() {
+                [FmtPiece::Lit(text)] => text.clone(),
+                _ => {
+                    let values = self.values(args);
+                    let tys = values.iter().map(|(_, ty)| *ty).collect();
+                    let name = self.panics.name(pieces, tys);
+                    let args: String = values.iter().map(|(v, _)| format!(", {v}")).collect();
+                    let _ = writeln!(self.out, "    {name}({loc}{args});");
+                    return;
                 }
-                FmtPiece::Arg { debug } => {
-                    match args.next().expect("placeholder count checked by sema") {
-                        (_, Some(s)) => write_value(self.m, stream, s, Ty::STRING, false),
-                        ((v, ty), None) => write_value(self.m, stream, v, *ty, *debug),
-                    }
-                }
-            };
-            let _ = writeln!(self.out, "    {line}");
-        }
+            },
+        };
+        let _ = writeln!(self.out, "    ferro_panic({}, {loc});", c_string(&text));
     }
 
     /// Stores the `String` that `pieces` give with `values` in `dest`.
@@ -776,12 +822,12 @@ impl FnGen<'_> {
             let _ = writeln!(self.out, "    {dest} = {whole};");
             return;
         }
-        let strings = self.user_strings(pieces, values);
+        let strings = user_strings(self.m, pieces, values, self.out);
         let _ = writeln!(self.out, "    {{ ferro_text ferro_t;");
         let _ = writeln!(self.out, "    FILE *ferro_f = ferro_text_open(&ferro_t);");
-        self.write_pieces("ferro_f", pieces, values, &strings);
+        write_pieces(self.m, "ferro_f", pieces, values, &strings, self.out);
         let _ = writeln!(self.out, "    {dest} = ferro_text_close(&ferro_t); }}");
-        self.drop_strings(&strings);
+        drop_strings(&strings, self.out);
     }
 
     fn terminator(&mut self, t: &Terminator) {
@@ -871,23 +917,16 @@ impl FnGen<'_> {
                     } => {
                         let stream = if *stderr { "stderr" } else { "stdout" };
                         let values = self.values(args);
-                        let strings = self.user_strings(pieces, &values);
-                        self.write_pieces(stream, pieces, &values, &strings);
+                        let strings = user_strings(self.m, pieces, &values, self.out);
+                        write_pieces(self.m, stream, pieces, &values, &strings, self.out);
                         if *newline {
                             let _ = writeln!(self.out, "    ferro_write_newline({stream});");
                         }
-                        self.drop_strings(&strings);
+                        drop_strings(&strings, self.out);
                         let _ = writeln!(self.out, "    {} = 0;", self.place(dest));
                     }
                     Callee::Format { pieces } => self.format(pieces, &self.values(args), dest),
-                    Callee::Panic { message } => {
-                        let _ = writeln!(
-                            self.out,
-                            "    ferro_panic({}, {});",
-                            c_string(message),
-                            self.loc(*span)
-                        );
-                    }
+                    Callee::Panic { message } => self.panic(message, args, *span),
                     // A bitwise exchange: both values stay owned, by the
                     // other place.
                     Callee::MemSwap => {
@@ -1095,6 +1134,31 @@ impl Hash for P {}
         // `P` has its own `cmp`, for the tuple too.
         assert_eq!(made("let _ = (1, P { x: 2 }) < (2, P { x: 1 })"), [0, 1, 0]);
         assert_eq!(made("let _ = Some(Box.new(q.p.hash())).hash()"), [0, 0, 2]);
+    }
+
+    /// A message with values in it is written by one function for each
+    /// message and types, and nothing of it is in the function that panics.
+    #[test]
+    fn panics_with_values_share_functions() {
+        let src = "\
+fn get(r: Result[int, String]) -> int { r.unwrap() }
+fn main() {
+    let r: Result[bool, String] = Ok(true)
+    assert(r.unwrap())
+    let c: Result[int, char] = Ok(1)
+    assert_eq(c.unwrap(), get(Ok(1)))
+    assert_eq(2, 2)
+    return
+    panic(\"{}\", 1.5)
+}
+";
+        let c = generate_c(SourceFile::new("t.fe", src));
+        let made = |l: &&str| l.starts_with("static _Noreturn");
+        // `unwrap` for a `String` and a `char`, and `assert_eq` for `int`s.
+        assert_eq!(c.lines().filter(made).count(), 3, "{c}");
+        let main = &c[c.find("f_main(void) {").unwrap()..];
+        assert!(!main.contains("stderr"), "{c}");
+        assert!(main.contains("ferro_panic(\"assertion failed: r.unwrap()\", "));
     }
 
     #[test]

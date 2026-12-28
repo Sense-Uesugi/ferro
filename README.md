@@ -18,6 +18,7 @@ Ferro is a compiled programming language for people who like Go's simple syntax 
 - Prints your own types with `{}` once they implement `Display`, and builds strings with `format`.
 - Reads standard input with `read_line` and files with `read_file`.
 - Panics with a source location on overflow, division by zero, out-of-bounds indexing, and `unwrap` of `None`/`Err`.
+- Has `assert(cond)` and `assert_eq(a, b)`, which panic with the condition or both values, and `panic` with a format string like that of `println`.
 - Reports errors with a code, the source line, and a hint when a fix is mechanical.
 - Runs programs with `ferro run`, builds them with `ferro build`, and type-checks them without generating code with `ferro check`.
 - Comes with example programs in [`examples/`](examples/README.md).
