@@ -5,7 +5,7 @@ description: "How Ferro compares with Go, Rust, C and C++ at running and buildin
 
 import BenchmarkTables from '../../../components/BenchmarkTables.astro';
 
-These benchmarks compare Ferro with Go, Rust, C and C++ on two things: how fast programs run, and how long they take to build. They are small, and they come from one machine, so read them as a rough position and not as a ranking.
+These benchmarks compare Ferro with Go, Rust, C and C++ on two things: how fast programs run, and how long they take to build. They are small, and they come from one virtual machine in the cloud, with nothing else running, so read them as a rough position and not as a ranking.
 
 ## Running programs
 
@@ -14,7 +14,7 @@ Small programs, each written the same way in all five languages: the same algori
 <BenchmarkTables show="programs" />
 
 - **Mandelbrot** is a plain loop over floats, and all five come out level.
-- **Matrix multiply** indexes two vectors of vectors in its inner loop, so it is a test of bounds checks more than of floats. The slow time for Rust is about this one loop: with the checks taken out, the same program took 48 ms, as long as C. With them, its compiler writes the running sum to memory at every step. Rust programmers would often use iterators here, which need no checks.
+- **Matrix multiply** indexes two vectors of vectors in its inner loop, so it is a test of bounds checks more than of floats. The slow time for Rust is about this one loop: with the checks taken out, the same program took 48 ms, as long as C. With them, its compiler writes the running sum to memory at every step. Rust programmers would often use iterators here, which need fewer checks.
 - **Fannkuch** shuffles integers inside a short vector, so it leans on indexing and bounds checks.
 - **Binary trees** builds and frees about 4.6 million nodes. In Ferro, an `Option[Box[T]]` stores a tag next to the pointer, which makes each node twice the size it is in Rust, where `None` is a null pointer.
 - **Sorting** sorts 400,000 numbers, then as many records by a key that repeats. Each program uses its library's sort with a comparison function. Ferro's `sort_by` and Rust's keep equal items in order. In Go and C++, the records use the stable sort and the numbers the faster one. C's `qsort` makes no promise about equal items, so its comparison looks at the original position too.
