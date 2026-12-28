@@ -11,12 +11,7 @@ use ferro_syntax::ast::{ExprKind, PackageId};
 /// A program of `packages`, each with its files as (name, text). The first
 /// one has `main`.
 fn program(packages: &[&[(&str, &str)]]) -> Program {
-    let mut program = Program {
-        name: "app".to_string(),
-        output: "app".to_string(),
-        needs_main: true,
-        ..Program::default()
-    };
+    let mut program = Program::new("app");
     for (i, files) in packages.iter().enumerate() {
         let files = files
             .iter()
@@ -53,16 +48,16 @@ impl Point {
     fn sum(&self) -> int { self.x + $N }
 }
 impl[A: Clone] Pair[A] { fn first(&self) -> A { self.a.clone() } }
-impl Display for Point { fn fmt(&self) -> String { "point $N" } }
+impl Display for Point { fn to_string(&self) -> String { "point $N" } }
 impl Eq for Point {}
 fn same[T: Named](x: &T) -> String { x.name() }
-fn helper(p: &Point) -> int { let add = fn(n) => n + p.sum(); add($N) }
+fn helper(p: &Point) -> int { let sum = p.sum(); let add = fn(n: int) => n + sum; add($N) }
 fn all() {
     let p = Point.new(1)
     let q: Pair[Point] = Pair { a: Point.new(2), b: $E }
     println("$N: {:?} {} {} {}", p, p, helper(&p), p == q.first())
     println("$N: {:?} {}", q, same(&q.a))
-    let k = $V
+    let k: Kind = $V
     let named: Box[dyn Named] = Box.new(Point.new(3))
     match &k { One(n) => println("{}", n), $V => println("$N: {} {}", same(&k), named.name()) }
 }
@@ -132,6 +127,7 @@ fn a_panic_names_the_file_of_its_package() {
 fn a_package_does_not_see_the_names_of_another() {
     let lib = "\
 type Thing struct { n: int }
+type Kind enum { Round }
 trait Shape { fn area(&self) -> int }
 fn make() -> Thing { Thing { n: 1 } }
 ";
@@ -143,6 +139,7 @@ fn h() { let t = Thing { n: 1 } }
 impl Thing { fn m(&self) {} }
 impl Shape for int { fn area(&self) -> int { 1 } }
 fn i() { Thing.new() }
+fn j() { let k = Round; 1.area() }
 ";
     let program = program(&[&[("main.fe", main)], &[("b/lib.fe", lib)]]);
     let text = check(&program);
@@ -154,6 +151,8 @@ fn i() { Thing.new() }
         (5, "E0204"),
         (6, "E0204"),
         (7, "E0201"),
+        (8, "E0201"),
+        (8, "E0225"),
     ] {
         let at = format!("--> main.fe:{line}:");
         let found = text
@@ -161,12 +160,10 @@ fn i() { Thing.new() }
             .any(|d| d.contains(&at) && d.contains(code));
         assert!(found, "no {code} on line {line}:\n{text}");
     }
-    assert_eq!(text.matches("error[").count(), 7, "{text}");
+    assert_eq!(text.matches("error[").count(), 9, "{text}");
     // Not even in hints.
-    assert!(
-        !text.contains("lib.fe") && !text.contains("similar"),
-        "{text}"
-    );
+    let other = ["lib.fe", "Kind", "the trait `Shape`"];
+    assert!(!other.iter().any(|s| text.contains(s)), "{text}");
 }
 
 /// What a package calls its own doesn't hide a built-in thing, or take a

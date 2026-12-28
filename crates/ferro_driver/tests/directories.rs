@@ -197,7 +197,7 @@ error[E0202]: mismatched types
  --> c.fe:1:13
   |
 1 | fn boom() { 1 }
-  |             ^ expected `()`, found `int`
+  |             ^ expected `()`, found `i64`
 
 error[E0201]: cannot find value `x` in this scope
  --> c.fe:2:10

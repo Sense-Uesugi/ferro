@@ -144,6 +144,13 @@ impl Checker<'_> {
         })
     }
 
+    /// The traits that the package declares, in order, for hints.
+    pub(crate) fn own_traits(&self) -> Vec<TraitId> {
+        let mut traits: Vec<TraitId> = self.names().traits.values().copied().collect();
+        traits.sort();
+        traits
+    }
+
     /// The names of all traits, for hints.
     pub(crate) fn trait_names(&self) -> Vec<&str> {
         let user = self.names().traits.keys().map(|&s| self.name(s));

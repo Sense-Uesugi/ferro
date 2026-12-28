@@ -6,7 +6,7 @@ use ferro_diag::{FileId, SourceFile, SourceMap, SourceTooLarge};
 use ferro_syntax::ast::PackageId;
 
 /// The source of a program.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Program {
     /// What messages call it: the name of its file or directory.
     pub name: String,
@@ -38,9 +38,8 @@ impl Program {
         let (mut program, files) = if path.is_dir() {
             let name = dir_name(path);
             let program = Program {
-                output: name.clone(),
-                name,
-                ..Program::default()
+                needs_main: false,
+                ..Program::new(name)
             };
             let names = package_files(path)?.into_iter();
             let files = names.map(|name| (path.join(&name), name)).collect();
@@ -71,13 +70,23 @@ impl Program {
         Ok(program)
     }
 
+    /// A program called `name`, still without packages.
+    pub fn new(name: impl Into<String>) -> Program {
+        let name = name.into();
+        Program {
+            output: name.clone(),
+            name,
+            sources: SourceMap::new(),
+            packages: vec![],
+            needs_main: true,
+        }
+    }
+
     /// A program for the file `name`, without the file.
     fn of_file(name: &str) -> Program {
         Program {
-            name: name.to_string(),
             output: lossy(Path::new(name).file_stem()),
-            needs_main: true,
-            ..Program::default()
+            ..Program::new(name)
         }
     }
 
