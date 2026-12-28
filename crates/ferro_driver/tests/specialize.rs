@@ -369,7 +369,7 @@ fn write_main(m: &mut FirModule, count: usize) {
         stmts: vec![],
         term: Terminator::Return,
     });
-    let main = m.main;
+    let main = m.main.unwrap();
     m.fns[main].locals = locals;
     m.fns[main].blocks = blocks;
 }
