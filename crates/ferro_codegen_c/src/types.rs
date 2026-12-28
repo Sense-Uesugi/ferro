@@ -1076,7 +1076,7 @@ mod tests {
         let vec_bool = tcx.lookup(&TyKind::Vec(Ty::BOOL)).unwrap();
         let m = FirModule {
             fns: vec![],
-            main: 0,
+            main: Some(0),
             tcx,
             ops: Default::default(),
             dyn_fns: Default::default(),

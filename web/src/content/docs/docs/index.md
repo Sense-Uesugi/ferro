@@ -38,7 +38,7 @@ For longer programs, see the [examples](../../../../../examples/README.md): Fizz
 2. [Values and variables](02-values-and-variables.md): types, number literals, conversions, `let` and `var`, assignment, scope
 3. [Expressions and operators](03-expressions-and-operators.md): arithmetic, comparison, logic, precedence, blocks
 4. [Functions and control flow](04-functions-and-control-flow.md): `fn`, `if`, `while`, `for` over ranges and vectors, `loop`, `break`, `continue`, `return`
-5. [Printing, panics and overflow](05-printing-panics-and-overflow.md): `print`, `println`, `format`, format strings, `panic`, runtime checks
+5. [Printing, panics and overflow](05-printing-panics-and-overflow.md): `print`, `println`, `format`, format strings, `panic`, `assert`, `assert_eq`, runtime checks
 6. [Tuples](06-tuples.md): tuple values and types, `.0` access, destructuring with `let`
 7. [Structs and methods](07-structs-and-methods.md): declaring structs, literals, fields, `impl`, methods, `Self`
 8. [Enums](08-enums.md): declaring enums, variants with fields, building enum values
@@ -49,7 +49,7 @@ For longer programs, see the [examples](../../../../../examples/README.md): Fizz
 13. [Strings](13-strings.md): `String`, literals as values, printing, `==`, `+`, the methods, `chars`/`split_whitespace`, `parse_int`/`parse_float`, ownership, `std.mem.take`
 14. [Vectors](14-vectors.md): `Vec[T]`, `vec[...]` literals, the methods, indexing and bounds checks, `for` loops over `&v` and `&mut v`, elements and ownership, the aliasing rules for elements and loops, recursive types through `Vec`
 15. [Input and files](15-input-and-files.md): `read_line`, `read_file`, their errors
-16. [The `ferro` tool](16-the-ferro-tool.md): `run`, `build`, `check`, and their flags
+16. [The `ferro` tool](16-the-ferro-tool.md): `run`, `build`, `check`, programs of several files, and the options
 17. [Error reference](17-errors.md): every compiler error code and what it means
 18. [Sharing with Rc](18-rc.md): `Rc[T]`, handles and `.clone()`, `Rc.count`, `Rc.ptr_eq`, `Rc.try_unwrap`, why shared values are read-only, shared lists. Read it after [Boxes](11-boxes.md)
 19. [Generics](19-generics.md): type parameters on functions, structs, enums and `impl` blocks, type arguments, the bounds `Copy`, `Clone`, `Eq`, `Ord` and `Hash`
@@ -65,7 +65,7 @@ For longer programs, see the [examples](../../../../../examples/README.md): Fizz
 | All integer widths, `f32`/`f64`, `char`, `as_` conversions | Implemented |
 | Tuples, `{:?}` debug printing | Implemented |
 | Functions, `let`/`var`, `if`/`while`/`loop` | Implemented |
-| `print`/`println`/`eprintln`, `format`, `panic` | Implemented |
+| `print`/`println`/`eprintln`, `format`, `panic`, `assert`, `assert_eq` | Implemented |
 | Overflow and division checks | Implemented |
 | Structs, methods, `impl`, `Self` | Implemented |
 | Enums with data | Implemented |
@@ -89,7 +89,8 @@ For longer programs, see the [examples](../../../../../examples/README.md): Fizz
 | Functions as values, closures, `fn` and `mut fn` types; `map`, `and_then`, `unwrap_or_else`, `map_err`, `filter`, `retain`, `sort_by` | Implemented |
 | `dyn Trait`: `Box[dyn Shape]`, `Rc[dyn Shape]`, `&dyn Shape` | Implemented |
 | Debug builds that `gdb` and sanitizers map back to `.fe` lines (`#line`) | Implemented |
-| The `ferro` tool: `run`, `build`, `check`, `--release`, `--emit=c`, `--timings`, `--cc`, `--color` | Implemented |
+| Programs of several files: all `.fe` files in a directory | Implemented |
+| The `ferro` tool: `run`, `build`, `check`, `--release`, `--emit=c`, `--timings`, `--cc`, `--color`, `--help`, `--version` | Implemented |
 | Coloured diagnostics | Implemented |
 | Example programs in `examples/` | Implemented |
 | Compile-speed benchmark in [`bench/`](../../../../../bench/README.md) | Implemented |
@@ -101,8 +102,8 @@ For longer programs, see the [examples](../../../../../examples/README.md): Fizz
 
 Each version has a list of things that must hold before it is finished: section 6 of the [v0.1 design spec](../../../../../docs/superpowers/specs/2026-12-08-ferro-v0.1-design.md#6-v01-definition-of-done) and section 9 of the [v0.2 design spec](../../../../../docs/superpowers/specs/2026-12-24-ferro-v0.2-design.md#9-definition-of-done). In short:
 
-- **The example programs print what they should.** `cargo test -p ferro_tests` builds and runs every program in [`examples/`](../../../../../examples/) and `tests/run/`, and compares its output with the `// expect:` block at the end of the file. v0.2's finish line is [`hashmap.fe`](../../../../../examples/hashmap.fe), a hash map written in Ferro.
-- **Every program that worked still works.** The v0.1 tests run unchanged.
+- **The example programs print what they should.** `cargo test -p ferro_tests` builds and runs every program in [`examples/`](../../../../../examples/) and `tests/run/`, and compares its output with the `// expect:` block in it. v0.2's finish line is [`hashmap.fe`](../../../../../examples/hashmap.fe), a hash map written in Ferro.
+- **Every program that worked still works.** The v0.1 tests run unchanged, except that `unwrap()` on an `Err` now also prints the error.
 - **Every rule has a test that breaks it.** Each file in `tests/fail/` must produce exactly the errors that its `// error:` comments list.
 - **No memory errors.** Every run test also runs under AddressSanitizer and UndefinedBehaviorSanitizer, with gcc and with clang. Any report fails the test.
 - **`ferro check` stays fast.** It takes under 50 ms on each example. `python3 bench/run.py` measures it; see [`bench/`](../../../../../bench/README.md).
