@@ -1662,30 +1662,27 @@ impl Checker<'_> {
     /// `E.V`, if the package declares an enum `E` with a variant `V` called
     /// `sym`.
     pub(crate) fn find_variant(&self, sym: Symbol) -> Option<String> {
-        let tcx = &self.t.tcx;
-        // `Ordering` isn't the program's: `Less` stays a name for anything.
-        let types = self.names().types.values();
-        let enums = types.filter_map(|&decl| {
-            // The first one that is declared, but generic ones last.
-            let (order, name, kind) = match decl {
-                TypeRef::Ty(ty) if tcx.is_ordering(ty) => return None,
+        let enums = &self.names().enums;
+        let path = |&decl: &TypeRef| {
+            let (name, kind) = match decl {
                 TypeRef::Ty(ty) => {
-                    let (id, def) = tcx.adt_of(ty)?;
-                    ((false, id.0), &def.name, &def.kind)
+                    let (_, def) = self.t.tcx.adt_of(ty)?;
+                    (&def.name, &def.kind)
                 }
                 TypeRef::Template(t) => {
-                    let def = tcx.template(t);
-                    ((true, t.0), &def.name, &def.kind)
+                    let def = self.t.tcx.template(t);
+                    (&def.name, &def.kind)
                 }
             };
             let AdtKind::Enum(variants) = kind else {
                 return None;
             };
             let v = variants.iter().find(|v| v.sym == sym)?;
-            Some((order, name, &v.name))
-        });
-        let (_, name, variant) = enums.min_by_key(|(order, _, _)| *order)?;
-        Some(format!("{name}.{variant}"))
+            Some(format!("{name}.{}", v.name))
+        };
+        let is_plain = |decl: &&TypeRef| matches!(decl, TypeRef::Ty(_));
+        let plain = enums.iter().filter(is_plain).find_map(path);
+        plain.or_else(|| enums.iter().filter(|e| !is_plain(e)).find_map(path))
     }
 
     fn is_enum(&self, ty: Ty) -> bool {

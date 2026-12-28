@@ -114,6 +114,8 @@ pub(crate) struct Names {
     pub(crate) fns: HashMap<Symbol, FnId>,
     /// User-defined types.
     pub(crate) types: HashMap<Symbol, TypeRef>,
+    /// Those that are enums, in order.
+    pub(crate) enums: Vec<TypeRef>,
     /// The name of every user-defined type, where it is declared. Complete
     /// before the first type parameter is declared.
     pub(crate) type_spans: HashMap<Symbol, Span>,
@@ -511,6 +513,9 @@ impl Checker<'_> {
                 }))
             };
             self.names_mut().types.insert(name.sym, decl);
+            if let Item::Enum(_) = &self.m.items[i] {
+                self.names_mut().enums.push(decl);
+            }
             decls.push((decl, i, std::mem::take(&mut self.type_params)));
         }
         self.collect_impl_headers();
