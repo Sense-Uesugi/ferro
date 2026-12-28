@@ -1,0 +1,98 @@
+// Closures and `dyn`: captured references and boxes, closures in methods of
+// a type behind `dyn`, and closures as arguments of its methods.
+trait Step {
+    fn at(&self, n: int) -> int
+    fn each(&self, f: &mut fn(int)) { for i in 0..3 { f(self.at(i)) } }
+    fn sum(&self) -> int {
+        var total = 0
+        self.each(fn(n) { total += n })
+        total
+    }
+    fn change(&mut self, f: fn(int) -> int)
+    fn later(&self) -> fn(int) -> int
+}
+type Times struct { k: int }
+type Table struct { rows: Vec[int], name: String }
+impl Step for Times {
+    fn at(&self, n: int) -> int { self.k * n }
+    fn change(&mut self, f: fn(int) -> int) { self.k = f(self.k) }
+    fn later(&self) -> fn(int) -> int {
+        let k = self.k
+        fn(n) => n * k
+    }
+}
+impl Step for Table {
+    fn at(&self, n: int) -> int { self.rows[n] }
+    fn change(&mut self, f: fn(int) -> int) {
+        for r in &mut self.rows { *r = f(*r) }
+    }
+    fn later(&self) -> fn(int) -> int {
+        let rows = self.rows.clone()
+        fn(n) => rows[n]
+    }
+}
+impl Drop for Table { fn drop(&mut self) { println("drop {}", self.name) } }
+type Adder struct { f: fn(int) -> int }
+impl Step for Adder {
+    fn at(&self, n: int) -> int { (self.f)(n) }
+    fn change(&mut self, f: fn(int) -> int) {
+        let old = std.mem.replace(&mut self.f, f)
+        let _ = old(1)
+    }
+    fn later(&self) -> fn(int) -> int { fn(n) => n }
+}
+
+fn apply(f: &fn(int) -> int) -> int { f(1) + f(2) }
+fn by_ref(s: &dyn Step) -> int { apply(fn(n) => s.at(n)) }
+fn by_mut(s: &mut dyn Step) -> int {
+    let n = twice(fn() { s.change(fn(n) => n + 1) })
+    n + s.at(1)
+}
+fn twice(f: &mut fn()) -> int {
+    f()
+    f()
+    2
+}
+fn keep(b: Box[dyn Step]) -> fn(int) -> int { fn(n) => b.at(n) }
+fn share(r: &Rc[dyn Step]) -> fn(int) -> int {
+    let r = r.clone()
+    fn(n) => r.at(n) + r.sum()
+}
+
+fn main() {
+    var all: Vec[Box[dyn Step]] = vec[
+        Box.new(Times { k: 2 }),
+        Box.new(Table { rows: vec[5, 6, 7], name: "table" }),
+        Box.new(Adder { f: fn(n) => n + 100 }),
+    ]
+    for s in &mut all {
+        println("{} {}", s.sum(), by_ref(s))
+        println("{}", by_mut(s))
+        println("{}", s.later()(1))
+    }
+    let f = keep(all.remove(1))
+    println("{} {}", f(0), f(2))
+    let r: Rc[dyn Step] = Rc.new(Table { rows: vec[1, 2, 3], name: "shared" })
+    let g = share(&r)
+    println("{} {}", Rc.count(&r), g(1))
+    let make: fn(int) -> Box[dyn Step] = fn(k) => Box.new(Times { k: k })
+    println("{}", make(4).sum())
+    all.sort_by(fn(a, b) => b.sum() < a.sum())
+    println("{}", all[0].sum())
+}
+// expect:
+// 6 6
+// 6
+// 4
+// 18 13
+// 10
+// 8
+// 303 203
+// 4
+// 1
+// 7 9
+// 2 8
+// 12
+// 12
+// drop shared
+// drop table

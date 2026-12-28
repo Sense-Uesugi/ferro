@@ -1,0 +1,335 @@
+// The map of `examples/hashmap.fe`, checked against a plain vector of pairs
+// in thousands of random steps. Keys and values hold a handle to a token, so
+// the token's count tells how many of them are alive, and the values can't be
+// cloned.
+
+type Entry[K, V] struct {
+    hash: uint
+    key: K
+    value: V
+}
+
+// The entries are spread over buckets by the hashes of their keys. There
+// are at least as many buckets as entries, so a bucket holds one or two,
+// and looking up a key compares it with those only.
+type HashMap[K: Hash + Eq, V] struct {
+    buckets: Vec[Vec[Entry[K, V]]]
+    count: int
+}
+
+impl[K: Hash + Eq, V] HashMap[K, V] {
+    fn new() -> Self {
+        Self { buckets: vec[], count: 0 }
+    }
+
+    fn len(&self) -> int {
+        self.count
+    }
+
+    fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    // The bucket for keys with this hash. The number of buckets is a power
+    // of two, so this takes the lowest bits of the hash.
+    fn bucket(&self, hash: uint) -> int {
+        (hash & (self.buckets.len() - 1).as_uint()).as_int()
+    }
+
+    // Where `key` is: its bucket, and its place in there. The hashes are
+    // compared first, because that is quick and most keys differ in them.
+    fn find(&self, hash: uint, key: &K) -> Option[(int, int)] {
+        if self.is_empty() {
+            return None
+        }
+        let b = self.bucket(hash)
+        for i in 0..self.buckets[b].len() {
+            if self.buckets[b][i].hash == hash && self.buckets[b][i].key == *key {
+                return Some((b, i))
+            }
+        }
+        None
+    }
+
+    // Adds an entry whose key isn't in the map yet.
+    fn add(&mut self, hash: uint, key: K, value: V) {
+        if self.count == self.buckets.len() {
+            self.grow()
+        }
+        let b = self.bucket(hash)
+        self.buckets[b].push(Entry { hash, key, value })
+        self.count += 1
+    }
+
+    // Doubles the number of buckets and moves every entry to its new one.
+    fn grow(&mut self) {
+        var old = std.mem.take(&mut self.buckets)
+        let size = if old.is_empty() { 8 } else { old.len() * 2 }
+        for _ in 0..size {
+            self.buckets.push(vec[])
+        }
+        while let Some(bucket) = old.pop() {
+            var bucket = bucket
+            while let Some(entry) = bucket.pop() {
+                let b = self.bucket(entry.hash)
+                self.buckets[b].push(entry)
+            }
+        }
+    }
+
+    // Sets the value of `key`, and returns the one it had before.
+    fn insert(&mut self, key: K, value: V) -> Option[V] {
+        let hash = key.hash()
+        match self.find(hash, &key) {
+            Some((b, i)) => Some(std.mem.replace(&mut self.buckets[b][i].value, value))
+            None => {
+                self.add(hash, key, value)
+                None
+            }
+        }
+    }
+
+    // Changes the value of `key` in place with `f`. A key that isn't there
+    // is added first, with the value `default`.
+    fn update(&mut self, key: K, default: V, f: &mut fn(&mut V)) {
+        let hash = key.hash()
+        match self.find(hash, &key) {
+            Some((b, i)) => f(&mut self.buckets[b][i].value)
+            None => {
+                var value = default
+                f(&mut value)
+                self.add(hash, key, value)
+            }
+        }
+    }
+
+    fn contains_key(&self, key: &K) -> bool {
+        self.find(key.hash(), key).is_some()
+    }
+
+    // Takes `key` out of the map and returns its value. The last entry of
+    // the bucket fills the gap, so no others have to move.
+    fn remove(&mut self, key: &K) -> Option[V] {
+        let (b, i) = self.find(key.hash(), key)?
+        let last = self.buckets[b].len() - 1
+        self.buckets[b].swap(i, last)
+        self.count -= 1
+        let Entry { value, .. } = self.buckets[b].remove(last)
+        Some(value)
+    }
+
+    // Calls `f` with the value of `key`, for values that can't be cloned.
+    fn with[R](&self, key: &K, f: &fn(&V) -> R) -> Option[R] {
+        let (b, i) = self.find(key.hash(), key)?
+        Some(f(&self.buckets[b][i].value))
+    }
+
+    // Calls `f` with every key and its value. The order is that of the
+    // buckets, which means nothing, but it is the same in every run.
+    fn each(&self, f: &mut fn(&K, &V)) {
+        for bucket in &self.buckets {
+            for entry in bucket {
+                f(&entry.key, &entry.value)
+            }
+        }
+    }
+
+    // Moves all keys and values out, in no particular order either.
+    fn into_entries(self) -> Vec[(K, V)] {
+        var HashMap { buckets, .. } = self
+        var entries: Vec[(K, V)] = vec[]
+        while let Some(bucket) = buckets.pop() {
+            var bucket = bucket
+            while let Some(Entry { key, value, .. }) = bucket.pop() {
+                entries.push((key, value))
+            }
+        }
+        entries
+    }
+}
+
+// A reference can't be returned, so `get` returns a copy of the value. That
+// takes values that can be copied; the methods above don't ask for that.
+impl[K: Hash + Eq, V: Clone] HashMap[K, V] {
+    fn get(&self, key: &K) -> Option[V] {
+        let (b, i) = self.find(key.hash(), key)?
+        Some(self.buckets[b][i].value.clone())
+    }
+}
+
+// Equal if the numbers are. With `spread` 3 there are only three different
+// hashes, so the buckets fill up.
+type Key struct { n: int, spread: int, alive: Rc[()] }
+
+impl Eq for Key { fn eq(&self, other: &Self) -> bool { self.n == other.n } }
+impl Hash for Key { fn hash(&self) -> uint { (self.n % self.spread).hash() } }
+
+// `Drop` without `Clone`: no copy can be made.
+type Value struct { n: int, text: String, alive: Rc[()] }
+
+impl Drop for Value { fn drop(&mut self) { self.text.push('.') } }
+
+type Random struct { x: int }
+
+impl Random {
+    fn below(&mut self, n: int) -> int {
+        self.x = (self.x * 1103515245 + 12345) % 2147483648
+        self.x / 65536 % n
+    }
+}
+
+// `panic` takes no arguments to format.
+fn fail(message: String) {
+    println("{}", message)
+    panic("wrong")
+}
+
+type Test struct {
+    map: HashMap[Key, Value]
+    model: Vec[(int, int)]
+    keys: Rc[()]
+    values: Rc[()]
+    spread: int
+    random: Random
+}
+
+impl Test {
+    fn new(spread: int) -> Test {
+        Test {
+            map: HashMap.new(), model: vec[], keys: Rc.new(()), values: Rc.new(()),
+            spread, random: Random { x: spread }
+        }
+    }
+
+    fn key(&self, n: int) -> Key { Key { n, spread: self.spread, alive: self.keys.clone() } }
+    fn value(&self, n: int) -> Value {
+        Value { n, text: format("value {}", n), alive: self.values.clone() }
+    }
+
+    fn place(&self, n: int) -> Option[int] {
+        for i in 0..self.model.len() {
+            if self.model[i].0 == n { return Some(i) }
+        }
+        None
+    }
+
+    fn insert(&mut self, k: int, v: int) {
+        let old = self.map.insert(self.key(k), self.value(v)).map(fn(v) => v.n)
+        let expected = match self.place(k) {
+            Some(i) => Some(std.mem.replace(&mut self.model[i].1, v))
+            None => { self.model.push((k, v)); None }
+        }
+        self.same("insert", old, expected)
+    }
+
+    fn update(&mut self, k: int, by: int) {
+        self.map.update(self.key(k), self.value(0), fn(v) {
+            v.n += by
+            v.text = format("value {}", v.n)
+        })
+        match self.place(k) {
+            Some(i) => self.model[i].1 += by
+            None => self.model.push((k, by))
+        }
+    }
+
+    fn remove(&mut self, k: int) {
+        let old = self.map.remove(&self.key(k)).map(fn(v) => v.n)
+        let expected = self.place(k).map(fn(i) => self.model.remove(i).1)
+        self.same("remove", old, expected)
+    }
+
+    fn look(&self, k: int) {
+        let key = self.key(k)
+        let found = self.map.with(&key, fn(v) => v.n)
+        if self.map.contains_key(&key) != found.is_some() { fail(format("contains_key {}", k)) }
+        self.same("get", found, self.place(k).map(fn(i) => self.model[i].1))
+    }
+
+    fn same(&self, what: String, got: Option[int], expected: Option[int]) {
+        if got != expected { fail(format("{}: {:?}, not {:?}", what, got, expected)) }
+    }
+
+    // As many entries, keys and values as there should be, and no others.
+    fn check(&self) {
+        let n = self.model.len()
+        if self.map.len() != n || self.map.is_empty() != (n == 0) { fail(format("len {}", n)) }
+        if Rc.count(&self.keys) != n + 1 { fail(format("{} keys", Rc.count(&self.keys))) }
+        if Rc.count(&self.values) != n + 1 { fail(format("{} values", Rc.count(&self.values))) }
+        var sum = 0
+        var seen = 0
+        self.map.each(fn(k, v) {
+            if v.text != format("value {}", v.n) { fail(v.text.clone()) }
+            sum += k.n * v.n
+            seen += 1
+        })
+        for (k, v) in &self.model { sum -= k * v }
+        if sum != 0 || seen != n { fail(format("each: {} {}", sum, seen)) }
+    }
+
+    // `inserts` of ten steps add something, the others remove or look.
+    fn steps(&mut self, count: int, keys: int, inserts: int) {
+        for step in 0..count {
+            let k = self.random.below(keys)
+            if self.random.below(10) < inserts {
+                if step % 2 == 0 { self.insert(k, step) } else { self.update(k, step) }
+            } else if step % 3 == 0 {
+                self.look(k)
+            } else {
+                self.remove(k)
+            }
+            if step % 50 == 0 { self.check() }
+        }
+        self.check()
+    }
+}
+
+fn run(name: String, spread: int, count: int, keys: int) {
+    var t = Test.new(spread)
+    t.steps(count, keys, 5)
+    // More comes in than goes out, so the map grows between the removals.
+    t.steps(count, keys * 4, 8)
+    let (most, size) = (t.map.len(), t.map.buckets.len())
+    if size < most { fail(format("{} buckets for {}", size, most)) }
+    t.steps(count, keys * 4, 2)
+    println("{}: {} steps, {} entries, then {}", name, 3 * count, most, t.map.len())
+
+    // The entries come out as they are in the model, once each.
+    let Test { map, model, keys, values, .. } = t
+    var model = model
+    var entries = map.into_entries()
+    entries.sort_by(fn(a, b) => a.0.n < b.0.n)
+    model.sort_by(fn(a, b) => a.0 < b.0)
+    if entries.map(fn(e) => (e.0.n, e.1.n)) != model { fail("into_entries") }
+    println("{}", Rc.count(&keys) == model.len() + 1 && Rc.count(&values) == model.len() + 1)
+    entries.clear()
+    println("{} {}", Rc.count(&keys), Rc.count(&values))
+}
+
+// Leaves with a full map, through `?`.
+fn exits(keys: &Rc[()]) -> Option[int] {
+    var map: HashMap[Key, int] = HashMap.new()
+    for n in 0..20 {
+        map.update(Key { n, spread: 100, alive: keys.clone() }, n, fn(v) { *v *= 2 })
+    }
+    let missing = Key { n: 20, spread: 100, alive: keys.clone() }
+    println("{:?} {}", map.get(&Key { n: 19, spread: 100, alive: keys.clone() }), Rc.count(keys))
+    map.remove(&missing)
+}
+
+fn main() {
+    run("spread", 1000000, 4000, 200)
+    run("crowded", 3, 1000, 50)
+    let keys = Rc.new(())
+    println("{:?} {}", exits(&keys), Rc.count(&keys))
+}
+
+// expect:
+// spread: 12000 steps, 693 entries, then 247
+// true
+// 1 1
+// crowded: 3000 steps, 166 entries, then 56
+// true
+// 1 1
+// Some(38) 23
+// None 1

@@ -1,0 +1,16 @@
+type Word struct { text: String, seen: int }
+
+fn main() {
+    var words = vec[
+        Word { text: "iron", seen: 3 },
+        Word { text: "rust", seen: 9 },
+        Word { text: "a", seen: 7 },
+    ]
+    var letters = 0
+    words.retain(fn(w) {
+        letters += w.text.len()
+        w.text.len() > 1
+    })
+    words.sort_by(fn(a, b) => a.seen > b.seen)
+    println("{} of {} letters", words[0].text, letters)
+}

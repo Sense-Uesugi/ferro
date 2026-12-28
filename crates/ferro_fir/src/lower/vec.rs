@@ -18,7 +18,7 @@ impl<'a> FnLowerer<'a> {
         args: &[ExprId],
         span: Span,
     ) {
-        let vec_ty = self.tcx.auto_deref(self.t.ty(recv));
+        let vec_ty = self.tcx.auto_deref(self.t.value_ty(recv));
         let mutable = m.receiver() == ReceiverKind::RefMut;
         let param = self
             .t
@@ -40,7 +40,7 @@ impl<'a> FnLowerer<'a> {
         args: &[ExprId],
         span: Span,
     ) {
-        let vec_ty = self.tcx.auto_deref(self.t.ty(recv));
+        let vec_ty = self.tcx.auto_deref(self.t.value_ty(recv));
         let mutable = match m.receiver() {
             ReceiverKind::Value => None,
             ReceiverKind::Ref => Some(false),
@@ -55,7 +55,7 @@ impl<'a> FnLowerer<'a> {
         };
         let mut ops = vec![recv];
         ops.extend(self.operands(args));
-        if self.t.ty(args[0]) == Ty::NEVER {
+        if self.t.value_ty(args[0]) == Ty::NEVER {
             // `v.map(return 3)`: nothing to call.
             return;
         }

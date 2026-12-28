@@ -108,7 +108,6 @@ impl Checker<'_> {
                 }
                 ok
             }
-            // `Dyn` is an error already.
             TypeExprKind::Named(_) | TypeExprKind::Unit | TypeExprKind::Dyn(_) => true,
         }
     }
@@ -701,7 +700,15 @@ impl MoveCheck<'_, '_> {
             None => d,
         };
         // Following a hint must not lead straight into the next error.
-        let d = if self.cx.t.tcx.holds_fn(moved) && d.code != "E0307" {
+        let d = if self.cx.t.tcx.dyn_of(moved).is_some() {
+            let mut d = d;
+            let msg = "call its methods where it is, or borrow it with";
+            d.hints = vec![match text.contains("this value") {
+                true => "keep the value in a variable, and call its methods there".to_string(),
+                false => format!("{msg} `&{text}` in a call"),
+            }];
+            d.note("the size of a `dyn` value isn't known, so it can't leave its place")
+        } else if self.cx.t.tcx.never_cloned(moved).is_some() && d.code != "E0307" {
             let mut d = d;
             d.hints = vec![match self.cx.place_mutability(e) {
                 PlaceMut::BehindRef(false) => "use it where it is, or borrow it".to_string(),
@@ -1001,7 +1008,7 @@ impl MoveCheck<'_, '_> {
                 ),
             };
             let d = moved_from_closure(&name).primary(c.span, label);
-            let d = if self.cx.t.tcx.holds_fn(ty) {
+            let d = if self.cx.t.tcx.never_cloned(ty).is_some() {
                 d
             } else {
                 d.hint(hint)

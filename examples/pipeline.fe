@@ -1,0 +1,145 @@
+// Sends lines of text through a chain of steps that is put together while
+// the program runs. Shows `dyn`: a vector of boxes with values of different
+// types, a `&mut dyn` parameter, and a trait with a default method.
+
+// One step of the pipeline.
+trait Step {
+    // What becomes of a line: `None` if it goes no further.
+    fn apply(&mut self, line: &String) -> Option[String]
+
+    // What the step has to say at the end. Most have nothing.
+    fn summary(&self) -> Option[String] {
+        None
+    }
+}
+
+// Lets the lines through that aren't too long, and counts the others.
+type Short struct {
+    max: int
+    dropped: int
+}
+
+impl Step for Short {
+    fn apply(&mut self, line: &String) -> Option[String] {
+        if line.chars().len() <= self.max {
+            return Some(line.clone())
+        }
+        self.dropped += 1
+        None
+    }
+
+    fn summary(&self) -> Option[String] {
+        Some(format("{} longer than {}", self.dropped, self.max))
+    }
+}
+
+// Puts a number in front of each line.
+type Number struct {
+    next: int
+}
+
+impl Step for Number {
+    fn apply(&mut self, line: &String) -> Option[String] {
+        self.next += 1
+        Some(format("{}. {}", self.next, line))
+    }
+}
+
+// Any function from a line to a line can be a step.
+type Map struct {
+    f: fn(&String) -> String
+}
+
+impl Step for Map {
+    fn apply(&mut self, line: &String) -> Option[String] {
+        Some((self.f)(line))
+    }
+}
+
+// The step with this name. Each `return` makes a box of another type, and
+// all of them become a `Box[dyn Step]`.
+fn step(name: &String) -> Result[Box[dyn Step], String] {
+    if *name == "trim" {
+        return Ok(Box.new(Map { f: fn(line) => line.trim() }))
+    }
+    if *name == "upper" {
+        return Ok(Box.new(Map { f: fn(line) => line.to_upper() }))
+    }
+    if *name == "number" {
+        return Ok(Box.new(Number { next: 0 }))
+    }
+    match name.parse_int() {
+        Ok(max) => Ok(Box.new(Short { max: max, dropped: 0 }))
+        Err(_) => Err(format("there is no step `{}`", name))
+    }
+}
+
+fn pipeline(names: &String) -> Result[Vec[Box[dyn Step]], String] {
+    var steps: Vec[Box[dyn Step]] = vec[]
+    let list = names.split_whitespace()
+    for name in &list {
+        steps.push(step(name)?)
+    }
+    Ok(steps)
+}
+
+// A `&mut dyn Step` can point to any step, in a box or not.
+fn announce(step: &mut dyn Step, line: &String) {
+    if let Some(line) = step.apply(line) {
+        println("== {} ==", line)
+    }
+}
+
+fn run(names: &String, text: &Vec[String]) -> Result[int, String] {
+    var steps = pipeline(names)?
+    announce(&mut Map { f: fn(line) => line.trim() }, names)
+
+    var printed = 0
+    for line in text {
+        var current = Some(line.clone())
+        for step in &mut steps {
+            current = match &current {
+                Some(line) => step.apply(line)
+                None => None
+            }
+        }
+        if let Some(line) = current {
+            println("{}", line)
+            printed += 1
+        }
+    }
+    for step in &steps {
+        if let Some(text) = step.summary() {
+            println("({})", text)
+        }
+    }
+    Ok(printed)
+}
+
+fn main() {
+    let text = vec["  the box  ", "a very long line about boxes", " and the table"]
+    let chains = vec["trim number", " trim 13 upper number ", "trim reverse"]
+    for names in &chains {
+        match run(names, &text) {
+            Ok(n) => println("printed {} of {}", n, text.len())
+            Err(problem) => println("error: {}", problem)
+        }
+        println("")
+    }
+}
+
+// expect:
+// == trim number ==
+// 1. the box
+// 2. a very long line about boxes
+// 3. and the table
+// printed 3 of 3
+//
+// == trim 13 upper number ==
+// 1. THE BOX
+// 2. AND THE TABLE
+// (1 longer than 13)
+// printed 2 of 3
+//
+// error: there is no step `reverse`
+//

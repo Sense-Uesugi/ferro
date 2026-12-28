@@ -12,6 +12,7 @@ use ferro_syntax::Symbol;
 use ferro_syntax::ast::*;
 
 use crate::check::{Checker, Generic, is_builtin_type_name, is_reserved_type_name};
+use crate::dyn_::NO_DYN_CLONE;
 use crate::own::TypePos;
 use crate::{Bound, Op, ParamDef, ParamId, TemplateId, Ty, TyKind};
 
@@ -50,6 +51,8 @@ pub(crate) enum ArgFault {
     Ref,
     /// It is or contains `!` (E0236).
     Never,
+    /// It is a `dyn` type, or has one where the size matters (E0269).
+    Dyn,
     /// It is or contains the error type: reported already.
     Error,
 }
@@ -336,7 +339,7 @@ impl Checker<'_> {
     ) -> bool {
         let mut ok = true;
         for (i, (&p, &ty)) in params.iter().zip(args).enumerate() {
-            if self.arg_fault(ty).is_some() {
+            if self.arg_fault_of(p, ty).is_some() {
                 continue;
             }
             let def = self.t.tcx.param(p);
@@ -394,6 +397,9 @@ impl Checker<'_> {
             Bound::Eq => Op::Eq,
             Bound::Ord => Op::Ord,
             Bound::Hash => Op::Hash,
+            Bound::Clone if self.t.tcx.dyn_of(missing.ty).is_some() => {
+                return d.hint(NO_DYN_CLONE);
+            }
             Bound::Copy | Bound::Clone | Bound::Drop | Bound::User(_) => return d,
         };
         if op == Op::Hash && matches!(self.t.tcx.kind(missing.ty), TyKind::Float(_)) {
@@ -453,8 +459,8 @@ impl Checker<'_> {
     fn param_without(&self, ty: Ty, b: Bound) -> Option<(ParamId, Bound)> {
         let tcx = &self.t.tcx;
         let missing = tcx.find_impl(b, ty).err()?;
-        // No bound makes a function `Clone`.
-        if b == Bound::Clone && tcx.holds_fn(ty) {
+        // No bound makes a function or a `dyn` value `Clone`.
+        if b == Bound::Clone && tcx.never_cloned(ty).is_some() {
             return None;
         }
         if missing.ty != ty {
@@ -495,6 +501,7 @@ impl Checker<'_> {
                 TyKind::Ref(..) if in_sig => {}
                 TyKind::Ref(..) => fault = Some(ArgFault::Ref),
                 TyKind::Never => fault = fault.or(Some(ArgFault::Never)),
+                TyKind::Dyn(_) => fault = fault.or(Some(ArgFault::Dyn)),
                 TyKind::Fn { .. } => parts_in_sig = true,
                 TyKind::FnRef { .. } => {
                     if !in_sig {
@@ -519,10 +526,26 @@ impl Checker<'_> {
                 | TyKind::Rc(_)
                 | TyKind::Env(_) => {}
             }
-            let parts = self.t.tcx.parts(kind).iter();
-            todo.extend(parts.map(|&t| (t, parts_in_sig)));
+            // The contents of a box, an `Rc` or a reference are the place for
+            // a `dyn` type.
+            if self.t.tcx.dyn_inside(ty).is_none() {
+                let parts = self.t.tcx.parts(kind).iter();
+                todo.extend(parts.map(|&t| (t, parts_in_sig)));
+            }
         }
         fault
+    }
+
+    /// `arg_fault` for the argument of the parameter `p`. `Self` in the
+    /// functions of a trait may be the `dyn` type of that trait: they only
+    /// take a reference to it (E0268).
+    pub(crate) fn arg_fault_of(&self, p: ParamId, ty: Ty) -> Option<ArgFault> {
+        let tcx = &self.t.tcx;
+        let of_trait = tcx.dyn_of(ty).is_some_and(|b| tcx.param(p).bounds == [b]);
+        match tcx.is_self_param(p) && of_trait {
+            true => None,
+            false => self.arg_fault(ty),
+        }
     }
 
     /// The name and the type arguments of `Name[..]`, if `e` has that form

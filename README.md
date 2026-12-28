@@ -1,6 +1,6 @@
 # Ferro
 
-Ferro is a compiled programming language for people who like Go's simple syntax and fast builds but want Rust's memory safety: ownership instead of a garbage collector, enums with data, and `Option`/`Result` instead of nil. It is an early learning project at v0.1, and it is not ready for production use.
+Ferro is a compiled programming language for people who like Go's simple syntax and fast builds but want Rust's memory safety: ownership instead of a garbage collector, enums with data, and `Option`/`Result` instead of nil. It is an early learning project at v0.2, and it is not ready for production use.
 
 ## What it can do
 
@@ -14,6 +14,7 @@ Ferro is a compiled programming language for people who like Go's simple syntax 
 - Has generic functions, types and methods, with bounds such as `Copy`, `Clone`, `Eq` and `Ord`, compiled to one copy for each type.
 - Has traits with default methods and associated functions, for your own types and the built-in ones, and as bounds in generic code.
 - Has functions as values and closures, which own what they capture or borrow it for a call, and methods such as `map`, `filter` and `sort_by` that take them.
+- Mixes types behind one trait with `dyn`: `Vec[Box[dyn Shape]]`, `fn show(s: &dyn Shape)`.
 - Prints your own types with `{}` once they implement `Display`, and builds strings with `format`.
 - Reads standard input with `read_line` and files with `read_file`.
 - Panics with a source location on overflow, division by zero, out-of-bounds indexing, and `unwrap` of `None`/`Err`.

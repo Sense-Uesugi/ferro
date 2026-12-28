@@ -471,19 +471,21 @@ impl Checker<'_> {
             }
             let name = self.name(local.name).to_string();
             let label = format!("`{name}` is a `{}`", self.ty_name(local.ty));
+            let owned = self.t.tcx.strip_refs(local.ty);
+            let straight = "pass the closure straight to a function that takes a `&fn(..)`";
             let hint = if self.t.tcx.fn_ty(local.ty).is_some() {
-                "pass the closure straight to a function that takes a `&fn(..)`, or take an owned function, `fn(..)`".to_string()
+                format!("{straight}, or take an owned function, `fn(..)`")
+            } else if self.t.tcx.dyn_of(owned).is_some() {
+                let owned = self.ty_name(owned);
+                format!("{straight}, or take an `Rc[{owned}]` and capture a clone of that")
             } else {
-                format!(
-                    "pass the closure straight to a function that takes a `&fn(..)`, or capture a copy made before it: `{name}.clone()`"
-                )
+                format!("{straight}, or capture a copy made before it: `{name}.clone()`")
             };
             let d = Diagnostic::error(
                 "E0310",
                 "a closure that is stored can't capture a reference",
             );
             let d = d.primary(c.span, label).hint(hint);
-            let owned = self.t.tcx.strip_refs(local.ty);
             self.err(self.with_clone_help(d, owned));
         }
     }

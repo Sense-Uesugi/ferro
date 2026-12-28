@@ -72,7 +72,7 @@ impl<'a> FnLowerer<'a> {
     /// never produces a value (`for x in return`): it has been lowered,
     /// and there is no loop.
     fn for_start(&mut self, target: ForTarget) -> Option<Start> {
-        let never = |s: &Self, e: ExprId| s.t.ty(e) == Ty::NEVER;
+        let never = |s: &Self, e: ExprId| s.t.value_ty(e) == Ty::NEVER;
         match target {
             ForTarget::Range(lo, hi) => {
                 if never(self, lo) || never(self, hi) {
@@ -106,7 +106,7 @@ impl<'a> FnLowerer<'a> {
                     _ => self.deref_place_of(e),
                 };
                 let tcx = &self.tcx;
-                let target_ty = self.t.ty(e);
+                let target_ty = self.t.value_ty(e);
                 let vec_ty = tcx.auto_deref(target_ty);
                 let elem = tcx.vec_elem(vec_ty).expect("sema checked the target");
                 let mutable = tcx.deref_mutability(target_ty) == Some(true);

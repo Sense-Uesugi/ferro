@@ -1,0 +1,77 @@
+// Two uses of one `dyn` value at a time, as in the static case.
+trait Shape {
+    fn area(&self) -> f64
+    fn grow(&mut self) {}
+    fn join(&mut self, other: &dyn Shape) {}
+    fn take(&mut self, n: f64) {}
+}
+type Circle struct { r: f64 }
+impl Shape for Circle { fn area(&self) -> f64 { self.r } }
+
+type Holder struct { a: Box[dyn Shape], b: Box[dyn Shape], n: f64 }
+fn two(a: &mut dyn Shape, b: &dyn Shape) {}
+fn both(a: &mut dyn Shape, b: &mut dyn Shape) {}
+fn swap_box(b: &mut Box[dyn Shape], d: &dyn Shape) {}
+fn push(v: &mut Vec[Box[dyn Shape]], d: &dyn Shape) {}
+fn eat(b: Box[dyn Shape], d: &dyn Shape) {}
+fn reset(b: &mut Box[dyn Shape]) -> f64 { *b = Box.new(Circle { r: 1.0 }); 1.0 }
+
+fn arguments(x: Box[dyn Shape], c: Circle, h: Holder) {
+    var (x, c, h) = (x, c, h)
+    two(&mut x, &x) // error: E0303 @ 21
+    both(&mut *x, &mut *x) // error: E0303 @ 22
+    both(&mut c, &mut c) // error: E0303 @ 23
+    two(&mut c, &c) // error: E0303 @ 24
+    two(&mut h.a, &h.b)
+    two(&mut h.a, &h.a) // error: E0303 @ 26
+    swap_box(&mut x, &*x) // error: E0303 @ 27
+    x.join(&x) // error: E0303 @ 28
+    h.a.join(&h.b)
+    x.take(x.area())
+    x.take(reset(&mut x)) // error: E0303 @ 31
+    Shape.join(&mut x, &x)
+// error: E0241 @ 32:11
+// error: E0303 @ 32:24
+}
+fn vectors(v: Vec[Box[dyn Shape]]) {
+    var v = v
+    push(&mut v, &v[0]) // error: E0303 @ 38
+    v[0].join(&v[1]) // error: E0303 @ 39
+    for s in &v {
+        v.push(Box.new(Circle { r: s.area() })) // error: E0304 @ 41
+    }
+}
+// The box goes away while it is borrowed.
+fn moved(b: Box[dyn Shape]) {
+    eat(b, &b) // error: E0303 @ 46
+}
+fn matched(o: Option[Box[dyn Shape]]) {
+    var o = o
+    match &o {
+        Some(s) => {
+            o = None // error: E0304 @ 52
+            println("{}", s.area())
+        }
+        None => {}
+    }
+    if let Some(s) = &mut o {
+        o = None // error: E0304 @ 58
+        s.grow()
+    }
+}
+// A closure that borrows what a `dyn` reference points to.
+fn run(f: &fn() -> f64) -> f64 { f() }
+fn call(f: fn() -> f64) -> f64 { f() }
+fn closures(d: &dyn Shape, m: &mut dyn Shape, b: Box[dyn Shape]) -> fn() -> f64 {
+    var b = b
+    let f = fn() => d.area() // error: E0310 @ 67
+    m.take(call(fn() => m.area())) // error: E0310 @ 68
+    b.take(call(fn() { b = Box.new(Circle { r: 1.0 }); 1.0 }))
+// error: E0302 @ 69:24
+// error: E0303 @ 69:24
+    let g = fn() => b.area()
+    b = Box.new(Circle { r: 1.0 })
+    fn() => d.area() // error: E0310 @ 74
+}
+
+fn main() {}

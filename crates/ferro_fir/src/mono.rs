@@ -41,6 +41,7 @@ pub fn specialize(m: FirModule) -> Result<FirModule, Box<Diagnostic>> {
     if !m.has_generics() && user_ops.is_empty() {
         return Ok(m);
     }
+    let dyn_sigs = dyn_sigs(&m);
     let mut fns = vec![];
     let sources: Vec<Source> = m
         .fns
@@ -66,6 +67,8 @@ pub fn specialize(m: FirModule) -> Result<FirModule, Box<Diagnostic>> {
         known: HashMap::new(),
         user_ops,
         ops: HashMap::new(),
+        dyn_fns: HashMap::new(),
+        dyn_sigs,
     };
     for f in &mut fns {
         s.queue_calls(f)?;
@@ -83,7 +86,31 @@ pub fn specialize(m: FirModule) -> Result<FirModule, Box<Diagnostic>> {
         main,
         tcx: s.tcx,
         ops: s.ops,
+        dyn_fns: s.dyn_fns,
+        dyn_sigs: s.dyn_sigs,
     })
+}
+
+/// The signatures of the methods of every trait with a `dyn` type. They
+/// don't mention `Self`, so they are the same for every type.
+fn dyn_sigs(m: &FirModule) -> HashMap<TraitId, Vec<DynSig>> {
+    let mut sigs = HashMap::new();
+    for ty in m.tcx.all() {
+        let Some(Bound::User(t)) = m.tcx.dyn_of(ty) else {
+            continue;
+        };
+        let methods = m.tcx.trait_def(t).methods.iter().map(|method| {
+            let f = &m.fns[method.func.0 as usize];
+            let receiver = m.tcx.pointee(f.locals[1].ty);
+            DynSig {
+                mutable: receiver.expect("a method takes a reference").1,
+                params: f.locals[2..=f.param_count].iter().map(|l| l.ty).collect(),
+                ret: f.ret_ty,
+            }
+        });
+        sigs.insert(t, methods.collect());
+    }
+    sigs
 }
 
 /// What a function of the generic program becomes.
@@ -112,6 +139,9 @@ struct Specializer {
     user_ops: Vec<Op>,
     /// See `FirModule::ops`.
     ops: HashMap<(Op, Ty), Option<usize>>,
+    /// See `FirModule`.
+    dyn_fns: HashMap<(TraitId, Ty), Vec<usize>>,
+    dyn_sigs: HashMap<TraitId, Vec<DynSig>>,
 }
 
 impl Specializer {
@@ -152,17 +182,26 @@ impl Specializer {
         }
         for bb in &mut f.blocks {
             for s in &mut bb.stmts {
-                if let StatementKind::Assign(_, rv) = &mut s.kind
-                    && let Some((func, args)) = rv.function_mut()
-                {
+                let StatementKind::Assign(_, rv) = &mut s.kind else {
+                    continue;
+                };
+                if let Some((func, args)) = rv.function_mut() {
                     *func = self.target(*func, std::mem::take(args), s.span)?;
+                }
+                if let Rvalue::Dyn(value, ty) = rv {
+                    let held = operand_type(&self.tcx, &f.locals, value);
+                    self.queue_dyn(held, *ty, s.span)?;
                 }
             }
             let Terminator::Call { callee, span, .. } = &mut bb.term else {
                 continue;
             };
             match callee {
-                Callee::Fn(i, args) => *i = self.target(*i, std::mem::take(args), *span)?,
+                Callee::Fn(i, args) => match self.dyn_method(*i, args) {
+                    Some((t, n)) => *callee = Callee::Dyn(t, n),
+                    None => *i = self.target(*i, std::mem::take(args), *span)?,
+                },
+                Callee::Dyn(..) => unreachable!("made here, once for each call"),
                 Callee::Op(op, ty) => {
                     if let Some(&Some(i)) = self.ops.get(&(*op, *ty)) {
                         *callee = Callee::Fn(i, vec![]);
@@ -183,6 +222,37 @@ impl Specializer {
                 | Callee::ReadFile => {}
             }
         }
+        Ok(())
+    }
+
+    /// The method that a call of function `i` of the generic program is, if
+    /// it is on a value of a `dyn` type.
+    fn dyn_method(&self, i: usize, args: &[Ty]) -> Option<(TraitId, usize)> {
+        let Source::Generic(f) = &self.sources[i] else {
+            return None;
+        };
+        let method = f.trait_method?;
+        self.tcx.dyn_of(args[0]).map(|_| method)
+    }
+
+    /// Asks for the functions in the table that `pointer`, a box, an `Rc` or
+    /// a reference, gets when it becomes a `ty`.
+    fn queue_dyn(&mut self, pointer: Ty, ty: Ty, span: Span) -> Result<(), Box<Diagnostic>> {
+        let held = self.tcx.deref_target(pointer);
+        let held = held.expect("a pointer becomes a `dyn` type");
+        let bound = self.tcx.dyn_inside(ty).and_then(|d| self.tcx.dyn_of(d));
+        let Some(Bound::User(t)) = bound else {
+            return Ok(());
+        };
+        if self.dyn_fns.contains_key(&(t, held)) {
+            return Ok(());
+        }
+        let methods = self.tcx.trait_def(t).methods.clone();
+        let mut fns = vec![];
+        for method in methods {
+            fns.push(self.target(method.func.0 as usize, vec![held], span)?);
+        }
+        self.dyn_fns.insert((t, held), fns);
         Ok(())
     }
 
@@ -311,7 +381,7 @@ fn rvalue_tys(rv: &mut Rvalue, g: &mut impl FnMut(&mut Ty)) {
             operand_ty(a, g);
             operand_ty(b, g);
         }
-        Rvalue::Cast(a, ty) => {
+        Rvalue::Cast(a, ty) | Rvalue::Dyn(a, ty) => {
             operand_ty(a, g);
             g(ty);
         }
@@ -335,6 +405,18 @@ fn rvalue_tys(rv: &mut Rvalue, g: &mut impl FnMut(&mut Ty)) {
         | Rvalue::Discriminant(_)
         | Rvalue::Clone(_)
         | Rvalue::Str(_) => {}
+    }
+}
+
+/// The type of `op` in a function with the locals `locals`.
+fn operand_type(tcx: &TyCtx, locals: &[LocalDecl], op: &Operand) -> Ty {
+    match op {
+        Operand::Copy(p) | Operand::Move(p) => {
+            let ty = locals[p.local.0 as usize].ty;
+            let part = |ty, &proj: &Proj| project_ty(tcx, ty, proj).expect("a valid projection");
+            p.proj.iter().fold(ty, part)
+        }
+        Operand::Const(_, ty) => *ty,
     }
 }
 
@@ -367,6 +449,8 @@ pub(crate) mod tests {
                     main: 0,
                     tcx: TyCtx::new(),
                     ops: HashMap::new(),
+                    dyn_fns: HashMap::new(),
+                    dyn_sigs: HashMap::new(),
                 },
                 calls: 0,
             }
