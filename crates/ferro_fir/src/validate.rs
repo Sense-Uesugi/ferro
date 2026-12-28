@@ -1003,11 +1003,14 @@ impl Validator<'_> {
                         self.expect_ty("call destination", dest_ty, Ty::STRING)?;
                         self.format_args(pieces, args)
                     }
-                    Callee::Panic { .. } => {
+                    Callee::Panic { message } => {
                         if target.is_some() {
                             return Err("panic call must not return".into());
                         }
-                        Ok(())
+                        match message {
+                            PanicMessage::Format(pieces) => self.format_args(pieces, args),
+                            PanicMessage::Assert(_) => self.format_args(&[], args),
+                        }
                     }
                     Callee::MemSwap | Callee::MemReplace => {
                         let swap = matches!(callee, Callee::MemSwap);

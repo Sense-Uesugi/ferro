@@ -433,9 +433,29 @@ impl Checker<'_> {
         ty
     }
 
-    /// Checks the two operands of a binary operator that must have the same
-    /// type. A number literal on the left takes its type from the right
-    /// (`2 + x`). Returns the operand type, or `None` after an error.
+    /// E0241 for the argument `a` of `assert_eq`, whose type `ty` has no
+    /// `Eq`.
+    fn not_comparable(&mut self, a: ExprId, ty: Ty) {
+        let msg = format!("`{}` doesn't implement `Eq`", self.ty_name(ty));
+        let d = Diagnostic::error("E0241", msg)
+            .primary(self.span(a), "`assert_eq` compares its arguments with `==`");
+        let d = match (&self.m.expr(a).kind, self.t.tcx.pointee(ty)) {
+            (ExprKind::Ref(..), Some(_)) => {
+                d.hint("leave out the `&`: `assert_eq` only borrows its arguments")
+            }
+            (_, Some(_)) => {
+                let text = self.place_text(a);
+                d.hint(format!("compare what the reference points to: `*{text}`"))
+            }
+            _ => self.without_op(d, ty, Bound::Eq),
+        };
+        self.err(d);
+    }
+
+    /// Checks the two operands of a binary operator, or the arguments of
+    /// `assert_eq` (then `e` is the call), that must have the same type. A
+    /// number literal on the left takes its type from the right (`2 + x`).
+    /// Returns the operand type, or `None` after an error.
     fn same_type_operands(
         &mut self,
         e: ExprId,
@@ -467,8 +487,12 @@ impl Checker<'_> {
                 let span = self.span(first);
                 self.coerce(ty, lit_ty, span);
             } else {
-                let span = self.span(e);
-                self.op_error(span, op.as_str(), ty);
+                if let ExprKind::Call(..) = self.m.expr(e).kind {
+                    self.not_comparable(first, ty);
+                } else {
+                    let span = self.span(e);
+                    self.op_error(span, op.as_str(), ty);
+                }
                 if !swapped {
                     // With the left type as a hint, `o == None` reports
                     // only the operator.
@@ -1002,6 +1026,8 @@ impl Checker<'_> {
             "eprintln" => Builtin::Eprintln,
             "format" => Builtin::Format,
             "panic" => Builtin::Panic,
+            "assert" => Builtin::Assert,
+            "assert_eq" => Builtin::AssertEq,
             "read_line" => Builtin::ReadLine,
             "read_file" => Builtin::ReadFile,
             _ => return None,
@@ -1818,14 +1844,19 @@ impl Checker<'_> {
     }
 
     fn builtin_call(&mut self, call: ExprId, b: Builtin, sym: Symbol, args: &[ExprId]) -> Ty {
-        if matches!(b, Builtin::ReadLine | Builtin::ReadFile) {
-            return self.io_call(call, b, args);
-        }
         let ret = match b {
             Builtin::Print | Builtin::Println | Builtin::Eprintln => Ty::UNIT,
             Builtin::Format => Ty::STRING,
             Builtin::Panic => Ty::NEVER,
-            Builtin::ReadLine | Builtin::ReadFile => unreachable!("checked above"),
+            Builtin::ReadLine | Builtin::ReadFile => return self.io_call(call, b, args),
+            Builtin::Assert => {
+                self.check_call_args(call, "function `assert`", &[Ty::BOOL], args);
+                return Ty::UNIT;
+            }
+            Builtin::AssertEq => {
+                self.assert_eq_call(call, args);
+                return Ty::UNIT;
+            }
         };
         let call_span = self.span(call);
         let fname = self.name(sym).to_string();
@@ -1842,7 +1873,7 @@ impl Checker<'_> {
             .primary(call_span, "");
             let d = match args.first() {
                 Some(a) if self.t.ty(*a) == Ty::STRING && b == Builtin::Panic => d.hint(
-                    "the message is written in place; to show a `String`, print it with `eprintln(\"{}\", s)` first",
+                    "the message is written in place; a `String` goes in through a placeholder: `panic(\"{}\", s)`",
                 ),
                 Some(a) if self.t.ty(*a) == Ty::STRING && b == Builtin::Format => d.hint(
                     "the format string is written in place; a `String` goes in through a placeholder: `format(\"{}\", s)`",
@@ -1857,14 +1888,9 @@ impl Checker<'_> {
         };
         self.t.expr_ty[args[0].0 as usize] = Ty::UNIT;
         let fmt_span = self.span(args[0]);
-        if b == Builtin::Panic {
-            self.check_args_only(&args[1..]);
-            if args.len() != 1 {
-                self.err(
-                    Diagnostic::error("E0217", "`panic` takes exactly one string literal")
-                        .primary(call_span, ""),
-                );
-            }
+        if b == Builtin::Panic && args.len() == 1 {
+            // Not a format string: `panic("bad {")` was always allowed.
+            self.t.fmt.insert(call, vec![FmtPiece::Lit(lit)]);
             return ret;
         }
         let pieces = match parse_format(&lit) {
@@ -1923,6 +1949,18 @@ impl Checker<'_> {
         }
         self.t.fmt.insert(call, pieces);
         ret
+    }
+
+    /// `assert_eq(a, b)`: two values that `a == b` could compare.
+    fn assert_eq_call(&mut self, call: ExprId, args: &[ExprId]) {
+        let &[a, b] = args else {
+            // The number is wrong; there are no types to compare with.
+            self.check_arg_count(call, "function `assert_eq`", &[Ty::ERROR; 2], args);
+            self.check_args_only(args);
+            return;
+        };
+        let ty = self.same_type_operands(call, BinOp::Eq, a, b, None);
+        self.intern_operand_ref(ty);
     }
 
     /// `read_line()` or `read_file(path)`, which are called like

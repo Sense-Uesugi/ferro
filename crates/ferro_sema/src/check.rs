@@ -2193,7 +2193,7 @@ fn main() { var s = String.new()\n let _ = std.mem.take(&mut s)\n var o = Some(s
         assert_eq!(codes("fn f(s: String[int]) {}\nfn main() {}"), ["E0236"]);
         let t = texts("fn main() { let s = \"a\"\n println(s)\n panic(s) }");
         assert!(t.contains("println(\"{}\", s)"), "{t}");
-        assert!(t.contains("eprintln(\"{}\", s)"), "{t}");
+        assert!(t.contains("panic(\"{}\", s)"), "{t}");
     }
 
     #[test]
