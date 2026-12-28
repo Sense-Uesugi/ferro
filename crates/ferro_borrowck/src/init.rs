@@ -59,6 +59,7 @@ pub fn terminator_effects(t: &Terminator) -> Vec<Effect> {
             match callee {
                 Callee::Value(p) => use_effects(p, &mut out),
                 Callee::Fn(..)
+                | Callee::Dyn(..)
                 | Callee::Op(..)
                 | Callee::Print { .. }
                 | Callee::Format { .. }
@@ -112,6 +113,7 @@ fn rvalue_effects(rv: &Rvalue, out: &mut Vec<Effect>) {
         | Rvalue::Cast(a, _)
         | Rvalue::BoxNew(a)
         | Rvalue::BoxInner(a)
+        | Rvalue::Dyn(a, _)
         | Rvalue::Closure { env: a, .. } => operand_effect(a, out),
         Rvalue::Binary(_, a, b) => {
             operand_effect(a, out);

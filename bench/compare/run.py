@@ -39,6 +39,12 @@ LANGS = {"ferro": "fe", "go": "go", "rust": "rs"}
 MODULES = 100
 
 
+def ferro_version() -> str:
+    """The version in `Cargo.toml`, without the patch number."""
+    text = (ROOT / "Cargo.toml").read_text()
+    return re.search(r'^version = "(\d+\.\d+)', text, re.M)[1]
+
+
 def finish(cmd: list, cwd: Path = ROOT) -> subprocess.CompletedProcess:
     """Runs `cmd` to the end; exits if it fails."""
     result = subprocess.run([str(c) for c in cmd], cwd=cwd, text=True, capture_output=True)
@@ -244,7 +250,7 @@ def main() -> None:
         "commit": commit(),
         "machine": machine(),
         "versions": {
-            "ferro": "0.1",
+            "ferro": ferro_version(),
             "cc": run([cc, "--version"]).splitlines()[0],
             "tcc": shutil.which("tcc") is not None,
             "go": first(r"go(\d[\d.]*)", run(["go", "version"])),

@@ -1,0 +1,127 @@
+// Every place where an expression has an expected type turns a `Box[C]` or
+// an `Rc[C]` into a `dyn` one.
+trait Show { fn show(&self) -> String }
+type A struct { n: int }
+type B struct { s: String }
+type Holder struct { b: Box[dyn Show], r: Rc[dyn Show] }
+type Cell[T] struct { v: T }
+type Item enum { One(b: Box[dyn Show]), Two(a: Rc[dyn Show], n: int) }
+impl Show for A { fn show(&self) -> String { format("A{}", self.n) } }
+impl Show for B { fn show(&self) -> String { format("B{}", self.s) } }
+impl[T: Show] Show for Cell[T] { fn show(&self) -> String { format("[{}]", self.v.show()) } }
+impl[T: Show] Show for Vec[T] {
+    fn show(&self) -> String {
+        var s = ""
+        for x in self { s.push_str(&x.show()) }
+        s
+    }
+}
+impl[T] Cell[T] {
+    fn new(v: T) -> Cell[T] { Cell { v: v } }
+    fn set(&mut self, v: T) { self.v = v }
+}
+
+fn a(n: int) -> Box[A] { Box.new(A { n: n }) }
+fn b(s: String) -> Box[B] { Box.new(B { s: s }) }
+fn arg(x: Box[dyn Show]) -> String { x.show() }
+fn second[T](x: Box[dyn Show], y: T) -> T { y }
+fn same[T](x: T, y: T) -> T { y }
+fn tail(c: bool) -> Box[dyn Show] { if c { a(1) } else { b("t") } }
+fn early(c: bool) -> Box[dyn Show] {
+    if c { return a(2) }
+    let x = b("e")
+    x
+}
+fn or_error(c: bool) -> Result[Box[dyn Show], Box[dyn Show]] {
+    if c { return Ok(a(3)) }
+    Err(b("bad"))
+}
+fn question(c: bool) -> Result[int, Box[dyn Show]] {
+    let x = or_error(c)?
+    println("ok {}", x.show())
+    if c { Err(a(4)) } else { Ok(1) }
+}
+fn call(f: fn(int) -> Box[dyn Show]) -> String { f(5).show() }
+
+fn main() {
+    let x: Box[dyn Show] = a(1)
+    var y: Rc[dyn Show] = Rc.new(A { n: 2 })
+    println("{} {}", x.show(), y.show())
+    y = Rc.new(B { s: "2" })
+    println("{} {}", y.show(), arg(a(3)))
+    println("{}", second(b("x"), 4))
+    println("{} {} {} {}", tail(true).show(), tail(false).show(), early(true).show(), early(false).show())
+    let h = Holder { b: b("h"), r: Rc.new(A { n: 5 }) }
+    println("{} {}", h.b.show(), h.r.show())
+    let v: Vec[Box[dyn Show]] = vec[a(6), b("v"), x]
+    println("{}", v[0].show() + v[1].show() + v[2].show())
+    let t: (Box[dyn Show], (int, Rc[dyn Show])) = (a(7), (1, Rc.new(A { n: 8 })))
+    println("{} {}", t.0.show(), t.1.1.show())
+    let o: Option[Box[dyn Show]] = Some(a(9))
+    if let Some(x) = o { println("{}", x.show()) }
+    let c: Cell[Box[dyn Show]] = Cell { v: a(10) }
+    var d: Cell[Box[dyn Show]] = Cell.new(b("n"))
+    println("{} {}", c.v.show(), d.v.show())
+    d.set(a(11))
+    println("{}", d.v.show())
+    let items = vec[Item.One(a(12)), Item.Two(Rc.new(B { s: "i" }), 1)]
+    for i in &items {
+        match i {
+            One(b) => println("{}", b.show()),
+            Two(r, n) => println("{} {}", r.show(), n),
+        }
+    }
+    let m: Box[dyn Show] = match v.len() {
+        0 => a(0),
+        3 => b("three"),
+        _ => tail(true),
+    }
+    println("{}", m.show())
+    let blk: Rc[dyn Show] = {
+        let inner = Rc.new(A { n: 13 })
+        inner
+    }
+    println("{}", blk.show())
+    println("{:?}", question(true).is_err())
+    match question(false) { Err(e) => println("{}", e.show()), Ok(_) => {} }
+    println("{} {}", call(fn(n) => a(n)), call(fn(n) { if n > 9 { return a(n) }; b("f") }))
+    let f: fn() -> Rc[dyn Show] = fn() => Rc.new(A { n: 14 })
+    println("{}", f().show())
+    // The first of the two says what `T` is.
+    println("{}", same(tail(true), b("s")).show())
+    // A `dyn` value of a generic type, and of values in it.
+    let deep: Box[dyn Show] = Box.new(Cell { v: vec[Cell { v: A { n: 15 } }, Cell { v: A { n: 16 } }] })
+    println("{} {:?}", deep.show(), deep)
+    var w: Vec[Box[dyn Show]] = vec[]
+    w.push(a(17))
+    w.insert(0, b("w"))
+    w[1] = Box.new(vec[A { n: 18 }])
+    println("{:?}", w)
+    var z = tail(true)
+    let old = std.mem.replace(&mut z, b("z"))
+    println("{} {}", old.show(), z.show())
+}
+// expect:
+// A1 A2
+// B2 A3
+// 4
+// A1 Bt A2 Be
+// Bh A5
+// A6BvA1
+// A7 A8
+// A9
+// A10 Bn
+// A11
+// A12
+// Bi 1
+// Bthree
+// A13
+// ok A3
+// true
+// Bbad
+// A5 Bf
+// A14
+// Bs
+// [[A15][A16]] Cell { v: [Cell { v: A { n: 15 } }, Cell { v: A { n: 16 } }] }
+// [B { s: "w" }, [A { n: 18 }]]
+// A1 Bz

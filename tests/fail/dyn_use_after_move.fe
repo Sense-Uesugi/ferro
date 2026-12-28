@@ -1,0 +1,55 @@
+// Making a `dyn` value of a box moves the box.
+trait Shape {
+    fn area(&self) -> f64
+    fn grow(&mut self) {}
+    fn join(&mut self, other: &dyn Shape) {}
+    fn take(&mut self, n: f64) {}
+}
+type Circle struct { r: f64 }
+impl Shape for Circle { fn area(&self) -> f64 { self.r } }
+
+type Holder struct { s: Box[dyn Shape] }
+fn eat(b: Box[dyn Shape]) {}
+fn wrap[T: Shape](x: T) -> Box[dyn Shape] {
+    let b = Box.new(x)
+    let d: Box[dyn Shape] = b
+    let _ = b.area() // error: E0301 @ 16
+    d
+}
+fn annotated() {
+    let c = Box.new(Circle { r: 1.0 })
+    let s: Box[dyn Shape] = c
+    println("{}", c.r) // error: E0301 @ 22
+}
+fn argument(c: Box[Circle]) {
+    eat(c)
+    eat(c) // error: E0301 @ 26
+}
+fn in_loop(c: Box[Circle]) {
+    var v: Vec[Box[dyn Shape]] = vec[]
+    for i in 0..2 {
+        v.push(c) // error: E0301 @ 31
+    }
+}
+fn places(c: Box[Circle], d: Rc[Circle], e: Box[Circle], f: Box[Circle]) {
+    let h = Holder { s: c }
+    let r: Rc[dyn Shape] = d
+    let o: Option[Box[dyn Shape]] = Some(e)
+    let v: Vec[Box[dyn Shape]] = vec[f, f] // error: E0301 @ 38
+    println("{} {} {}", c.r, d.r, e.r)
+// error: E0301 @ 39:25
+// error: E0301 @ 39:30
+// error: E0301 @ 39:35
+}
+fn dynamic(b: Box[dyn Shape], c: bool) {
+    if c { eat(b) }
+    println("{}", b.area()) // error: E0301 @ 46
+}
+fn returned(b: Box[Circle], c: bool) -> Box[dyn Shape] {
+    let d: Box[dyn Shape] = if c { b } else { Box.new(Circle { r: 2.0 }) }
+    if c { return d }
+    println("{}", b.r) // error: E0301 @ 51
+    d
+}
+
+fn main() {}

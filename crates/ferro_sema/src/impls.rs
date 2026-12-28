@@ -253,6 +253,15 @@ impl Checker<'_> {
             | TypeExprKind::Generic(..) => {}
         }
         let ty = self.resolve_type(&imp.ty);
+        if self.t.tcx.dyn_inside(ty).is_some() {
+            self.err(
+                not_allowed("a trait can't be implemented for a box or an `Rc` of a `dyn` type")
+                    .hint(
+                        "implement it for the types that become one, or for a struct that holds it",
+                    ),
+            );
+            return Ty::ERROR;
+        }
         let bad_params = params.iter().any(|p| self.bad_params.contains(p));
         if bad_params || self.t.tcx.has_error(ty) {
             return Ty::ERROR;

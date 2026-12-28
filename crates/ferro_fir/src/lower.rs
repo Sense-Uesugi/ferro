@@ -74,6 +74,8 @@ pub fn lower_module(m: &Module, t: &Tables, interner: &Interner) -> FirModule {
         main,
         tcx,
         ops: HashMap::new(),
+        dyn_fns: HashMap::new(),
+        dyn_sigs: HashMap::new(),
     }
 }
 
@@ -355,7 +357,7 @@ impl<'a> FnLowerer<'a> {
         let has_drops = !self.scopes.last().unwrap().locals.is_empty();
         if has_drops && let Operand::Copy(_) = op {
             // The place may be inside a temporary about to be dropped.
-            let tmp = self.temp(self.t.ty(e));
+            let tmp = self.temp(self.t.value_ty(e));
             self.assign(&tmp, Rvalue::Use(op), self.m.expr(e).span);
             op = Operand::Copy(tmp);
         }
@@ -396,7 +398,7 @@ impl<'a> FnLowerer<'a> {
                 }
                 ast::Stmt::Expr(e) => {
                     // The value is discarded at the end of the statement.
-                    let tmp = self.temp(self.t.ty(*e));
+                    let tmp = self.temp(self.t.value_ty(*e));
                     self.lower_into(&tmp, *e);
                     self.m.expr(*e).span
                 }
@@ -419,7 +421,10 @@ impl<'a> FnLowerer<'a> {
     /// True for expressions that name a memory location: `x`, `x.0`,
     /// `v[i]`.
     fn is_place_expr(&self, e: ExprId) -> bool {
-        if self.t.variant.contains_key(&e) || self.t.fn_values.contains_key(&e) {
+        if self.t.variant.contains_key(&e)
+            || self.t.fn_values.contains_key(&e)
+            || self.t.dyn_values.contains_key(&e)
+        {
             return false;
         }
         match &self.m.expr(e).kind {
@@ -437,6 +442,14 @@ impl<'a> FnLowerer<'a> {
     /// The place `e` denotes. Expressions that aren't places (`f().0`) are
     /// first evaluated into a temporary.
     fn place_of(&mut self, e: ExprId) -> Place {
+        if self.t.dyn_values.contains_key(&e) {
+            return self.temp_of(e);
+        }
+        self.unconverted_place(e)
+    }
+
+    /// `place_of` for the value before it becomes a `dyn` type.
+    fn unconverted_place(&mut self, e: ExprId) -> Place {
         if self.t.variant.contains_key(&e) || self.t.fn_values.contains_key(&e) {
             return self.temp_of(e);
         }
@@ -449,7 +462,7 @@ impl<'a> FnLowerer<'a> {
                 self.deref_place_of(*base).project(Proj::Field(*index))
             }
             ExprKind::Field(base, name) => {
-                let base_ty = self.t.ty(*base);
+                let base_ty = self.t.value_ty(*base);
                 let index = self.field_index(self.tcx.auto_deref(base_ty), name.sym);
                 self.deref_place_of(*base).project(Proj::Field(index))
             }
@@ -480,7 +493,7 @@ impl<'a> FnLowerer<'a> {
     /// `Rc`: fields and methods are reached through them automatically.
     fn deref_place_of(&mut self, e: ExprId) -> Place {
         let mut place = self.place_of(e);
-        let mut ty = self.t.ty(e);
+        let mut ty = self.t.value_ty(e);
         while let Some(inner) = self.tcx.deref_target(ty) {
             place = place.project(Proj::Deref);
             ty = inner;
@@ -492,7 +505,7 @@ impl<'a> FnLowerer<'a> {
     /// through boxes or `Rc`s: what `.clone()` copies.
     fn strip_refs_place_of(&mut self, e: ExprId) -> Place {
         let mut place = self.place_of(e);
-        let mut ty = self.t.ty(e);
+        let mut ty = self.t.value_ty(e);
         while let Some((inner, _)) = self.tcx.pointee(ty) {
             place = place.project(Proj::Deref);
             ty = inner;
@@ -507,7 +520,7 @@ impl<'a> FnLowerer<'a> {
     }
 
     fn temp_of(&mut self, e: ExprId) -> Place {
-        let tmp = self.temp(self.t.ty(e));
+        let tmp = self.temp(self.t.value_ty(e));
         self.lower_into(&tmp, e);
         tmp
     }
@@ -526,7 +539,7 @@ impl<'a> FnLowerer<'a> {
     /// Literals become constants and places are read in place; everything
     /// else is computed into a temporary.
     fn operand(&mut self, e: ExprId) -> Operand {
-        let ty = self.t.ty(e);
+        let ty = self.t.value_ty(e);
         match &self.m.expr(e).kind {
             ExprKind::Int(v) => Operand::Const(Const::Int(*v as i128), ty),
             ExprKind::Float(v) => Operand::Const(Const::Float(*v), ty),
@@ -572,7 +585,7 @@ impl<'a> FnLowerer<'a> {
             Operand::Copy(p) | Operand::Move(p)
                 if self.is_place_expr(e) && self.in_movable_local(p) =>
             {
-                let ty = self.t.ty(e);
+                let ty = self.t.value_ty(e);
                 let tmp = self.temp(ty);
                 self.assign(&tmp, Rvalue::Use(op), self.m.expr(e).span);
                 self.read(tmp, ty)
@@ -585,7 +598,7 @@ impl<'a> FnLowerer<'a> {
     /// fixed before later operands are evaluated (`x + { x = 5; 1 }`).
     fn stable_operand(&mut self, e: ExprId) -> Operand {
         if self.is_place_expr(e) {
-            let ty = self.t.ty(e);
+            let ty = self.t.value_ty(e);
             let place = self.place_of(e);
             let tmp = self.temp(ty);
             let value = self.read(place, ty);
@@ -619,7 +632,9 @@ impl<'a> FnLowerer<'a> {
     /// `c.to`: a new borrow of the place `e` points to, looking through
     /// `c.boxes` boxes and `Rc`s. `r` becomes `&*r` (or `&mut *r`), `l: &Box[T]`
     /// becomes `&**l`, and `&b` with `b: Box[T]` becomes `&*b`. A
-    /// reference to a function becomes the function, borrowed.
+    /// reference to a function becomes the function, borrowed. If `c.to` is
+    /// a reference to a `dyn` type, what the place holds may still have to
+    /// become one.
     fn reborrow(&mut self, e: ExprId, c: Coercion) -> Operand {
         let span = self.m.expr(e).span;
         let place = match self.m.expr(e).kind {
@@ -631,6 +646,19 @@ impl<'a> FnLowerer<'a> {
             _ => span,
         };
         let place = (0..c.boxes).fold(place, |p, _| p.project(Proj::Deref));
+        if let Some((to, mutable)) = self.tcx.pointee(c.to)
+            && self.tcx.dyn_of(to).is_some()
+            && self.place_ty(&place) != to
+        {
+            let ty = self.place_ty(&place);
+            let ty = self.tcx.intern(TyKind::Ref(mutable, ty));
+            let borrowed = self.temp(ty);
+            self.assign(&borrowed, Rvalue::Ref(mutable, place), span);
+            let tmp = self.temp(c.to);
+            let value = Rvalue::Dyn(Operand::Copy(borrowed), c.to);
+            self.assign(&tmp, value, span);
+            return Operand::Copy(tmp);
+        }
         let tmp = self.temp(c.to);
         let borrow = if let Some(f) = self.tcx.fn_ty(c.to) {
             Rvalue::FnRef(f.mutable, place)
@@ -655,7 +683,7 @@ impl<'a> FnLowerer<'a> {
         es.iter()
             .enumerate()
             .map(|(i, &e)| {
-                let ty = self.t.ty(e);
+                let ty = self.t.value_ty(e);
                 if !self.tcx.is_copy(ty) {
                     let place = self.place_of(e);
                     let borrow = place.index_locals().next().is_some()
@@ -678,7 +706,21 @@ impl<'a> FnLowerer<'a> {
 
     // ----- expressions ---------------------------------------------------
 
+    /// Writes the value of `e` into `dest`.
     fn lower_into(&mut self, dest: &Place, e: ExprId) {
+        let Some(&ty) = self.t.dyn_values.get(&e) else {
+            self.lower_unconverted(dest, e);
+            return;
+        };
+        // The value as it is, and then with its table.
+        let tmp = self.temp(self.t.ty(e));
+        self.lower_unconverted(&tmp, e);
+        let span = self.m.expr(e).span;
+        self.assign(dest, Rvalue::Dyn(Operand::Move(tmp), ty), span);
+    }
+
+    /// `lower_into` for the value before it becomes a `dyn` type.
+    fn lower_unconverted(&mut self, dest: &Place, e: ExprId) {
         let span = self.m.expr(e).span;
         if let Some(&(ty, variant)) = self.t.variant.get(&e) {
             let ops = match &self.m.expr(e).kind {
@@ -711,7 +753,7 @@ impl<'a> FnLowerer<'a> {
             | ExprKind::Field(..)
             | ExprKind::Deref(_)
             | ExprKind::Index(..) => {
-                let place = self.place_of(e);
+                let place = self.unconverted_place(e);
                 let op = self.read(place, self.t.ty(e));
                 self.assign(dest, Rvalue::Use(op), span);
             }
@@ -788,7 +830,7 @@ impl<'a> FnLowerer<'a> {
                     self.assign(dest, Rvalue::Clone(place), span);
                 }
                 MethodRes::BoxNew => {
-                    if self.t.ty(args[0]) == Ty::NEVER {
+                    if self.t.value_ty(args[0]) == Ty::NEVER {
                         // `Box.new(return 3)`: nothing to box.
                         self.temp_of(args[0]);
                         return;
@@ -797,7 +839,7 @@ impl<'a> FnLowerer<'a> {
                     // A `fn` in a `Box[mut fn(..)]` is one before it is
                     // boxed: the box has the type of its contents.
                     let inner = self.tcx.box_inner(self.t.ty(e)).expect("a box");
-                    if self.t.ty(args[0]) != inner {
+                    if self.t.value_ty(args[0]) != inner {
                         let tmp = self.temp(inner);
                         self.assign(&tmp, Rvalue::Use(op), span);
                         op = self.read(tmp, inner);
@@ -813,7 +855,7 @@ impl<'a> FnLowerer<'a> {
                 MethodRes::VecNew => self.assign(dest, Rvalue::Vec(self.t.ty(e), vec![]), span),
                 MethodRes::Vec(m) => self.lower_vec_method(dest, m, *recv, args, span),
                 MethodRes::BoxInner => {
-                    if self.tcx.box_inner(self.t.ty(args[0])).is_none() {
+                    if self.tcx.box_inner(self.t.value_ty(args[0])).is_none() {
                         // `Box.into_inner(return)`: nothing to unbox.
                         self.temp_of(args[0]);
                         return;
@@ -839,7 +881,10 @@ impl<'a> FnLowerer<'a> {
             ExprKind::Binary(op, a, b) => {
                 // Strings, and values of a type parameter, are compared
                 // and joined where they are.
-                let ops = if [a, b].iter().all(|x| self.tcx.is_copy(self.t.ty(**x))) {
+                let ops = if [a, b]
+                    .iter()
+                    .all(|x| self.tcx.is_copy(self.t.value_ty(**x)))
+                {
                     self.operands(&[*a, *b])
                 } else {
                     self.borrowed_operands(&[*a, *b])
@@ -847,14 +892,14 @@ impl<'a> FnLowerer<'a> {
                 let [l, r] = <[Operand; 2]>::try_from(ops).unwrap();
                 self.assign(dest, Rvalue::Binary(*op, l, r), span);
             }
-            ExprKind::Assign(Some(_), lhs, rhs) if self.t.ty(*lhs) == Ty::STRING => {
+            ExprKind::Assign(Some(_), lhs, rhs) if self.t.value_ty(*lhs) == Ty::STRING => {
                 self.lower_string_append(*lhs, *rhs, span);
                 self.assign_unit(dest, span);
             }
             ExprKind::Assign(op, lhs, rhs) => {
                 let place = self.place_of(*lhs);
                 let mut value = self.operand(*rhs);
-                let ty = self.t.ty(*lhs);
+                let ty = self.t.value_ty(*lhs);
                 if op.is_none() && self.tcx.needs_drop(ty) {
                     // The old value is dropped after the new one is
                     // computed. A new value read from the variable being
@@ -1038,7 +1083,7 @@ impl<'a> FnLowerer<'a> {
             // A value receiver is moved before the arguments are evaluated
             // (`b.sum(b.bump())`). Behind a reference or in a box it is a
             // copy: sema rejects moving out of one (E0305, E0306).
-            ReceiverKind::Value if self.t.ty(recv) == param_ty => self.stable_operand(recv),
+            ReceiverKind::Value if self.t.value_ty(recv) == param_ty => self.stable_operand(recv),
             ReceiverKind::Value => {
                 let place = self.place_down_to(recv, param_ty);
                 let tmp = self.temp(param_ty);
@@ -1053,7 +1098,7 @@ impl<'a> FnLowerer<'a> {
     /// belong to a `Box[T]` or to the `T` in it.
     fn place_down_to(&mut self, e: ExprId, ty: Ty) -> Place {
         let mut place = self.place_of(e);
-        let mut at = self.t.ty(e);
+        let mut at = self.t.value_ty(e);
         while at != ty
             && let Some(inner) = self.tcx.deref_target(at)
         {
@@ -1068,7 +1113,7 @@ impl<'a> FnLowerer<'a> {
     fn borrowed_receiver(&mut self, recv: ExprId, param_ty: Ty) -> Operand {
         // Already a reference of the right kind (`self` inside another
         // method): pass it on.
-        if self.t.ty(recv) == param_ty {
+        if self.t.value_ty(recv) == param_ty {
             return self.operand(recv);
         }
         // Borrow the value, reborrowing through references (`&*self` for

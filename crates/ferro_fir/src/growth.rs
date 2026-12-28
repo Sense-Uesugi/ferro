@@ -204,10 +204,22 @@ impl<'a> Graph<'a> {
             // A function used as a value needs a copy like one that is
             // called.
             for s in &bb.stmts {
-                if let StatementKind::Assign(_, rv) = &s.kind
-                    && let Some(function) = rv.function()
-                {
+                let StatementKind::Assign(_, rv) = &s.kind else {
+                    continue;
+                };
+                if let Some(function) = rv.function() {
                     add(function, s.span, "use");
+                }
+                // The table has every method of the trait.
+                if let Rvalue::Dyn(value, ty) = rv
+                    && let Some(d) = m.tcx.dyn_inside(*ty)
+                    && let Some(Bound::User(t)) = m.tcx.dyn_of(d)
+                {
+                    let held = m.tcx.deref_target(f.operand_ty(&m.tcx, value));
+                    let held = held.expect("a pointer becomes a `dyn` type");
+                    for method in &m.tcx.trait_def(t).methods {
+                        add((method.func.0 as usize, &[held]), s.span, "use");
+                    }
                 }
             }
             if let Terminator::Call { callee, span, .. } = &bb.term

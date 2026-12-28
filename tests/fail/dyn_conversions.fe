@@ -1,0 +1,74 @@
+// What becomes a `dyn` type, and what doesn't.
+trait Shape {
+    fn area(&self) -> f64
+    fn grow(&mut self) {}
+}
+type Circle struct { r: f64 }
+type Rect struct { w: f64, tag: String }
+impl Shape for Circle { fn area(&self) -> f64 { self.r } }
+impl Shape for Rect { fn area(&self) -> f64 { self.w } }
+
+trait Other { fn other(&self) {} }
+type Lone struct { n: int }
+impl Other for Circle {}
+fn show(x: &dyn Shape) {}
+fn bump(x: &mut dyn Shape) {}
+fn other(x: &dyn Other) {}
+fn boxed(x: &Box[dyn Shape]) {}
+fn many(x: &Vec[Box[dyn Shape]]) {}
+fn make() -> Box[dyn Shape] { Box.new(Circle { r: 1.0 }) }
+fn lone() -> Box[dyn Shape] { Box.new(Lone { n: 1 }) } // error: E0241 @ 20
+
+fn missing_trait() {
+    let b: Box[dyn Shape] = Box.new(Lone { n: 1 }) // error: E0241 @ 23
+    let r: Rc[dyn Shape] = Rc.new(Lone { n: 1 }) // error: E0241 @ 24
+    let v: Vec[Box[dyn Shape]] = vec[Box.new(Circle { r: 1.0 }), Box.new(Lone { n: 1 })] // error: E0241 @ 25
+    let n: Box[dyn Shape] = Box.new(1) // error: E0241 @ 26
+    let d: Box[dyn Display] = Box.new(Lone { n: 1 }) // error: E0241 @ 27
+    let h: Box[dyn Hash] = Box.new(1.5) // error: E0241 @ 28
+    show(&Lone { n: 1 }) // error: E0241 @ 29
+    show(&1) // error: E0241 @ 30
+}
+// Without the bound, any type could turn up.
+fn unbound[T](x: T) -> Box[dyn Shape] { Box.new(x) } // error: E0241 @ 33
+fn unbound_ref[T](x: &T) { show(x) } // error: E0241 @ 34
+
+fn wrong_pointer(c: Circle) {
+    let b: Box[dyn Shape] = c // error: E0202 @ 37
+    let r: Rc[dyn Shape] = Box.new(Circle { r: 1.0 }) // error: E0202 @ 38
+    show(c) // error: E0202 @ 39
+    bump(&c) // error: E0202 @ 40
+    show(make()) // error: E0202 @ 41
+    let x: &dyn Shape = &c
+// error: E0310 @ 42:12
+// error: E0310 @ 42:25
+}
+fn containers() {
+    let v = vec[Box.new(Circle { r: 1.0 })]
+    many(&v) // error: E0202 @ 48
+    let w: Vec[Box[dyn Shape]] = v // error: E0202 @ 49
+    let o: Option[Box[Circle]] = None
+    let p: Option[Box[dyn Shape]] = o // error: E0202 @ 51
+    let b = Box.new(Circle { r: 1.0 })
+    boxed(&b) // error: E0202 @ 53
+    let mixed = vec[Box.new(Circle { r: 1.0 }), Box.new(Rect { w: 1.0, tag: "" })] // error: E0202 @ 54
+    let deep: Box[Box[dyn Shape]] = Box.new(Box.new(Circle { r: 1.0 }))
+    let c = Box.new(Box.new(Circle { r: 1.0 }))
+    let deep: Box[Box[dyn Shape]] = c // error: E0202 @ 57
+}
+fn back(s: Box[dyn Shape], t: Box[dyn Shape], u: &dyn Shape) {
+    let c: Box[Circle] = s // error: E0202 @ 60
+    let o: Box[dyn Other] = t // error: E0202 @ 61
+    other(u) // error: E0202 @ 62
+    other(&t) // error: E0202 @ 63
+}
+fn branches(b: bool, c: Box[Circle], r: Box[Rect]) {
+    let s = if b { c } else { r } // error: E0202 @ 66
+}
+fn functions() {
+    let f: fn() -> Box[dyn Shape] = fn() => Box.new(Lone { n: 1 }) // error: E0241 @ 69
+    let g: fn() -> Box[Circle] = fn() => Box.new(Circle { r: 1.0 })
+    let h: fn() -> Box[dyn Shape] = g // error: E0202 @ 71
+}
+
+fn main() {}

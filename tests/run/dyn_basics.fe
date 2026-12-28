@@ -1,0 +1,119 @@
+// Values of several types behind `dyn`: conversions, calls, default methods,
+// `{:?}`, and the order in which they are dropped.
+trait Shape {
+    fn area(&self) -> f64
+    fn name(&self) -> String { "shape" }
+    fn describe(&self) -> String { format("{} of {}", self.name(), self.area()) }
+    fn grow(&mut self, by: f64)
+    fn twin(&self) -> Box[dyn Shape]
+    // A `Self` of a known type becomes a `dyn` for another function.
+    fn shown(&self) -> String { text(self) }
+}
+type Circle struct { r: f64 }
+type Square struct { side: f64, tag: String }
+type Dot struct {}
+impl Shape for Circle {
+    fn area(&self) -> f64 { self.r * self.r * 3.0 }
+    fn grow(&mut self, by: f64) { self.r += by }
+    fn twin(&self) -> Box[dyn Shape] { Box.new(self.clone()) }
+}
+impl Shape for Square {
+    fn area(&self) -> f64 { self.side * self.side }
+    fn name(&self) -> String { self.tag.clone() }
+    fn grow(&mut self, by: f64) {
+        self.side += by
+        self.tag.push_str(&"+")
+    }
+    fn twin(&self) -> Box[dyn Shape] { Box.new(Square { side: self.side, tag: self.tag.clone() }) }
+}
+impl Shape for Dot {
+    fn area(&self) -> f64 { 0.0 }
+    fn grow(&mut self, by: f64) {}
+    fn twin(&self) -> Box[dyn Shape] { Box.new(Dot {}) }
+}
+impl Drop for Square {
+    fn drop(&mut self) { println("drop {}", self.tag) }
+}
+// Built-in types too.
+impl Shape for int {
+    fn area(&self) -> f64 { (*self).as_f64() }
+    fn grow(&mut self, by: f64) { *self += by.as_i64() }
+    fn twin(&self) -> Box[dyn Shape] { Box.new(*self) }
+}
+
+fn text(s: &dyn Shape) -> String { format("<{}>", s.describe()) }
+fn bump(s: &mut dyn Shape) {
+    s.grow(1.0)
+    Shape.grow(s, 1.0)
+}
+fn make(n: int) -> Box[dyn Shape] {
+    if n == 0 { return Box.new(Dot {}) }
+    match n {
+        1 => Box.new(Circle { r: 1.0 }),
+        2 => {
+            let tag = format("made {}", n)
+            Box.new(Square { side: 2.0, tag: tag })
+        }
+        _ => Box.new(n),
+    }
+}
+fn total(shapes: &Vec[Box[dyn Shape]]) -> f64 {
+    var sum = 0.0
+    for s in shapes { sum += s.area() }
+    sum
+}
+
+fn main() {
+    var shapes: Vec[Box[dyn Shape]] = vec[
+        Box.new(Circle { r: 1.0 }),
+        Box.new(Square { side: 3.0, tag: "first" }),
+        make(0),
+    ]
+    shapes.push(Box.new(7))
+    println("{}", total(&shapes))
+    for s in &mut shapes { bump(s) }
+    for s in &shapes { println("{} {} {:?}", text(s), s.shown(), s) }
+    shapes[0] = make(2)
+    std.mem.swap(&mut shapes[0], &mut make(1))
+    println("swapped")
+    shapes.swap(0, 1)
+    if let Some(s) = shapes.pop() { println("{:?}", s.twin()) }
+    let gone = shapes.remove(0)
+    println("removed {}", Shape.name(&*gone))
+
+    // References to values of a known type, a box and an `Rc`.
+    var c = Circle { r: 2.0 }
+    bump(&mut c)
+    println("{} {}", c.r, text(&c))
+    var b = Box.new(Circle { r: 0.0 })
+    bump(&mut b)
+    bump(&mut *b)
+    println("{} {}", b.r, text(&b))
+    println("{} {}", text(&Rc.new(5)), text(&Dot {}))
+
+    // The old value goes when the variable gets a new one.
+    var one = make(2)
+    let old = std.mem.replace(&mut one, Box.new(Dot {}))
+    println("{} {}", old.name(), one.name())
+    one = old.twin()
+    one = Box.new(1)
+    println("end")
+}
+// expect:
+// 19
+// <shape of 27> <shape of 27> Circle { r: 3.0 }
+// <first++ of 25> <first++ of 25> Square { side: 5.0, tag: "first++" }
+// <shape of 0> <shape of 0> Dot
+// <shape of 9> <shape of 9> 9
+// drop made 2
+// swapped
+// 9
+// removed first++
+// 4 <shape of 48>
+// 4 <shape of 48>
+// <shape of 5> <shape of 0>
+// made 2 shape
+// drop made 2
+// end
+// drop made 2
+// drop first++

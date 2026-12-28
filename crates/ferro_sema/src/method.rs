@@ -247,7 +247,9 @@ impl Checker<'_> {
         let Err(missing) = self.t.tcx.find_impl(Bound::Clone, ty) else {
             return true;
         };
-        if self.t.tcx.holds_fn(ty) {
+        if let Some(part) = self.t.tcx.never_cloned(ty)
+            && self.t.tcx.dyn_of(part).is_none()
+        {
             let text = self.ty_name(ty);
             let label = match self.t.tcx.fn_ty(ty) {
                 Some(_) => "a function can't be cloned".to_string(),
@@ -365,6 +367,13 @@ impl Checker<'_> {
     /// `Box[inner].name(args)`. Like `Box.name(args)`, but the argument
     /// must have the type that `inner` says.
     fn box_type_call(&mut self, e: ExprId, inner: Ty, name: Ident, args: &[ExprId]) -> Ty {
+        if self.name(name.sym) == "new"
+            && let [a] = args
+            && self.needs_size(inner, self.span(*a), "`Box.new`")
+        {
+            self.check_args_only(args);
+            return Ty::ERROR;
+        }
         let boxed = self.t.tcx.intern(TyKind::Box(inner));
         let (arg_ty, ret) = match self.name(name.sym) {
             "into_inner" => (boxed, inner),
@@ -425,6 +434,12 @@ impl Checker<'_> {
         }
         let ty = self.expr_with(args[0], hint);
         if ty == Ty::ERROR {
+            return Ty::ERROR;
+        }
+        if res == MethodRes::BoxInner
+            && let Some(inner) = self.t.tcx.box_inner(ty)
+            && self.needs_size(inner, self.span(args[0]), "`Box.into_inner`")
+        {
             return Ty::ERROR;
         }
         self.t.method.insert(e, res);
@@ -573,6 +588,10 @@ impl Checker<'_> {
             } else {
                 Ty::ERROR
             });
+        }
+        if self.needs_size(value_ty, self.span(args[0]), &format!("`std.mem.{method}`")) {
+            self.check_args_only(&args[1..]);
+            return result(Ty::ERROR);
         }
         match res {
             MethodRes::MemSwap => {

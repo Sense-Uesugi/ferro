@@ -181,7 +181,8 @@ pub struct ImplDef {
 }
 
 /// The outermost part of a type, by which impls are found. Types without
-/// one (references, functions, type parameters, `!`) have no impls.
+/// one (references, functions, `dyn` types, type parameters, `!`) have no
+/// impls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TyCtor {
     /// A type without parts: a number, `bool`, `char`, `()` or `String`.
@@ -313,6 +314,9 @@ impl TyCtx {
             | TyKind::Unit
             | TyKind::String => Some(TyCtor::Plain(ty)),
             TyKind::Tuple(elems) => Some(TyCtor::Tuple(elems.len())),
+            // An impl for `Box[T]` is for every type that `T` can stand
+            // for, and that is never a `dyn` type.
+            TyKind::Box(inner) | TyKind::Rc(inner) if self.dyn_of(*inner).is_some() => None,
             TyKind::Box(_) => Some(TyCtor::Box),
             TyKind::Rc(_) => Some(TyCtor::Rc),
             TyKind::Vec(_) => Some(TyCtor::Vec),
@@ -324,6 +328,7 @@ impl TyCtx {
             | TyKind::Ref(..)
             | TyKind::Fn { .. }
             | TyKind::FnRef { .. }
+            | TyKind::Dyn(_)
             | TyKind::Env(_)
             | TyKind::Never
             | TyKind::Error => None,
@@ -385,6 +390,14 @@ impl TyCtx {
         if let TyKind::Param(_) = self.kind(ty) {
             return match self.declares(ty, b) {
                 true => Ok(ImplSource::Param),
+                false => Err(Missing { bound: b, ty }),
+            };
+        }
+        // The value has the trait, whatever its type is, and nothing else is
+        // known about it.
+        if let TyKind::Dyn(its) = self.kind(ty) {
+            return match *its == b {
+                true => Ok(ImplSource::Builtin),
                 false => Err(Missing { bound: b, ty }),
             };
         }
@@ -496,6 +509,8 @@ impl TyCtx {
                 TyKind::Param(_) if !self.declares(ty, Bound::Clone) => return missing(ty),
                 // It may have captured something that can't be cloned.
                 TyKind::Fn { .. } | TyKind::FnRef { .. } | TyKind::Env(_) => return missing(ty),
+                // Its table has no clone.
+                TyKind::Dyn(_) => return missing(ty),
                 TyKind::Tuple(_)
                 | TyKind::Adt(_)
                 | TyKind::Box(_)
@@ -543,6 +558,7 @@ impl TyCtx {
             | TyKind::Ref(..)
             | TyKind::Fn { .. }
             | TyKind::FnRef { .. }
+            | TyKind::Dyn(_)
             | TyKind::Env(_)
             | TyKind::Never => Has::No,
         }
@@ -565,6 +581,7 @@ impl TyCtx {
             | TyKind::Ref(..)
             | TyKind::Fn { .. }
             | TyKind::FnRef { .. }
+            | TyKind::Dyn(_)
             | TyKind::Env(_)
             | TyKind::Never => Has::No,
         }
@@ -587,6 +604,7 @@ impl TyCtx {
             | TyKind::Ref(..)
             | TyKind::Fn { .. }
             | TyKind::FnRef { .. }
+            | TyKind::Dyn(_)
             | TyKind::Env(_)
             | TyKind::Never => Has::No,
         }
@@ -619,6 +637,7 @@ impl TyCtx {
             | TyKind::Vec(_)
             | TyKind::Fn { .. }
             | TyKind::FnRef { .. }
+            | TyKind::Dyn(_)
             | TyKind::Env(_)
             | TyKind::Never
             | TyKind::Error => false,
@@ -669,6 +688,9 @@ impl TyCtx {
             // What a function captured is dropped by code that is made
             // where the closure is, for its environment.
             TyKind::Fn { .. } | TyKind::FnRef { .. } => vec![],
+            // The table has a function for each operation, which is made
+            // for the type of the value where it becomes a `dyn`.
+            TyKind::Dyn(_) => vec![],
             // A clone is another handle to the same value.
             TyKind::Rc(inner) => match op {
                 Op::Clone => vec![],

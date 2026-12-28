@@ -65,6 +65,7 @@ impl Checker<'_> {
     fn may_have(&self, ty: Ty, b: Bound) -> bool {
         match self.t.tcx.kind(ty) {
             TyKind::Param(_) => self.t.tcx.declares(ty, b),
+            TyKind::Dyn(its) => *its == b,
             _ => self.t.tcx.impl_of(b, ty).is_some(),
         }
     }
@@ -485,7 +486,9 @@ impl Checker<'_> {
             ty = self.t.tcx.subst(ty, &map);
             self_ty = self.t.tcx.subst(self_ty, &map);
         }
-        if !self.has_bound(self_ty, Bound::User(t), site) {
+        if !self.has_bound(self_ty, Bound::User(t), site)
+            || self.needs_size(self_ty, site.name.span, crate::dyn_::METHOD_VALUE)
+        {
             return Ty::ERROR;
         }
         self.t.type_args.insert(site.e, vec![self_ty]);
