@@ -818,7 +818,7 @@ impl Checker<'_> {
         // A struct is found even if a variable has its name.
         let found = match self.m.expr(name).kind {
             ExprKind::Name(_) if self.name(sym) == "Self" => self.self_ty.map(TypeRef::Ty),
-            ExprKind::Name(_) => self.type_by_name.get(&sym).copied(),
+            ExprKind::Name(_) => self.names().types.get(&sym).copied(),
             _ => self.type_ref(name),
         };
         self.t.expr_ty[name.0 as usize] = Ty::UNIT;
@@ -993,7 +993,7 @@ impl Checker<'_> {
                 return Some(Res::Local(l));
             }
         }
-        if let Some(&f) = self.fn_by_name.get(&sym) {
+        if let Some(&f) = self.names().fns.get(&sym) {
             return Some(Res::Fn(f));
         }
         Some(Res::Builtin(match self.name(sym) {
@@ -1032,7 +1032,7 @@ impl Checker<'_> {
                 self.builtin_as_value(sym, span);
                 Ty::ERROR
             }
-            None if self.trait_by_name.contains_key(&sym) => {
+            None if self.names().traits.contains_key(&sym) => {
                 let msg = format!(
                     "`{}` is a trait and cannot be used as a value",
                     self.name(sym)
@@ -1318,7 +1318,7 @@ impl Checker<'_> {
                 );
                 return Some(Ty::ERROR);
             }
-            None if types && self.type_by_name.contains_key(&name.sym) => return None,
+            None if types && self.names().types.contains_key(&name.sym) => return None,
             None if types => {
                 self.check_args_only(args);
                 if BuiltinEnum::of_variant(name.sym).is_some() {
@@ -1408,7 +1408,7 @@ impl Checker<'_> {
             self.builtin_as_value(name.sym, span);
             return Ty::ERROR;
         }
-        let d = if self.type_by_name.contains_key(&name.sym)
+        let d = if self.names().types.contains_key(&name.sym)
             || crate::check::is_builtin_type_name(&text)
         {
             let msg = format!("`{text}` is a type and cannot be used as a value");

@@ -420,10 +420,11 @@ pub struct FirFn {
     /// `area.closure` for a closure in `area`.
     pub name: String,
     /// A name for the function that is unique in the program and a valid C
-    /// identifier: `f_area` for a free function, `m0_area` for a method of
-    /// the first user-defined type, `i0_area` for one of the first impl of a
-    /// trait, `c0_area` for the first closure, `g0_first` for the first
-    /// instance of a generic function.
+    /// identifier: `f_area` for a free function, `f1_area` for one in
+    /// another package than the root, `m0_area` for a method of the first
+    /// user-defined type, `i0_area` for one of the first impl of a trait,
+    /// `c0_area` for the first closure, `g0_first` for the first instance of
+    /// a generic function.
     pub symbol: String,
     /// Which method of which trait this is, if it is declared in one. Calls
     /// name it, but it only runs, as an instance, for impls that don't have
@@ -528,8 +529,9 @@ pub struct FirModule {
     /// Indexed by `FnId`, until `mono::specialize` replaces the generic
     /// functions by their instances.
     pub fns: Vec<FirFn>,
-    /// Index of `main` in `fns`.
-    pub main: usize,
+    /// Index of `main` in `fns`. `None` if the program has none, which can
+    /// be checked but not compiled.
+    pub main: Option<usize>,
     /// Every type the program uses; `Ty` ids in the FIR index into it.
     pub tcx: TyCtx,
     /// Every operation on a type that the C generator needs code for,
