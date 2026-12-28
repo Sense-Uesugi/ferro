@@ -3,6 +3,7 @@
 
 mod check;
 mod closure;
+mod dyn_;
 pub mod endless;
 mod exhaust;
 mod expr;

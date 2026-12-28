@@ -18,6 +18,7 @@ use std::fmt::Write;
 use ferro_fir::*;
 use ferro_sema::{BuiltinEnum, FnTy};
 
+use crate::dyn_::{self, contents, dyn_type};
 use crate::ops::{self, OpFns, eq_expr};
 
 /// The C type that represents `ty`.
@@ -37,8 +38,12 @@ pub(crate) fn c_type(m: &FirModule, ty: Ty) -> String {
         }
         TyKind::Param(_) => unreachable!("a type parameter in C"),
         TyKind::Ref(_, inner) | TyKind::Box(inner) | TyKind::Rc(inner) => {
-            format!("{} *", c_type(m, *inner))
+            match m.tcx.dyn_of(*inner) {
+                Some(_) => dyn_type(*inner),
+                None => format!("{} *", c_type(m, *inner)),
+            }
         }
+        TyKind::Dyn(_) => unreachable!("a `dyn` value without a pointer to it"),
         TyKind::String => "ferro_string".to_string(),
         TyKind::Vec(_) => format!("ferro_vec{}", type_num(ty)),
         TyKind::Fn { .. } => format!("ferro_fn{}", type_num(one_fn_ty(m, ty))),
@@ -67,14 +72,14 @@ fn one_fn_ty(m: &FirModule, ty: Ty) -> Ty {
 /// The number of the type `ty` in C names. The parameters of `Option` and
 /// `Result` come first in the type table but never reach C, so they don't
 /// count.
-fn type_num(ty: Ty) -> u32 {
+pub(crate) fn type_num(ty: Ty) -> u32 {
     ty.0 - Ty::BUILTIN_PARAMS
 }
 
 /// The types that C code can use: all but those that mention a type
 /// parameter, which exist only inside generic code, and those with a part
 /// that wasn't known while the program was checked.
-fn c_types(m: &FirModule) -> impl Iterator<Item = Ty> {
+pub(crate) fn c_types(m: &FirModule) -> impl Iterator<Item = Ty> {
     let types = m.tcx.all();
     types.filter(|&ty| !m.tcx.has_param(ty) && !m.tcx.has_error(ty))
 }
@@ -190,6 +195,14 @@ fn compound_types_in_order(m: &FirModule) -> Vec<Ty> {
         visit(m, ty, &mut seen, &mut order);
     }
     order
+}
+
+/// The address of the memory that `*p`, a box or an `Rc` of type `ty`, owns.
+fn heap_ptr(m: &FirModule, ty: Ty) -> &'static str {
+    match m.tcx.dyn_inside(ty) {
+        Some(_) => "p->data",
+        None => "*p",
+    }
 }
 
 /// The name of the generated `{:?}` printer for a compound type.
@@ -356,6 +369,7 @@ pub(crate) fn emit_types(m: &FirModule, types: &GenTypes, out: &mut String) {
         let name = c_type(m, ty);
         let _ = writeln!(out, "typedef struct {name} {name};");
     }
+    dyn_::emit_types(m, out);
     for &ty in &types.compound {
         let name = c_type(m, ty);
         let _ = writeln!(out, "struct {name} {{");
@@ -540,7 +554,10 @@ pub(crate) fn emit_helper_prototypes(m: &FirModule, types: &GenTypes, out: &mut 
 /// Emits the generated functions of all types.
 pub(crate) fn emit_helpers(m: &FirModule, types: &GenTypes, out: &mut String) {
     for &ty in &types.boxes {
-        emit_box_fns(m, ty, out);
+        // Nothing makes a box of a `dyn` value or takes one out.
+        if m.tcx.dyn_inside(ty).is_none() {
+            emit_box_fns(m, ty, out);
+        }
     }
     for &ty in &types.compound {
         if m.tcx.vec_elem(ty).is_some() {
@@ -785,7 +802,7 @@ fn emit_clone_fn(m: &FirModule, ty: Ty, out: &mut String) {
         body.push(format!("{t} *r = ferro_alloc(sizeof({t}));"));
         body.push(format!("*r = {};", clone_value(m, "(**p)", inner)));
     } else if m.tcx.rc_inner(ty).is_some() {
-        body.push("++*ferro_rc_count(*p);".to_string());
+        body.push(format!("++*ferro_rc_count({});", heap_ptr(m, ty)));
         body.push(format!("{name} r = *p;"));
     } else if let Some(elem) = m.tcx.vec_elem(ty) {
         let t = c_type(m, elem);
@@ -829,17 +846,23 @@ fn emit_drop_fn(m: &FirModule, ty: Ty, out: &mut String) {
     if let Some(f) = m.user_op(Op::Drop, ty) {
         body.push(format!("{}(p);", f.symbol));
     }
+    let drop_contents = |inner| {
+        if m.tcx.dyn_of(inner).is_some() {
+            Some("if (p->vt->drop) p->vt->drop(p->data);".to_string())
+        } else if m.tcx.needs_drop(inner) {
+            Some(format!("{}(*p);", drop_fn(m, inner)))
+        } else {
+            None
+        }
+    };
     if let TyKind::Box(inner) = *m.tcx.kind(ty) {
-        if m.tcx.needs_drop(inner) {
-            body.push(format!("{}(*p);", drop_fn(m, inner)));
-        }
-        body.push("ferro_free(*p);".to_string());
+        body.extend(drop_contents(inner));
+        body.push(format!("ferro_free({});", heap_ptr(m, ty)));
     } else if let Some(inner) = m.tcx.rc_inner(ty) {
-        body.push("if (--*ferro_rc_count(*p) > 0) return;".to_string());
-        if m.tcx.needs_drop(inner) {
-            body.push(format!("{}(*p);", drop_fn(m, inner)));
-        }
-        body.push("ferro_rc_free(*p);".to_string());
+        let data = heap_ptr(m, ty);
+        body.push(format!("if (--*ferro_rc_count({data}) > 0) return;"));
+        body.extend(drop_contents(inner));
+        body.push(format!("ferro_rc_free({data});"));
     } else if let Some(elem) = m.tcx.vec_elem(ty) {
         if m.tcx.needs_drop(elem) {
             body.push(format!(
@@ -977,8 +1000,11 @@ pub(crate) fn user_string(m: &FirModule, v: &str, ty: Ty) -> Option<String> {
         if let Some(f) = m.user_op(Op::Display, ty) {
             return Some(format!("{}(&{v})", f.symbol));
         }
+        if m.tcx.dyn_of(ty) == Some(Bound::Display) {
+            return Some(format!("{v}.vt->text({v}.data)"));
+        }
         ty = m.tcx.deref_target(ty)?;
-        v = format!("(*{v})");
+        v = contents(m, &v, ty);
     }
 }
 
@@ -999,8 +1025,10 @@ pub(crate) fn write_value(m: &FirModule, stream: &str, v: &str, ty: Ty, debug: b
         }
         // References, boxes and `Rc`s print what they point to, as in Rust.
         TyKind::Ref(_, inner) | TyKind::Box(inner) | TyKind::Rc(inner) => {
-            write_value(m, stream, &format!("(*{v})"), *inner, debug)
+            write_value(m, stream, &contents(m, v, *inner), *inner, debug)
         }
+        // `{}` is up to `user_string`.
+        TyKind::Dyn(_) => format!("{v}.vt->debug({stream}, {v}.data);"),
         TyKind::Fn { .. } | TyKind::FnRef { .. } => write_lit(stream, "<fn>"),
         TyKind::Env(_) => unreachable!("no program can print an environment"),
         TyKind::Param(_) => unreachable!("a type parameter in C"),
@@ -1051,6 +1079,8 @@ mod tests {
             main: 0,
             tcx,
             ops: Default::default(),
+            dyn_fns: Default::default(),
+            dyn_sigs: Default::default(),
         };
         let types = GenTypes::new(&m);
         assert_eq!(types.compound, [vec_bool, bools]);

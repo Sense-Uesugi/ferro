@@ -15,15 +15,17 @@ pub fn ops_of(tcx: &TyCtx, f: &FirFn) -> Vec<(Op, Ty, Span)> {
     let mut ops = vec![];
     for bb in &f.blocks {
         for s in &bb.stmts {
-            let op = match &s.kind {
-                StatementKind::Assign(_, rv) => rvalue_op(tcx, f, rv),
-                StatementKind::Consume(_) => None,
+            let found = match &s.kind {
+                StatementKind::Assign(_, Rvalue::Dyn(op, ty)) => dyn_ops(tcx, f, op, *ty),
+                StatementKind::Assign(_, rv) => rvalue_op(tcx, f, rv).into_iter().collect(),
+                StatementKind::Consume(_) => vec![],
                 StatementKind::Drop { place, .. } => {
                     let ty = f.place_ty(tcx, place);
-                    tcx.needs_drop(ty).then_some((Op::Drop, ty))
+                    let drop = tcx.needs_drop(ty).then_some((Op::Drop, ty));
+                    drop.into_iter().collect()
                 }
             };
-            ops.extend(op.map(|(op, ty)| (op, ty, s.span)));
+            ops.extend(found.into_iter().map(|(op, ty)| (op, ty, s.span)));
         }
         match &bb.term {
             Terminator::Call {
@@ -77,12 +79,36 @@ fn rvalue_op(tcx: &TyCtx, f: &FirFn, rv: &Rvalue) -> Option<(Op, Ty)> {
         | Rvalue::Ref(..)
         | Rvalue::FnValue { .. }
         | Rvalue::FnRef(..)
+        // See `dyn_ops`.
+        | Rvalue::Dyn(..)
         | Rvalue::Discriminant(_)
         | Rvalue::BoxNew(_)
         | Rvalue::BoxInner(_)
         | Rvalue::Str(_)
         | Rvalue::Vec(..) => None,
     }
+}
+
+/// What the table of a new value of the type `ty`, which holds a `dyn` type,
+/// can do with the value: any code that has it may use all of that.
+fn dyn_ops(tcx: &TyCtx, f: &FirFn, value: &Operand, ty: Ty) -> Vec<(Op, Ty)> {
+    let held = tcx.deref_target(f.operand_ty(tcx, value));
+    let held = held.expect("a pointer becomes a `dyn` type");
+    let bound = tcx.dyn_inside(ty).and_then(|d| tcx.dyn_of(d));
+    let mut ops = vec![];
+    if tcx.needs_drop(held) {
+        ops.push((Op::Drop, held));
+    }
+    match bound.expect("the type holds a `dyn` type") {
+        Bound::Display => ops.push((Op::Display, held)),
+        Bound::Hash => ops.push((Op::Hash, held)),
+        // Its methods are functions (see `FirModule::dyn_fns`).
+        Bound::User(_) => {}
+        Bound::Copy | Bound::Clone | Bound::Eq | Bound::Ord | Bound::Drop => {
+            unreachable!("a trait that can't be used with `dyn`")
+        }
+    }
+    ops
 }
 
 fn callee_ops(tcx: &TyCtx, f: &FirFn, callee: &Callee, args: &[Operand]) -> Vec<(Op, Ty)> {
@@ -132,6 +158,7 @@ fn callee_ops(tcx: &TyCtx, f: &FirFn, callee: &Callee, args: &[Operand]) -> Vec<
         // A function value is called like one of the program, which does its
         // operations itself.
         Callee::Fn(..)
+        | Callee::Dyn(..)
         | Callee::Value(_)
         | Callee::Panic { .. }
         | Callee::MemSwap

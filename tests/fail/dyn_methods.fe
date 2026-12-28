@@ -1,0 +1,50 @@
+// What can be done with a `dyn` value.
+trait Shape {
+    fn area(&self) -> f64
+    fn grow(&mut self) {}
+}
+type Circle struct { r: f64 }
+type Rect struct { w: f64, tag: String }
+impl Shape for Circle { fn area(&self) -> f64 { self.r } }
+impl Shape for Rect { fn area(&self) -> f64 { self.w } }
+
+type Lone struct { s: Box[dyn Shape] }
+fn dup[T: Clone](x: &T) -> T { x.clone() }
+fn equal[T: Eq](a: &T, b: &T) -> bool { *a == *b }
+
+fn copies(b: Box[dyn Shape], d: &dyn Shape, v: Vec[Box[dyn Shape]], l: Lone, r: Rc[dyn Shape]) {
+    let _ = b.clone() // error: E0241 @ 16
+    let _ = d.clone() // error: E0241 @ 17
+    let _ = v.clone() // error: E0241 @ 18
+    let _ = l.clone() // error: E0241 @ 19
+    let _ = dup(&b) // error: E0241 @ 20
+    let _ = r.clone()
+    let _ = dup(&r)
+}
+fn compares(b: Box[dyn Shape], d: &dyn Shape, r: Rc[dyn Shape]) {
+    let _ = b == b // error: E0219 @ 25
+    let _ = *d == *d // error: E0219 @ 26
+    let _ = *b < *b // error: E0219 @ 27
+    let _ = r == r // error: E0219 @ 28
+    let _ = equal(&b, &b) // error: E0241 @ 29
+    let _ = b.hash() // error: E0225 @ 30
+}
+fn members(d: &dyn Shape, b: Box[dyn Shape]) {
+    println("{}", b) // error: E0218 @ 33
+    println("{}", d) // error: E0218 @ 34
+    println("{:?}", d.r) // error: E0224 @ 35
+    d.nothing() // error: E0225 @ 36
+    let _ = d.area(1) // error: E0203 @ 37
+}
+fn writes(d: &dyn Shape, r: Rc[dyn Shape], b: Box[dyn Shape], s: &Box[dyn Shape], v: &Vec[Box[dyn Shape]]) {
+    d.grow() // error: E0302 @ 40
+    r.grow() // error: E0302 @ 41
+    b.grow() // error: E0302 @ 42
+    s.grow() // error: E0302 @ 43
+    v[0].grow() // error: E0302 @ 44
+    Shape.grow(d) // error: E0202 @ 45
+    Shape.grow(&mut *r) // error: E0302 @ 46
+    let f = fn() => b.grow() // error: E0302 @ 47
+}
+
+fn main() {}

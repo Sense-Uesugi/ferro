@@ -24,8 +24,8 @@ impl Iter for A {
     fn next(&mut self) -> int { 1 }
 }
 fn bound[T: Into[int]](x: T) {} // error: E0272 @ 26
-fn shape(x: &dyn Child) {} // error: E0272 @ 27
-fn boxed(x: Box[dyn Child]) {} // error: E0272 @ 28
+fn shape(x: &dyn Child + Base) {} // error: E0272 @ 27
+fn boxed(x: Box[dyn Child + Base]) {} // error: E0272 @ 28
 
 fn main() {
     var a = A {}

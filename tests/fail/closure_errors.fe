@@ -68,3 +68,7 @@ fn g5(v: Vec[int]) { conv(&v, fn(x: &int) => x.nope()); } // error: E0225 @ 65
 fn h1(s: &String) -> Option[int] {
     Some(1).and_then(fn(n) { let m = s.parse_int()? // error: E0238 @ 69
         Some(m) }) }
+// After a plain `&` a closure is a `fn`, also where a `mut fn` is fine.
+fn run(f: &mut fn()) {}
+fn h2(n: int) { var m = n
+  run(&fn() { m += 1 }) } // error: E0302 @ 74

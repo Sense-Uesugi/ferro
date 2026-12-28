@@ -606,7 +606,8 @@ impl VecMethod {
 /// box, but only to a `&T`. The argument is passed as a
 /// reborrow of the place it points to, with `boxes` more dereferences:
 /// `&*r`, `&**l` for `l: &Box[T]`. A reference to a function becomes a
-/// borrowed function in the same way: `&f` a `&fn(..)`.
+/// borrowed function in the same way: `&f` a `&fn(..)`. If `to` is a
+/// `&dyn T` and the place has another type, that is converted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Coercion {
     /// How many boxes and `Rc`s to look through after the reference.
@@ -731,6 +732,10 @@ pub struct Tables {
     /// Call arguments that are passed as a different reference type, by
     /// the argument expression.
     pub coercions: HashMap<ExprId, Coercion>,
+    /// The expressions whose value, a `Box[C]` or `Rc[C]`, becomes a
+    /// `Box[dyn T]` or `Rc[dyn T]`, with that type. `expr_ty` is the type
+    /// before: that is what is moved. See `value_ty`.
+    pub dyn_values: HashMap<ExprId, Ty>,
     /// Parsed format string of each `print`/`println`/`eprintln` call, keyed by the call.
     pub fmt: HashMap<ExprId, Vec<FmtPiece>>,
     /// The type arguments of each call of a generic function or method,
@@ -749,6 +754,15 @@ pub struct Tables {
 impl Tables {
     pub fn ty(&self, e: ExprId) -> Ty {
         self.expr_ty[e.0 as usize]
+    }
+
+    /// The type of the value that `e` gives to the code around it: `ty`,
+    /// or the `dyn` type that it becomes.
+    pub fn value_ty(&self, e: ExprId) -> Ty {
+        self.dyn_values
+            .get(&e)
+            .copied()
+            .unwrap_or_else(|| self.ty(e))
     }
 
     pub fn pat_ty(&self, p: PatId) -> Ty {

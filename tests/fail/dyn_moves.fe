@@ -1,0 +1,40 @@
+// A value of unknown size stays where it is.
+trait Shape {
+    fn area(&self) -> f64
+    fn grow(&mut self) {}
+}
+type Circle struct { r: f64 }
+type Rect struct { w: f64, tag: String }
+impl Shape for Circle { fn area(&self) -> f64 { self.r } }
+impl Shape for Rect { fn area(&self) -> f64 { self.w } }
+
+type Cell[T] struct { v: T }
+fn id[T](x: T) -> T { x }
+fn make() -> Box[dyn Shape] { Box.new(Circle { r: 1.0 }) }
+fn vector() -> Vec[Box[dyn Shape]] { vec[] }
+
+fn out(b: Box[dyn Shape], r: Rc[dyn Shape], d: &dyn Shape) {
+    let t = *b // error: E0306 @ 17
+    let t = *d // error: E0305 @ 18
+    let t = *r // error: E0305 @ 19
+    let t = *make() // error: E0306 @ 20
+    let _ = id(*b) // error: E0306 @ 21
+    let v = vec[*b] // error: E0306 @ 22
+    let v = Some(*b) // error: E0306 @ 23
+    let v = (*b, 1) // error: E0306 @ 24
+    let v = Cell { v: *b } // error: E0306 @ 25
+    match *b { x => {} } // error: E0306 @ 26
+    let f = fn() => *b // error: E0306 @ 27
+}
+
+// The boxes move like any others, and not out of what doesn't own them.
+type Holder struct { s: Box[dyn Shape] }
+impl Drop for Holder { fn drop(&mut self) {} }
+fn parts(h: &Holder, v: &Vec[Box[dyn Shape]], r: Rc[Box[dyn Shape]], o: Holder) {
+    let x = h.s // error: E0305 @ 34
+    let x = v[0] // error: E0306 @ 35
+    let x = *r // error: E0305 @ 36
+    let x = o.s // error: E0306 @ 37
+}
+
+fn main() {}

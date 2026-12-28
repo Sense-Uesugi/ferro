@@ -51,7 +51,11 @@ fn moved_error(m: &FirModule, f: &FirFn, l: Local, used: Span, moved: Span) -> D
     let copy = match m.tcx.find_impl(Bound::Clone, decl.ty) {
         Ok(_) => format!(", or {copy}"),
         // It can't be copied.
-        Err(missing) if m.tcx.has_drop_impl(missing.ty) || m.tcx.holds_fn(decl.ty) => String::new(),
+        Err(missing)
+            if m.tcx.has_drop_impl(missing.ty) || m.tcx.never_cloned(decl.ty).is_some() =>
+        {
+            String::new()
+        }
         // A type parameter, or a type with one inside.
         Err(_) => format!(", or add the bound `Clone` to its type parameter and {copy}"),
     };

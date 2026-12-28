@@ -133,9 +133,9 @@ pub(crate) struct Use {
     receiver: bool,
     /// Whether this is the function that is called.
     callee: bool,
-    /// Whether the variable holds a function, so that no hint may say to
-    /// clone it.
-    holds_fn: bool,
+    /// Whether the variable holds a function or a `dyn` value, so that no
+    /// hint may say to clone it.
+    no_clone: bool,
     by: By,
 }
 
@@ -469,7 +469,7 @@ impl<'c, 'a> Uses<'c, 'a> {
     }
 
     fn push(&mut self, path: Path, access: Access, span: Span, text: String) {
-        let holds_fn = self.cx.t.tcx.holds_fn(self.cx.t.local(path.root).ty);
+        let no_clone = self.cx.t.tcx.never_cloned(self.cx.t.local(path.root).ty);
         self.out.push(Use {
             path,
             access,
@@ -478,7 +478,7 @@ impl<'c, 'a> Uses<'c, 'a> {
             lasting: self.lasting && access.is_borrow(),
             receiver: false,
             callee: false,
-            holds_fn,
+            no_clone: no_clone.is_some(),
             by: By::Code,
         });
     }
@@ -1624,7 +1624,7 @@ fn call_conflict(callee: &str, a: &Use, b: &Use) -> Diagnostic {
     } else {
         format!("the borrows passed to {callee} last until it returns")
     });
-    let copies = |h: &String| h.contains("copy") && (a.holds_fn || b.holds_fn);
+    let copies = |h: &String| h.contains("copy") && (a.no_clone || b.no_clone);
     match call_hint(a, b) {
         Some(h) if !copies(&h) => d.hint(h),
         Some(_) | None => d,
@@ -1804,7 +1804,7 @@ fn arm_conflict(held: &Held, text: &str, u: &Use) -> Diagnostic {
         (note, hint)
     };
     let hint = match hint.split_once(", or move a copy") {
-        Some((rest, _)) if u.holds_fn => rest.to_string(),
+        Some((rest, _)) if u.no_clone => rest.to_string(),
         _ => hint,
     };
     let hint = match u.access {

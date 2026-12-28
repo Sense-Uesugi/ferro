@@ -151,21 +151,49 @@ impl Parser<'_> {
 
     // ----- recovery ------------------------------------------------------
 
-    /// Skip to the end of the current statement: a newline or `;` at nesting
-    /// depth 0 (consumed), or a `}` that closes the enclosing block (not consumed).
-    fn recover_stmt(&mut self) {
-        let mut depth = 0usize;
+    /// Skip to the end of the statement that starts at token index `start`: a
+    /// newline or `;` outside its brackets (consumed), or a `}` that closes
+    /// the enclosing block (not consumed).
+    fn recover_stmt(&mut self, start: usize) {
+        self.skip_to_end(start, &[TokenKind::Newline, TokenKind::Semi]);
+        if matches!(self.peek(), TokenKind::Newline | TokenKind::Semi) {
+            self.bump();
+        }
+    }
+
+    /// After an error in the code that starts at token index `start`: skip to
+    /// one of the tokens `ends` outside its brackets, or to a `}` that it
+    /// didn't open. The error may be deep inside, as in a struct literal. Of
+    /// the brackets open there only the braces count: a `(` that is never
+    /// closed must not swallow the rest of the block.
+    fn skip_to_end(&mut self, start: usize, ends: &[TokenKind]) {
+        let mut open = vec![];
+        for tok in &self.tokens[start..self.pos] {
+            match tok.kind {
+                TokenKind::LBrace => open.push(TokenKind::LBrace),
+                TokenKind::RBrace => {
+                    open.pop();
+                }
+                _ => {}
+            }
+        }
         loop {
             match self.peek() {
                 TokenKind::Eof => return,
-                TokenKind::Newline | TokenKind::Semi if depth == 0 => {
-                    self.bump();
-                    return;
+                kind if open.is_empty() && ends.contains(kind) => return,
+                TokenKind::LBrace | TokenKind::LParen | TokenKind::LBracket => {
+                    open.push(self.peek().clone())
                 }
-                TokenKind::RBrace if depth == 0 => return,
-                TokenKind::LBrace | TokenKind::LParen | TokenKind::LBracket => depth += 1,
-                TokenKind::RBrace | TokenKind::RParen | TokenKind::RBracket => {
-                    depth = depth.saturating_sub(1)
+                // Also closes what was opened after its `{` and left open.
+                TokenKind::RBrace => match open.iter().rposition(|k| *k == TokenKind::LBrace) {
+                    Some(brace) => open.truncate(brace),
+                    None => return,
+                },
+                TokenKind::RParen if open.last() == Some(&TokenKind::LParen) => {
+                    open.pop();
+                }
+                TokenKind::RBracket if open.last() == Some(&TokenKind::LBracket) => {
+                    open.pop();
                 }
                 _ => {}
             }
@@ -953,7 +981,7 @@ impl Parser<'_> {
     }
 
     fn parse_block_inner(&mut self) -> Option<Block> {
-        let start = self.expect(TokenKind::LBrace)?;
+        let open = self.expect(TokenKind::LBrace)?;
         let mut stmts = vec![];
         let mut tail = None;
         loop {
@@ -961,15 +989,26 @@ impl Parser<'_> {
             if matches!(self.peek(), TokenKind::RBrace | TokenKind::Eof) {
                 break;
             }
+            let start = self.pos;
             if matches!(self.peek(), TokenKind::Let | TokenKind::Var) {
                 match self.parse_let() {
                     Some(stmt) => stmts.push(stmt),
-                    None => self.recover_stmt(),
+                    None => self.recover_stmt(start),
                 }
                 continue;
             }
+            let at = self.peek_span();
             let Some(expr) = self.parse_expr() else {
-                self.recover_stmt();
+                self.recover_stmt(start);
+                self.skip_newlines();
+                // It may have been the block's value: don't report that the
+                // value is missing.
+                let error = self.alloc(ExprKind::Error, at);
+                if self.at(&TokenKind::RBrace) {
+                    tail = Some(error);
+                    break;
+                }
+                stmts.push(Stmt::Expr(error));
                 continue;
             };
             match self.peek() {
@@ -993,7 +1032,7 @@ impl Parser<'_> {
                 _ => {
                     self.error_expected("a newline or `;` after the expression");
                     stmts.push(Stmt::Expr(expr));
-                    self.recover_stmt();
+                    self.recover_stmt(start);
                 }
             }
         }
@@ -1001,31 +1040,38 @@ impl Parser<'_> {
         Some(Block {
             stmts,
             tail,
-            span: start.to(end),
+            span: open.to(end),
         })
     }
 
+    /// `let pat = value` or `var pat: T = value`, up to the end of the line.
+    /// `None` if there is an error in the pattern. After an error further
+    /// on, the names are still declared, so that their uses aren't errors.
     fn parse_let(&mut self) -> Option<Stmt> {
+        let start = self.pos;
         let kw = self.bump();
         let mutable = kw.kind == TokenKind::Var;
         let pat = self.parse_pattern()?;
-        let ty = if self.eat(&TokenKind::Colon) {
-            Some(self.parse_type()?)
-        } else {
-            None
+        let mut ty = None;
+        let init = match self.parse_let_value(&mut ty) {
+            Some(init) => {
+                match self.peek() {
+                    TokenKind::Newline | TokenKind::Semi => {
+                        self.bump();
+                    }
+                    TokenKind::RBrace | TokenKind::Eof => {}
+                    _ => {
+                        self.error_expected("a newline or `;` after the `let` statement");
+                        self.recover_stmt(start);
+                    }
+                }
+                init
+            }
+            None => {
+                self.recover_stmt(start);
+                self.alloc(ExprKind::Error, kw.span)
+            }
         };
-        self.expect(TokenKind::Eq)?;
-        let init = self.parse_expr()?;
-        match self.peek() {
-            TokenKind::Newline | TokenKind::Semi => {
-                self.bump();
-            }
-            TokenKind::RBrace | TokenKind::Eof => {}
-            _ => {
-                self.error_expected("a newline or `;` after the `let` statement");
-                return None;
-            }
-        }
         let span = kw.span.to(self.span_of(init));
         Some(Stmt::Let {
             pat,
@@ -1034,6 +1080,15 @@ impl Parser<'_> {
             init,
             span,
         })
+    }
+
+    /// `= value` or `: T = value` after the pattern of a `let`.
+    fn parse_let_value(&mut self, ty: &mut Option<TypeExpr>) -> Option<ExprId> {
+        if self.eat(&TokenKind::Colon) {
+            *ty = Some(self.parse_type()?);
+        }
+        self.expect(TokenKind::Eq)?;
+        self.parse_expr()
     }
 
     // ----- patterns ------------------------------------------------------
@@ -1128,6 +1183,14 @@ impl Parser<'_> {
                 let hi = self.parse_pat_lit()?;
                 let span = span.to(self.prev_span());
                 Some(self.module.alloc_pat(PatKind::Range(lo, hi), span))
+            }
+            TokenKind::Var => {
+                self.diags.push(
+                    Diagnostic::error("E0101", "expected a pattern, found `var`")
+                        .primary(span, "")
+                        .hint("to change what a pattern binds, start the body with `var x = x`"),
+                );
+                None
             }
             _ => {
                 self.error_expected("a pattern");
@@ -1265,8 +1328,9 @@ impl Parser<'_> {
                 if p.at(&TokenKind::RBrace) {
                     break;
                 }
+                let arm = p.pos;
                 let arm_start = p.peek_span();
-                let Some(arm) = p.parse_arm() else {
+                let Some(parsed) = p.parse_arm() else {
                     if p.at(&TokenKind::Eof) {
                         break;
                     }
@@ -1274,7 +1338,7 @@ impl Parser<'_> {
                     // one: its `Error` body tells the type checker the
                     // arms are incomplete, so it doesn't report missing
                     // cases.
-                    p.recover_arm();
+                    p.skip_to_end(arm, &[TokenKind::Newline, TokenKind::Comma]);
                     let span = arm_start.to(p.prev_span());
                     let pat = p.module.alloc_pat(PatKind::Wild, span);
                     let body = p.alloc(ExprKind::Error, span);
@@ -1285,7 +1349,7 @@ impl Parser<'_> {
                     });
                     continue;
                 };
-                arms.push(arm);
+                arms.push(parsed);
                 if !matches!(
                     p.peek(),
                     TokenKind::Newline | TokenKind::Comma | TokenKind::RBrace
@@ -1312,26 +1376,6 @@ impl Parser<'_> {
         self.skip_newlines();
         let body = self.parse_expr()?;
         Some(Arm { pat, guard, body })
-    }
-
-    /// Skips the rest of a match arm: up to a newline or `,` at nesting
-    /// depth 0, or the `}` that closes the `match` (none consumed).
-    fn recover_arm(&mut self) {
-        let mut depth = 0usize;
-        loop {
-            match self.peek() {
-                TokenKind::Eof => return,
-                TokenKind::Newline | TokenKind::Comma | TokenKind::RBrace if depth == 0 => {
-                    return;
-                }
-                TokenKind::LBrace | TokenKind::LParen | TokenKind::LBracket => depth += 1,
-                TokenKind::RBrace | TokenKind::RParen | TokenKind::RBracket => {
-                    depth = depth.saturating_sub(1)
-                }
-                _ => {}
-            }
-            self.bump();
-        }
     }
 
     /// `let pat = scrutinee` after `if` or `while`.
@@ -1786,6 +1830,14 @@ impl Parser<'_> {
 
     /// `x`, `x: T` or `_` in a closure's parameters.
     fn parse_closure_param(&mut self) -> Option<ClosureParam> {
+        if self.at(&TokenKind::LParen) {
+            self.diags.push(
+                Diagnostic::error("E0101", "expected a parameter name, found `(`")
+                    .primary(self.peek_span(), "")
+                    .hint("name the parameter, and take it apart in the body: `let (a, b) = pair`"),
+            );
+            return None;
+        }
         let name = self.expect_ident("a parameter name")?;
         let ty = if self.eat(&TokenKind::Colon) {
             Some(self.parse_type()?)
@@ -1870,9 +1922,20 @@ impl Parser<'_> {
                 };
                 fields.push(FieldInit { name: field, value });
                 while p.eat(&TokenKind::Newline) {}
-                if !p.eat(&TokenKind::Comma) {
+                if p.eat(&TokenKind::Comma) {
+                    continue;
+                }
+                if !matches!(p.peek(), TokenKind::Ident(_)) {
                     break;
                 }
+                // In a declaration the fields may end with the line, so this
+                // is easy to forget. Go on with the next field.
+                let end = p.span_of(value);
+                p.diags.push(
+                    Diagnostic::error("E0101", "expected `,` after the field")
+                        .primary(Span::new(end.hi, end.hi), "")
+                        .hint("in a struct literal a `,` separates the fields, also at the end of a line"),
+                );
             }
             while p.eat(&TokenKind::Newline) {}
             p.expect(TokenKind::RBrace)
@@ -2653,6 +2716,27 @@ v"
         }
         let (dump, codes) = parse_str("42\ntrait A {}");
         assert_eq!((dump.as_str(), codes), ("(trait A)", vec!["E0101"]));
+    }
+
+    #[test]
+    fn errors_in_brackets_recover() {
+        // The rest of the literal isn't taken for statements, and its `}`
+        // doesn't end the function.
+        let src = "fn f() {\n  g(P { a: 1 +, b: (2,\n  c: 3 })\n  h()\n}\nfn k() {}";
+        let (dump, codes) = parse_str(src);
+        assert_eq!(codes, vec!["E0102"]);
+        assert_eq!(
+            dump,
+            "(fn f () (block <error>; => (call h)))\n(fn k () (block))"
+        );
+        // A bracket that is never closed doesn't swallow what follows.
+        let (dump, codes) = parse_str("fn f() {\n  g(1 +]\n  h()\n}\nfn k() {}");
+        assert_eq!(codes, vec!["E0102"]);
+        assert!(dump.ends_with("(call h)))\n(fn k () (block))"), "{dump}");
+        // A forgotten comma: every field is still there.
+        let (dump, codes) = parse_str("fn f() {\n  P { a: 1\n  b: 2 }\n}");
+        assert_eq!(codes, vec!["E0101"]);
+        assert!(dump.contains('1') && dump.contains('2'), "{dump}");
     }
 
     #[test]

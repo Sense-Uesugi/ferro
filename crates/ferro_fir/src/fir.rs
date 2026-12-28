@@ -149,6 +149,10 @@ pub enum Rvalue {
         env: Operand,
         ty: Ty,
     },
+    /// The operand, a `Box[C]`, `Rc[C]`, `&C` or `&mut C`, as this type: the
+    /// same with a `dyn T` for `C`. That is the same pointer, with the table
+    /// that says what a `C` does for `T`.
+    Dyn(Operand, Ty),
     /// The index of the variant an enum place holds, as a `u32`.
     Discriminant(Place),
     /// A copy of the value at the place, made by `.clone()`. The place is
@@ -184,6 +188,7 @@ impl Rvalue {
             | Rvalue::Variant(..)
             | Rvalue::Ref(..)
             | Rvalue::FnRef(..)
+            | Rvalue::Dyn(..)
             | Rvalue::Discriminant(_)
             | Rvalue::Clone(_)
             | Rvalue::BoxNew(_)
@@ -207,6 +212,7 @@ impl Rvalue {
             | Rvalue::Variant(..)
             | Rvalue::Ref(..)
             | Rvalue::FnRef(..)
+            | Rvalue::Dyn(..)
             | Rvalue::Discriminant(_)
             | Rvalue::Clone(_)
             | Rvalue::BoxNew(_)
@@ -251,6 +257,11 @@ pub enum Callee {
     /// For a method of a trait this is the function in the trait, with the
     /// type that is `Self`. `mono::specialize` puts in the one of the impl.
     Fn(usize, Vec<Ty>),
+    /// The method with this number of a trait, on a value whose type isn't
+    /// known: the first argument is a `&dyn T` or `&mut dyn T`, and its
+    /// table has the function. `mono::specialize` makes this of a `Fn` with
+    /// a `dyn` type as `Self`.
+    Dyn(TraitId, usize),
     /// The function value at the place, owned or borrowed. The place is
     /// read after the arguments, and only read: calling a function doesn't
     /// use it up.
@@ -315,7 +326,8 @@ impl Callee {
     pub fn function(&self) -> Option<(usize, &[Ty])> {
         match self {
             Callee::Fn(i, type_args) => Some((*i, type_args)),
-            Callee::Value(_)
+            Callee::Dyn(..)
+            | Callee::Value(_)
             | Callee::Op(..)
             | Callee::Print { .. }
             | Callee::Format { .. }
@@ -337,7 +349,8 @@ impl Callee {
         match self {
             Callee::Fn(_, type_args) => type_args,
             Callee::Op(_, ty) => std::slice::from_mut(ty),
-            Callee::Value(_)
+            Callee::Dyn(..)
+            | Callee::Value(_)
             | Callee::Print { .. }
             | Callee::Format { .. }
             | Callee::Panic { .. }
@@ -527,6 +540,23 @@ pub struct FirModule {
     /// `None`: the compiler's version. For `Drop`, the compiler's version
     /// of the parts comes after the program's.
     pub ops: HashMap<(Op, Ty), Option<usize>>,
+    /// The functions in `fns` that a type has for the methods of a trait,
+    /// for every type that becomes a `dyn` type of it somewhere. Filled in
+    /// by `mono::specialize`.
+    pub dyn_fns: HashMap<(TraitId, Ty), Vec<usize>>,
+    /// What the methods of a trait take after `self`, and return, for every
+    /// trait with a `dyn` type. Filled in by `mono::specialize`.
+    pub dyn_sigs: HashMap<TraitId, Vec<DynSig>>,
+}
+
+/// The signature of a method that is called through a table.
+#[derive(Clone, Debug)]
+pub struct DynSig {
+    /// The type of `self`: a `&dyn T` or `&mut dyn T`.
+    pub mutable: bool,
+    /// The parameters after `self`.
+    pub params: Vec<Ty>,
+    pub ret: Ty,
 }
 
 impl FirModule {

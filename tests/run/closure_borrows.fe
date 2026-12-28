@@ -107,6 +107,10 @@ fn main() {
         word
     })
     println("{:?}", words)
+
+    // A closure behind a plain `&` is a `fn`, also where a `mut fn` is fine.
+    let word = "z".to_string()
+    run(&fn() { println("{}", word) })
 }
 
 // expect:
@@ -122,3 +126,4 @@ fn main() {
 // new text 0
 // [20, 15]
 // ["x-", "y-"]
+// z
