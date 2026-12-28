@@ -1,7 +1,7 @@
 //! `ferro` command-line interface.
 
 use std::ffi::OsStr;
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
@@ -162,6 +162,12 @@ fn parse_args() -> Result<Request, String> {
     Ok(Request::Compile(args))
 }
 
+/// Prints `text` to stdout. If nobody reads it, as in `ferro --help | true`,
+/// that is no error.
+fn print(text: &str) {
+    let _ = std::io::stdout().write_all(text.as_bytes());
+}
+
 fn install_ice_hook() {
     std::panic::set_hook(Box::new(|info| {
         eprintln!(
@@ -178,11 +184,11 @@ fn main() -> ExitCode {
     let args = match parse_args() {
         Ok(Request::Compile(a)) => a,
         Ok(Request::Help) => {
-            print!("{USAGE}");
+            print(USAGE);
             return ExitCode::SUCCESS;
         }
         Ok(Request::Version) => {
-            println!("ferro {}", env!("CARGO_PKG_VERSION"));
+            print(concat!("ferro ", env!("CARGO_PKG_VERSION"), "\n"));
             return ExitCode::SUCCESS;
         }
         Err(e) => {
