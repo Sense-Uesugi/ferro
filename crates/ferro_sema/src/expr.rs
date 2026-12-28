@@ -842,7 +842,7 @@ impl Checker<'_> {
         // A struct is found even if a variable has its name.
         let found = match self.m.expr(name).kind {
             ExprKind::Name(_) if self.name(sym) == "Self" => self.self_ty.map(TypeRef::Ty),
-            ExprKind::Name(_) => self.type_by_name.get(&sym).copied(),
+            ExprKind::Name(_) => self.names().types.get(&sym).copied(),
             _ => self.type_ref(name),
         };
         self.t.expr_ty[name.0 as usize] = Ty::UNIT;
@@ -1017,7 +1017,7 @@ impl Checker<'_> {
                 return Some(Res::Local(l));
             }
         }
-        if let Some(&f) = self.fn_by_name.get(&sym) {
+        if let Some(&f) = self.names().fns.get(&sym) {
             return Some(Res::Fn(f));
         }
         Some(Res::Builtin(match self.name(sym) {
@@ -1058,7 +1058,7 @@ impl Checker<'_> {
                 self.builtin_as_value(sym, span);
                 Ty::ERROR
             }
-            None if self.trait_by_name.contains_key(&sym) => {
+            None if self.names().traits.contains_key(&sym) => {
                 let msg = format!(
                     "`{}` is a trait and cannot be used as a value",
                     self.name(sym)
@@ -1344,7 +1344,7 @@ impl Checker<'_> {
                 );
                 return Some(Ty::ERROR);
             }
-            None if types && self.type_by_name.contains_key(&name.sym) => return None,
+            None if types && self.names().types.contains_key(&name.sym) => return None,
             None if types => {
                 self.check_args_only(args);
                 if BuiltinEnum::of_variant(name.sym).is_some() {
@@ -1434,7 +1434,7 @@ impl Checker<'_> {
             self.builtin_as_value(name.sym, span);
             return Ty::ERROR;
         }
-        let d = if self.type_by_name.contains_key(&name.sym)
+        let d = if self.names().types.contains_key(&name.sym)
             || crate::check::is_builtin_type_name(&text)
         {
             let msg = format!("`{text}` is a type and cannot be used as a value");
@@ -1685,24 +1685,30 @@ impl Checker<'_> {
         }
     }
 
-    /// `E.V`, if the program declares an enum `E` with a variant `V` called
+    /// `E.V`, if the package declares an enum `E` with a variant `V` called
     /// `sym`.
     pub(crate) fn find_variant(&self, sym: Symbol) -> Option<String> {
-        let tcx = &self.t.tcx;
-        // `Ordering` isn't the program's: `Less` stays a name for anything.
-        let own = tcx.adts().iter().filter(|d| !tcx.is_ordering_def(d));
-        let plain = own.map(|d| (d.builtin, &d.name, &d.kind));
-        let generic = tcx.templates().iter();
-        let generic = generic.map(|t| (t.builtin, &t.name, &t.kind));
-        plain
-            .chain(generic)
-            .find_map(|(builtin, name, kind)| match kind {
-                AdtKind::Enum(variants) if builtin.is_none() => {
-                    let v = variants.iter().find(|v| v.sym == sym)?;
-                    Some(format!("{name}.{}", v.name))
+        let enums = &self.names().enums;
+        let path = |&decl: &TypeRef| {
+            let (name, kind) = match decl {
+                TypeRef::Ty(ty) => {
+                    let (_, def) = self.t.tcx.adt_of(ty)?;
+                    (&def.name, &def.kind)
                 }
-                AdtKind::Enum(_) | AdtKind::Struct(_) => None,
-            })
+                TypeRef::Template(t) => {
+                    let def = self.t.tcx.template(t);
+                    (&def.name, &def.kind)
+                }
+            };
+            let AdtKind::Enum(variants) = kind else {
+                return None;
+            };
+            let v = variants.iter().find(|v| v.sym == sym)?;
+            Some(format!("{name}.{}", v.name))
+        };
+        let is_plain = |decl: &&TypeRef| matches!(decl, TypeRef::Ty(_));
+        let plain = enums.iter().filter(is_plain).find_map(path);
+        plain.or_else(|| enums.iter().filter(|e| !is_plain(e)).find_map(path))
     }
 
     fn is_enum(&self, ty: Ty) -> bool {

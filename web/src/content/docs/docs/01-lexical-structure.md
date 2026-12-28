@@ -9,6 +9,8 @@ sidebar:
 
 Ferro source files use the `.fe` extension and must be UTF-8. Identifiers are ASCII: a letter or `_`, followed by letters, digits or `_`.
 
+A program is one file, or all `.fe` files in a directory: see [the `ferro` tool](16-the-ferro-tool.md#files-and-directories).
+
 ## Comments
 
 ```ferro

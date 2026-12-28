@@ -7,5 +7,5 @@ pub mod parser;
 pub mod symbol;
 pub mod token;
 
-pub use parser::parse;
+pub use parser::{parse, parse_into};
 pub use symbol::{Interner, Symbol};

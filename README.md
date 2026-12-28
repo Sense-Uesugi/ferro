@@ -4,7 +4,7 @@ Ferro is a compiled programming language for people who like Go's simple syntax 
 
 ## What it can do
 
-- Compiles a single `.fe` file to a native executable by generating C and handing it to `cc`.
+- Compiles a `.fe` file, or a directory of them, to a native executable by generating C and handing it to `cc`.
 - Uses Go-shaped syntax: `fn`, `let`/`var`, no semicolons, and `if`, `for` and `match` without parentheses.
 - Supports integers of every width, floats, `bool`, `char`, tuples, structs with methods, and enums with data.
 - Has `match` with exhaustiveness checking, guards, `|` patterns, `if let` and `while let`.
